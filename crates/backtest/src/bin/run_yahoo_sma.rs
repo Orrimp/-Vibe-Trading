@@ -257,7 +257,7 @@ async fn main() -> Result<()> {
         body_name: scenario.clone(),
         // bug-log #106 — PIN the wall-clock, because this scenario IS anchored
         // (`evidence/anchors.toml`, `btc-yahoo-2024-1d-sma-cross`, body-SHA
-        // `076929bb…`). `report::sma` prints `{body_elapsed:.1}s` into the HASHED body,
+        // `135edd9b…`). `report::sma` prints `{body_elapsed:.1}s` into the HASHED body,
         // so an unpinned value makes the anchor reproducible only on hardware fast
         // enough to finish inside 50 ms — every slower run renders `0.1s` and misses,
         // for a reason having nothing to do with the data or the engine. The seven

@@ -641,7 +641,7 @@ jobs:
         shell: bash
         run: scripts/ci_run_annotated.sh "repro-sample" cargo test -p backtest --features yahoo --test reproducibility_sample_figure
 
-      # ── backtest's other yahoo-gated target (bug-log #184) ────────────────
+      # ── backtest's other yahoo-gated target (bug-log #184, #233) ──────────
       #
       # bug-log #163 left three targets invisible and named the blocker for each.
       # This one needs ONLY `yahoo`, and the step above already pays for the `yahoo`
@@ -659,23 +659,53 @@ jobs:
       # once the #185 Windows verdict came back green (run 42575316185, all three
       # legs success) so this would be the only experiment riding its own run.
       #
-      # What it recovers is not generic coverage. Two of its nine tests,
-      # `btc_default_sha_matches_anchor_69` and `eth_ticker_sha_matches_anchor_70`,
-      # invoke the `run_yahoo_sma` BINARY and hash its output — a second witness that
-      # RE-RUNS THE PRODUCER, which is the thing the on-disk anchor gates structurally
-      # cannot do (bug-log #93, #111, and the header of
-      # crates/reports/tests/strategy_anchors_unchanged.rs). Those are precisely the
-      # two rows bug-log #182 re-emitted, and until this step nothing in CI re-derived
-      # them. The other seven pin the ALLOWED_YAHOO_TICKERS cross-crate mirror, the two
-      # scenario-name formats, the unknown-ticker exit code, and where the bin writes by
-      # default and with an explicit --reports-dir (bug-log #227).
+      # What it recovers is not generic coverage. ONE of its eleven tests,
+      # `btc_default_sha_matches_anchor_69`, runs the `run_yahoo_sma` BINARY with its
+      # default ticker on the committed data/yahoo-sample slice and hashes the body
+      # against anchor row 69: a second witness that RE-RUNS THE PRODUCER, which the
+      # on-disk anchor gates structurally cannot do (bug-log #93, #111, and the header
+      # of crates/reports/tests/strategy_anchors_unchanged.rs). The anchor-70 witness
+      # is a declared #[ignore] (below). The other nine (labels as in the test file's
+      # module doc): five also run the bin but hash no body, WY1-WY3 (where it writes
+      # its report), N1 (that it refuses a cache with a manifest and no parquet, and
+      # writes nothing) and T5 (the unknown-ticker exit code); the rest pin the
+      # ALLOWED_YAHOO_TICKERS cross-crate mirror, the two scenario-name formats, and
+      # G1, that the anchor-69 witness reads only tracked bytes (bug-log #227, #233).
       #
-      # MEASURED locally 2026-11-08 before this step was added:
-      #   cargo test -p backtest --features yahoo --test run_yahoo_sma_ticker_flag
-      #   -> 6 passed, 0 failed, 0 ignored, 0 filtered out, 0.80 s
-      # It reads the committed 100 KB data/yahoo-sample corpus and needs no network
-      # (crates/data/Cargo.toml: "yahoo" is the cache read path; "yahoo-online" is the
-      # fetching one and stays out).
+      # CORRECTED 2026-11-28 (bug-log #233). This block said both witnesses re-ran the
+      # producer and that the target read the data/yahoo-sample corpus. Both read
+      # data/yahoo/, of which git tracks only REVISION.toml (.gitignore:37), and
+      # returned early on the missing parquet, which libtest counted as passed. So
+      # from #184 until #233 no CI run of THIS target re-derived either row. Row 69
+      # was re-derived only by the step above (an explicit --ticker BTC-USD, ADR-0097
+      # D2); its default-ticker path (ADR-0040's v0.1.2 clause) and row 70 by
+      # nothing. Row 70 still cannot be re-derived: its corpus, data/yahoo/ETH-USD, is
+      # operator-local (ADR-0097 D1, D8; evidence/anchors.toml "CI cannot reproduce
+      # this row").
+      #
+      # MEASURED locally 2026-11-08, before this step existed, on a box holding the
+      # full cache: 6 passed, 0 failed, 0 ignored, 0.80 s. Do not write the test
+      # command out in a comment here: scripts/feature_gated_targets_check.py reads
+      # command lines out of comments too, and would count one as this step.
+      #
+      # POSTCONDITION (bug-log #233). A green test run does not prove the witness
+      # ran; the bug was two skips reported as two passes. So the step also reads
+      # its own log (`--show-output` prints passing tests' stdout) and requires
+      # exactly one of each:
+      #   - `MEASURED anchor-witness btc-yahoo-2024-1d-sma-cross corpus=data/yahoo-sample`,
+      #     printed by the anchor-69 witness only after its asserts held;
+      #   - `test eth_ticker_sha_matches_anchor_70 ... ignored, UNMEASURED …`:
+      #     row 70 is declared, not skipped;
+      #   - `test result: ok. 10 passed; 0 failed; 1 ignored`, so a test that a cfg
+      #     compiles out cannot pass in silence. Adding or removing a test in this
+      #     target changes this count in the same commit.
+      # It reports both rows as ::notice:: annotations, because logs are 403 here and
+      # notices are readable. When the test command itself failed (a build error or a
+      # red test), each unmet requirement says so instead of reading as a skip or a
+      # count change. bash 3.2-safe (bug-log #194).
+      #
+      # It needs no network (crates/data/Cargo.toml: "yahoo" is the cache read path;
+      # "yahoo-online" is the fetching one and stays out).
       #
       # One leg only — macOS since 2026-11-09 — for the same reason as the step
       # above: these assert properties of the data, the engine and the CLI contract,
@@ -686,10 +716,48 @@ jobs:
       # A SEPARATE step rather than a second --test on the step above so its CI
       # annotation carries its own label — logs are 403 here, annotations are how a
       # failure gets read.
-      - name: "backtest yahoo-gated ticker-flag tests (bug-log #184)"
+      - name: "backtest yahoo-gated ticker-flag tests (bug-log #184, #233)"
         if: always() && matrix.os == 'macos-latest'
         shell: bash
-        run: scripts/ci_run_annotated.sh "yahoo-ticker-flag" cargo test -p backtest --features yahoo --test run_yahoo_sma_ticker_flag
+        run: |
+          rc=0
+          scripts/ci_run_annotated.sh "yahoo-ticker-flag" cargo test -p backtest --features yahoo --test run_yahoo_sma_ticker_flag -- --show-output || rc=1
+          log="${RUNNER_TEMP:-/tmp}/ci-annotated-yahoo-ticker-flag.log"
+          m69='^MEASURED anchor-witness btc-yahoo-2024-1d-sma-cross corpus=data/yahoo-sample '
+          i70='^test eth_ticker_sha_matches_anchor_70 \.\.\. .*ignored.*, UNMEASURED off the operator box'
+          res='^test result: .*ok.*\. 10 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out'
+          n69=$(grep -acE "$m69" "$log" || true); n69=${n69:-0}
+          n70=$(grep -acE "$i70" "$log" || true); n70=${n70:-0}
+          nres=$(grep -acE "$res" "$log" || true); nres=${nres:-0}
+          if [ "$rc" -eq 0 ]; then
+            ran="passed"
+            why69="A pass without that line is a skip"
+            why70=""
+            whyres="A test was added, removed, or compiled out by a cfg; update this count in the same commit"
+          else
+            ran="FAILED"
+            why69="The test command itself failed; see the annotation above"
+            why70=". The test command itself failed; see the annotation above"
+            whyres="The test command itself failed; see the annotation above"
+          fi
+          echo "postcondition (bug-log #233): test command ${ran}; anchor-69 MEASURED lines ${n69}, want 1; anchor-70 declared-ignored lines ${n70}, want 1; result lines ${nres}, want 1"
+          if [ "$n69" -eq 1 ]; then
+            echo "::notice title=yahoo-ticker-flag: MEASURED::$(grep -aE "$m69" "$log") (bug-log #233)"
+          else
+            echo "::error title=yahoo-ticker-flag: witness::anchor 69 was not re-derived from data/yahoo-sample: ${n69} MEASURED lines, want 1. ${why69} (bug-log #233)."
+            rc=1
+          fi
+          if [ "$n70" -eq 1 ]; then
+            echo "::notice title=yahoo-ticker-flag: UNMEASURED::anchor 70 (eth-yahoo-2024-1d-sma-cross) was NOT re-derived: its corpus data/yahoo/ETH-USD is git-ignored, so its witness is a declared #[ignore]. Measure it on a box that holds the cache: this step's test command plus --ignored (bug-log #233)."
+          else
+            echo "::error title=yahoo-ticker-flag: witness::eth_ticker_sha_matches_anchor_70 is not the declared UNMEASURED ignore: ${n70} lines, want 1${why70} (bug-log #233)."
+            rc=1
+          fi
+          if [ "$nres" -ne 1 ]; then
+            echo "::error title=yahoo-ticker-flag: count::want exactly one 'test result: ok. 10 passed; 0 failed; 1 ignored' line, got ${nres}. ${whyres} (bug-log #233)."
+            rc=1
+          fi
+          exit "$rc"
 
       # ── backtest's realdata-gated targets (bug-log #186) ──────────────────
       #

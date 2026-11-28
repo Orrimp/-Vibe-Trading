@@ -12,8 +12,8 @@ cargo test -p backtest --features yahoo --test reproducibility_sample_figure
 ```
 
 That runs the backtest below against a corpus **committed to this repository** and
-asserts the report body hashes to the value `evidence/anchors.toml` has carried since
-2026-05-28.
+asserts the report body hashes to the value `evidence/anchors.toml` carries for the row
+(re-emitted 2026-11-08 under ADR-0038 § D6.c, bug-log #182).
 
 | | |
 |---|---|
@@ -22,7 +22,7 @@ asserts the report body hashes to the value `evidence/anchors.toml` has carried 
 | Window | 2024-01-01 → 2024-12-31, daily |
 | Seed | `0xC0FFEE` |
 | Headline figure | **final equity $104560.08 USDT** (+4.56 %, 7 trades) |
-| Anchored body SHA | `076929bb63d9bec03ec83684b85ced818ee32c0b2da41140712ec1d01de6a1e0` |
+| Anchored body SHA | `135edd9b…` (the row's `sha256`; `076929bb…` before 2026-11-08) |
 
 To see it by hand rather than through the test:
 

@@ -1,5 +1,5 @@
 //! Shared test helpers for the report-path pins of the `backtest` crate's CLI bins
-//! (bug-log #210, #227; ADR-0104). Not a test target: cargo autodiscovers only
+//! (bug-log #210, #227, #233; ADR-0104). Not a test target: cargo autodiscovers only
 //! `tests/*.rs` and `tests/*/main.rs`. A test file includes it with
 //! `#[path = "support/sandbox.rs"] mod sandbox;`.
 //!
@@ -146,6 +146,39 @@ pub fn ignored(ws: &Path, rel: &Path) -> bool {
             String::from_utf8_lossy(&out.stderr)
         ),
     }
+}
+
+/// The files git tracks under `rel` (relative to the workspace), relative to `rel`:
+/// `git -C <ws> ls-files -z -- <rel with / separators>`. Exit 0 gives the answer, and an
+/// empty set when nothing is tracked there. Any other exit panics. Read-only (bug-log #233).
+pub fn tracked_files(ws: &Path, rel: &Path) -> BTreeSet<PathBuf> {
+    let rel_s = rel
+        .components()
+        .map(|c| c.as_os_str().to_str().expect("utf-8 path"))
+        .collect::<Vec<_>>()
+        .join("/");
+    let out = Command::new("git")
+        .arg("-C")
+        .arg(ws)
+        .args(["ls-files", "-z", "--", &rel_s])
+        .output()
+        .expect("spawn git");
+    assert!(
+        out.status.success(),
+        "git ls-files {rel_s}: exit {:?}: {}",
+        out.status.code(),
+        String::from_utf8_lossy(&out.stderr)
+    );
+    out.stdout
+        .split(|b| *b == 0)
+        .filter(|s| !s.is_empty())
+        .map(|s| {
+            let p = PathBuf::from(std::str::from_utf8(s).expect("utf-8 path"));
+            p.strip_prefix(rel)
+                .unwrap_or_else(|_| panic!("{} is not under {rel_s}", p.display()))
+                .to_path_buf()
+        })
+        .collect()
 }
 
 static BIN_RUN: Mutex<()> = Mutex::new(());

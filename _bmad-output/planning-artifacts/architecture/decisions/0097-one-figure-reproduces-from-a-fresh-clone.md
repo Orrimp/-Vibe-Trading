@@ -5,6 +5,7 @@ status: accepted
 date: 2026-09-25
 supersedes: none
 superseded-by: none
+updated: 2026-11-28
 ---
 
 # ADR-0097: One real-data figure reproduces from a fresh clone
@@ -91,3 +92,77 @@ because it covers the scenario that still holds.
 - **Moral**: byte-immutability proves a document has not changed. It says nothing about
   whether anyone can still produce it. Those are different guarantees and this repo had
   only the first.
+
+## Amendment 2026-11-28 (bug-log `#233`: the producer witnesses of rows 69 and 70)
+
+### Context
+
+`crates/backtest/tests/run_yahoo_sma_ticker_flag.rs` holds the two tests that re-run the
+producer of anchor rows 69 (`btc-yahoo-2024-1d-sma-cross`) and 70
+(`eth-yahoo-2024-1d-sma-cross`), and CI runs that target on the macOS leg (bug-log `#184`).
+Both tests read `data/yahoo/`, which D1 leaves manifest-only: `.gitignore:37` ignores
+everything under it but `REVISION.toml`. On every CI checkout both returned early on the
+missing parquet, and libtest counted the two skips as two passes, under a ci.yml comment that
+said they re-ran the producer on this slice. So from `#184` until `#233` no CI run of THAT
+target re-derived either row. Row 69 was re-derived only by D2's gate, which passes
+`--ticker BTC-USD` explicitly; its default-ticker path (ADR-0040's v0.1.2 clause) and row 70
+were re-derived by nothing. Row 69 needed no new data: bug-log `#182` had measured that it
+reproduces identically from this slice and from the full cache.
+
+### Decision
+
+**D8 — This slice's producer witnesses read only tracked bytes, and the row they cannot
+re-derive is declared, never skipped.** Scoped to this slice and to rows 69 and 70.
+
+- The anchor-69 witness (`btc_default_sha_matches_anchor_69`) runs the bin's DEFAULT
+  invocation (no `--ticker`) on this slice. ADR-0040's v0.1.2 clause makes the default
+  byte-identical to anchor 69, so the witness complements D2's gate, which passes
+  `--ticker BTC-USD` explicitly. Two pins hold it. G1
+  (`anchor_69_witness_reads_only_tracked_bytes`) requires every file the default window
+  reads to exist and be tracked. N1 (`anchor_witness_on_ci_shaped_cache_fails_and_writes_nothing`)
+  runs the bin on two caches derived from `git ls-files` that hold a manifest and no parquet
+  (`data/yahoo/` as a CI checkout holds it, and this slice minus its parquets), and requires a
+  cache-miss refusal, exit 1, and nothing written. CI runs the target with
+  `--show-output`, requires exactly one `MEASURED` line from the witness and the target's
+  result count, and reports the row as a `::notice::`.
+- Row 70 has no tracked slice, and D1 stands. Its witness is an `#[ignore]` whose reason starts
+  `UNMEASURED`. Asked for with `--ignored` on a box without `data/yahoo/ETH-USD/1d/2024`, it
+  fails; it does not skip. CI requires that declared-ignored line and reports row 70 as
+  UNMEASURED on every run.
+- The witness keeps its own hasher (`strip_frontmatter` plus SHA-256, in the test). D3 binds
+  D2's gate, the one that stands for the runbook's recipe. A re-implementation that disagreed
+  with `scripts/hash_report.py` could only go red against the reconciled constant, never green.
+
+**Rejected.**
+
+- A tracked ETH slice (about 96 KB more market data). It reverses D1, and that is the
+  operator's data decision, not a bug fix.
+- A branch on the `CI` environment variable. The same test would then mean different things on
+  two boxes: a gate that fails outside its subject (bug-log `#189`).
+- Un-ignoring the ETH witness and passing `--skip` in ci.yml. Every fresh clone outside CI
+  would then fail it.
+
+**To § D2.** Row 69's body SHA is `135edd9b…` since 2026-11-08 (bug-log `#182`, ADR-0038
+§ D6.c), superseding `076929bb…`. The figure is unchanged; the body gained the buy-and-hold
+rows (bug-log `#151`).
+
+**To § D6.** CI runs this gate, and the D8 witness, on the macOS leg since 2026-11-09
+(ADR-0102), not the ubuntu leg. D6's ground, that reproducibility is a property of the data
+and the engine and not of the OS, is unchanged.
+
+### Consequences
+
+- Anchor 69 is re-derived twice per CI run, by D2's gate and by the D8 witness. Anchor 70 is
+  declared UNMEASURED in every run's annotations.
+- A fresh clone runs the target as `10 passed; 1 ignored`; the operator's box runs
+  `11 passed` with `--include-ignored`.
+- The ETH witness no longer runs by default anywhere. On the operator box it is opt-in with
+  `--ignored`. It never re-derived row 70 in CI: the test ran there and returned early.
+- The result count in ci.yml is a maintenance pin: a test added to the target changes it in
+  the same commit, and the step's error says so.
+- No anchor, report or engine code moves; 119/119.
+
+## Changelog
+
+- 2026-11-28 — Amended by bug-log `#233`: D8 added; dated notes to D2 (the row's body SHA)
+  and D6 (the CI leg).
