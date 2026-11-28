@@ -279,7 +279,8 @@ fn assert_once(prod: &str, needle: &str, file: &str) {
 /// SRC1 (#190 wiring) — the sweep's `main` resolves its write dir from the PARSED
 /// axes and flag, and writes there. WS1 exercises `main` for the momentum family
 /// only; this is what reaches it for the other nine (the bin's own source-level
-/// precedent cannot fail: its needles match themselves, bug-log #238).
+/// precedent could not fail, its needles matched themselves; bug-log #238 replaced it
+/// with runs of the bin, `param_sweep_bin_axis_guard.rs`).
 #[test]
 fn sweep_main_routes_its_write_through_the_parsed_axes() {
     let file = "param_robustness_sweep.rs";

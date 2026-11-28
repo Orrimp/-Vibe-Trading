@@ -831,6 +831,65 @@ jobs:
         shell: bash
         run: scripts/ci_run_annotated.sh "threshold-sweep-readonly" cargo test -p backtest --features realdata,candle,yahoo --test threshold_sweep_readonly
 
+      # bug-log #238 — the sweep's axis guard, run as the shipped bin in the build the
+      # anchored runs use (`realdata`). "Test workspace (non-ui crates)" runs the same target
+      # without `realdata` on both legs; this is the one CI run of its `load real bars: ` arm,
+      # and the listed count below is the target's only CI count (ci_test_target_counts.py
+      # declares ui targets only). Same feature set as the two steps above, so it reuses
+      # their build. Needs no corpus: every run's `--data-root` is an absent `no-data` dir
+      # inside an empty tempdir that is the run's working directory.
+      #
+      # NOT COUNTED: the default-feature run of this target, in the workspace step, is the
+      # only coverage on Windows, and nothing counts its tests there (a cfg that compiled
+      # them out would pass in silence). Accepted for now; bug-log #190's wiring gap.
+      #
+      # The verdict is this step's own. It reads the two logs ci_run_annotated.sh tees to,
+      # `$RUNNER_TEMP/ci-annotated-<label>.log`, and never leans on that script's `^error`
+      # build-error matcher, which cannot see coloured lines (bug-log #256). ANSI escapes are
+      # stripped before matching, so the checks hold under this job's CARGO_TERM_COLOR. A
+      # missing or empty log is an error, not a zero: a run that captured nothing measured
+      # nothing (bug-log #187). The listing runs first, and a count other than 4 stops the
+      # step before any test runs; adding or removing a test in this target changes the 4 in
+      # the same commit. Then exactly one all-pass result line for those 4 is required.
+      # GitHub keeps about 10 annotations per step: if all 4 tests fail, the script's own
+      # annotations can use them up and this step's `result` error may not show, but the
+      # step still exits 1. No test command is written out in this comment (bug-log #252).
+      # bash 3.2-safe (bug-log #194).
+      - name: "backtest realdata-gated sweep axis guard (bug-log #238)"
+        if: always() && matrix.os == 'macos-latest'
+        shell: bash
+        run: |
+          want=4
+          dir="${RUNNER_TEMP:-/tmp}"
+          esc=$(printf '\033')
+          plain() { sed "s/${esc}\[[0-9;]*m//g" "$1"; }
+          rc=0
+          scripts/ci_run_annotated.sh "sweep-axis-guard-list" cargo test -p backtest --features realdata,candle,yahoo --test param_sweep_bin_axis_guard -- --list || rc=1
+          list="$dir/ci-annotated-sweep-axis-guard-list.log"
+          if [ ! -s "$list" ]; then
+            echo "::error title=sweep-axis-guard-realdata: log::${list} is missing or empty: the listing captured nothing, so nothing was counted (bug-log #187, #238)."
+            exit 1
+          fi
+          n=$(plain "$list" | grep -acE ': test$' || true); n=${n:-0}
+          echo "param_sweep_bin_axis_guard lists ${n} tests under realdata (declared ${want}); listing exit ${rc}"
+          if [ "$rc" -ne 0 ] || [ "$n" -ne "$want" ]; then
+            echo "::error title=sweep-axis-guard-realdata: count::param_sweep_bin_axis_guard lists ${n} tests under realdata, declared ${want} (listing exit ${rc}). A test was added, removed or compiled out by a cfg: update the count in the same commit (bug-log #238)."
+            exit 1
+          fi
+          scripts/ci_run_annotated.sh "sweep-axis-guard-realdata" cargo test -p backtest --features realdata,candle,yahoo --test param_sweep_bin_axis_guard || rc=1
+          log="$dir/ci-annotated-sweep-axis-guard-realdata.log"
+          if [ ! -s "$log" ]; then
+            echo "::error title=sweep-axis-guard-realdata: log::${log} is missing or empty: the test run captured nothing, so nothing was measured (bug-log #187, #238)."
+            exit 1
+          fi
+          res="^test result: ok\. ${want} passed; 0 failed; 0 ignored; 0 measured; 0 filtered out"
+          nres=$(plain "$log" | grep -acE "$res" || true); nres=${nres:-0}
+          echo "param_sweep_bin_axis_guard under realdata: test exit ${rc}; all-pass result lines ${nres}, want 1"
+          if [ "$rc" -ne 0 ] || [ "$nres" -ne 1 ]; then
+            echo "::error title=sweep-axis-guard-realdata: result::want test exit 0 and exactly one 'test result: ok. ${want} passed; 0 failed; 0 ignored' line, got exit ${rc} and ${nres} lines (bug-log #238)."
+            exit 1
+          fi
+
       # ── forecast's candle-gated tests (bug-log #163, operator-approved 2026-11-08) ──
       #
       # `cargo test` SKIPS a target whose `required-features` are unmet in silence:

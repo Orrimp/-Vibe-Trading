@@ -1649,6 +1649,11 @@ fn resolve_effective_out_dir(
 /// where the 1-15 grid-discriminator fix turned out to be inert in production
 /// because the binary never called the seam its test asserted.
 ///
+/// `main`'s call is pinned by running the shipped binary: anchor #86's tuple with any one
+/// pairing axis forged (real lane) and anchor #104's basis tuple on the gbm lane stop here,
+/// and their twins on the real lane, the tuples themselves, pass on to the first data step
+/// (`tests/param_sweep_bin_axis_guard.rs` AG1-AG4, bug-log #238).
+///
 /// Two independent checks:
 ///
 /// 1. **Axis pairing** ([`validate_grid_axis_pairing`]) — the EIGHT-axis tuple
@@ -1752,6 +1757,7 @@ fn main() -> Result<()> {
 
     // Review 1-16/1-17/1-18/1-20: bail EARLY on a misinvocation. See
     // `validate_cli_axes` for the full axis inventory and why each one forges.
+    // Pinned by running this binary: tests/param_sweep_bin_axis_guard.rs (bug-log #238).
     validate_cli_axes(&args)?;
 
     info!(
@@ -2976,14 +2982,22 @@ mod tests {
     // inline copy of the naming logic and never called the extracted seam, while
     // the test asserted the library function nobody used.
     //
-    // The three tests below close that gap end-to-end without running the
-    // binary as a subprocess (a ~160 s exec penalty on this platform):
+    // The three tests below pin the SEAM: real `clap` parsing → the exact `validate_cli_axes`
+    // `main` calls. The forged tuples are refused and the anchored ones pass, and between them
+    // every read the guard makes that DECIDES its verdict is pinned two-sidedly: the eight
+    // pairing arguments, the parsed seed, the three sidecar predicates (refused: forges F4-F6;
+    // accepted: CA's gbm-lane line) and the generator comparison. A literal in place of any of
+    // those reads turns CF, CA or CP red, and for the four boolean reads both `true` and
+    // `false` do (bug-log #238, probes A1-A13, A10t-A13t). The message's own reads are not
+    // pinned here.
     //
-    //   1. real `clap` parsing → the exact `validate_cli_axes` that `main` calls
-    //      (proves the flags reach the fields the guard reads);
-    //   2. the anchored invocation parses and PASSES (accept-set);
-    //   3. a source-level assertion that `main` still calls the seam and still
-    //      hands it the parsed `args.*` fields rather than literals.
+    // The CALL SITE (`main` hands the guard the parsed value of every pairing axis, AG1 on the
+    // real lane; calls it on the gbm lane too, AG3; before any data step, and stops there) is
+    // pinned by running the shipped binary: `tests/param_sweep_bin_axis_guard.rs` AG1-AG4,
+    // with AG2/AG4 as the accepted twins. Every run there stops before any
+    // work (a refused run at the guard, an accepted one at the first data step, with no data),
+    // so a run costs only its process start. (The source scan that sat here could not fail:
+    // its needles occurred in its own text, bug-log #238.)
 
     /// Parse a real command line exactly as the shipped binary does.
     fn parse_cli(extra: &[&str]) -> Args {
@@ -3089,6 +3103,45 @@ mod tests {
             err.contains("block-bootstrap-real") && err.contains("gbm-smoke"),
             "the bail must name the required generator and the requested one: {err}"
         );
+
+        // Forge F5: the funding sidecar × generator. Carry on the gbm lane loads no funding,
+        // so every score is None. CA's carry-tier1 line on block-bootstrap-real is its
+        // passing twin (#161); bug-log #238 probe A11 turns this red.
+        let args = parse_cli(&[
+            "--grid",
+            "carry-tier1",
+            "--score-source",
+            "carry",
+            "--generator",
+            "gbm-smoke",
+        ]);
+        let err = validate_cli_axes(&args)
+            .expect_err("carry on the gbm lane must be rejected")
+            .to_string();
+        assert!(
+            err.contains("block-bootstrap-real") && err.contains("gbm-smoke"),
+            "the bail must name the required generator and the requested one: {err}"
+        );
+
+        // Forge F6: the MN sidecars × generator, at an anchored MN rung. CA's mn-tier1 lines
+        // on block-bootstrap-real are its passing twins (#161); probe A12 turns this red.
+        let args = parse_cli(&[
+            "--grid",
+            "mn-tier1",
+            "--score-source",
+            "mn-funding-spread",
+            "--generator",
+            "gbm-smoke",
+            "--taker-fee-bps",
+            "0",
+        ]);
+        let err = validate_cli_axes(&args)
+            .expect_err("an MN score on the gbm lane must be rejected")
+            .to_string();
+        assert!(
+            err.contains("block-bootstrap-real") && err.contains("gbm-smoke"),
+            "the bail must name the required generator and the requested one: {err}"
+        );
     }
 
     /// ACCEPT-SET at the CLI level: the invocations that produced the anchored
@@ -3104,6 +3157,19 @@ mod tests {
             "the CLI defaults ARE the legacy literals every pre-basis anchor ran at"
         );
         validate_cli_axes(&args).expect("the default momentum invocation must pass");
+
+        // The sidecar check's ACCEPT side on the gbm lane (bug-log #238). Forges F4-F6 are
+        // its refusals; a score that loads no sidecar must pass there, so `true` in place
+        // of any of the three sidecar predicates turns this red (probes A11t-A13t).
+        let args = parse_cli(&[
+            "--grid",
+            "tier1",
+            "--score-source",
+            "vol-adjusted-return",
+            "--generator",
+            "gbm-smoke",
+        ]);
+        validate_cli_axes(&args).expect("a score that loads no sidecar must pass on the gbm lane");
 
         // The basis fee ladder (#100..#107), as actually invoked.
         for fee in ["0", "2", "5", "10"] {
@@ -3340,50 +3406,6 @@ mod tests {
                     Some(0x00C0_FFEE)
                 },
                 "every anchored body records `| master_seed | 0xC0FFEE |`: {grid:?}"
-            );
-        }
-    }
-
-    /// `main` must still CALL the guard, and still hand it the PARSED fields.
-    ///
-    /// The two tests above drive `validate_cli_axes` directly, so they cannot
-    /// see a `main` that stopped calling it or that started passing literals
-    /// (`4, 2`) instead of `args.taker_fee_bps, args.slippage_bps` — the precise
-    /// shape of the 1-18 inert-fix finding. This asserts both properties against
-    /// the source of this very file.
-    #[test]
-    fn main_still_binds_the_axis_guard_to_the_parsed_args() {
-        let src = include_str!("param_robustness_sweep.rs");
-
-        assert!(
-            src.contains("    validate_cli_axes(&args)?;"),
-            "main() must call validate_cli_axes(&args) before it touches any data. If this \
-             call was removed or moved after the data load, every forge vector the guard \
-             closes is open again in the shipped binary."
-        );
-
-        // The guard's own body must read the parsed fee fields, not constants.
-        let body_start = src
-            .find("fn validate_cli_axes(args: &Args) -> Result<()> {")
-            .expect("validate_cli_axes must exist");
-        let body = &src[body_start..];
-        for field in [
-            "args.grid",
-            "args.direction",
-            "args.selection_mode",
-            "args.score_source",
-            "args.horizon",
-            "args.taker_fee_bps",
-            "args.slippage_bps",
-            "args.paths",
-            "args.ensemble_seed",
-            "args.generator",
-        ] {
-            assert!(
-                body.contains(field),
-                "validate_cli_axes must pass the PARSED `{field}` to the guard. Passing a \
-                 literal instead makes the guard validate a value the run never uses — an \
-                 inert fix (the 1-18 finding), not a closed forge axis."
             );
         }
     }
