@@ -550,6 +550,22 @@ jobs:
         if: always() && matrix.os == 'macos-latest'
         run: cargo clippy -p ui --tests -- -D warnings
 
+      # ── rustfmt — canonical leg (bug-log #257) ─────────────────────────────
+      #
+      # CLAUDE.md states `cargo fmt` on save, and nothing checked it: neither this
+      # workflow nor the committed .githooks/pre-commit ran rustfmt. The drift that
+      # showed it: crates/llm/tests/no_secrets_in_artifacts_test.rs:495 had been
+      # unformatted since cebba421 (2026-11-10), found 2026-11-28 by the #233 fix
+      # session, and it was the ONLY drift in the workspace (`--all --check`).
+      # rustfmt comes with the pinned toolchain (rust-toolchain.toml lists it), so
+      # this step installs nothing. It formats no file: `--check` only reports.
+      # `--all` covers the 17 workspace members and not vendor/ (the two forks are
+      # [patch] path packages, not members). One leg: formatting is not
+      # OS-specific. Measured on the dev box: under 2 s.
+      - name: rustfmt (workspace, canonical leg only)
+        if: always() && matrix.os == 'macos-latest'
+        run: cargo fmt --all -- --check
+
       # ── All legs: build the ui crate (fixtures binary) ────────────────────
       - name: Build ui (fixtures)
         run: cargo build -p ui --bin cockpit --features fixtures

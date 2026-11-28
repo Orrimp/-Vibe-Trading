@@ -495,7 +495,9 @@ mod sk_shape_boundary {
     fn the_left_boundary_separates_a_key_from_an_english_word() {
         // FIRES — a key at the start of input, and after a non-word byte.
         assert!(sk_shape_hit(b"sk-ant-api03-ABCDEFGHIJKLMNOP"));
-        assert!(sk_shape_hit(b"Authorization: sk-ant-api03-ABCDEFGHIJKLMNOP"));
+        assert!(sk_shape_hit(
+            b"Authorization: sk-ant-api03-ABCDEFGHIJKLMNOP"
+        ));
         assert!(sk_shape_hit(b"(sk-proj-ABCDEFGHIJKLMNOP)"));
 
         // SILENT — the exact prose that produced the two false positives.
