@@ -14,6 +14,7 @@
 //! ├── equity_loader.rs — cached-report scanner (M2 / T-D-10)
 //! ├── defaults.rs      — cold-start constant (M-FINAL / T-D-17)
 //! ├── persistence.rs   — JSON read/write + debounce (M-FINAL / T-D-17)
+//! ├── run_activity.rs  — the binary's `LabRun` activity lifecycle (`live`; bug-log `#224`)
 //! └── runner.rs        — ADR-0030 invocation glue (M2.5 / T-D-14)
 //! ```
 
@@ -30,6 +31,11 @@ pub mod pid_alive;
 /// lab-end-to-end-v2 Wave D-4 T-AR-6 — LabProgressRecipe subscription.
 /// Streams backtest progress events from tokio mpsc into the iced update loop.
 pub mod progress;
+/// cockpit-activity-status-bar T-D-N8 / bug-log `#224` — the binary's `LabRun` activity:
+/// started on `LabRunRequested`, then ticked, cancelled or ended by the run's classified outcome.
+/// Gated behind `live` because the handle is `agent`'s.
+#[cfg(feature = "live")]
+pub mod run_activity;
 pub mod runner;
 pub mod state;
 pub mod trainer;

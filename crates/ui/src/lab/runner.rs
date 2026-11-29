@@ -1309,7 +1309,8 @@ pub async fn run_binance_preload_arm(
 /// `"operator cancelled during preload"` tagged with
 /// [`preload_notice::CANCELLED_TAG`] (bug-log `#215`; `classify` gives
 /// `RunMessageKind::Cancelled`). `scenario_cfg` is left untouched in every
-/// error case.
+/// error case. A no-data notice still returns `Err(<tagged>)`, but its
+/// `YahooPreload` activity ends `Success` (bug-log `#224`).
 #[cfg(feature = "live")]
 pub async fn run_yahoo_preload_arm(
     rt: &tokio::runtime::Handle,
@@ -1443,10 +1444,15 @@ pub async fn run_yahoo_preload_arm(
             Ok(())
         }
         Err(e) => {
-            // End { Failed } before returning the error (R1.3 / F3), with the
-            // NO_DATA_TAG sentinel stripped for log cleanliness (Caution #4).
+            // bug-log #224: the activity ends by the run's classified outcome, the mapping the
+            // binary's LabRun activity uses (ADR-0042 § Changelog). A no-data notice is a
+            // completed preload (lab-yahoo-empty-range-ux D-ER-3; ADR-0042 D1.5: the tape is
+            // operator-eyeball UX), so it ends Success and the tape drops the row at once. A
+            // hard error ends Failed(<the error, verbatim, no tag>). R1.3 / F3 are the Drop
+            // contract only; they never said a notice ends Failed.
             if let Some(handle) = yahoo_activity_handle {
-                handle.fail(preload_notice::classify(e.as_str()).msg().as_str());
+                let outcome = preload_notice::activity_outcome(&e);
+                crate::lab::run_activity::end_activity(handle, outcome);
             }
             Err(e)
         }
@@ -1482,7 +1488,8 @@ pub async fn run_yahoo_preload_arm(
 /// the preload block (T-D-N7). `ActivitySender` is `Clone + Send` so it
 /// crosses the `iced::Task::perform` async closure safely.
 /// The `LabRun` `ActivityHandle` lifecycle (T-D-N8) is managed by the caller
-/// on the iced side — see `AppState::lab_activity_handle`.
+/// on the iced side — see `AppState::lab_run_activity`, a
+/// `lab::run_activity::LabRunActivity` (bug-log `#224`).
 #[allow(clippy::needless_pass_by_value, clippy::too_many_lines)]
 pub fn spawn_lab_run(
     #[cfg(feature = "live")] rt_handle: Option<&tokio::runtime::Handle>,
@@ -1766,7 +1773,9 @@ pub fn spawn_lab_run(
 /// neither (a hard error) — decoded by `classify`. Both sentinels open with a
 /// non-renderable control character that cannot appear in any operator-facing
 /// copy (ADR-0040 § Changelog 2026-05-30 item (3); `CANCELLED_TAG` since
-/// bug-log `#215`).
+/// bug-log `#215`). The tag also decides what a run's activities end with
+/// ([`preload_notice::activity_outcome`], bug-log `#224`): a notice is a
+/// completed run, a Stop is cancelled, anything else failed.
 pub mod preload_notice {
     use smol_str::SmolStr;
 
@@ -1818,6 +1827,23 @@ pub mod preload_notice {
             RunMessageKind::Notice(SmolStr::new(stripped))
         } else {
             RunMessageKind::Error(SmolStr::new(raw))
+        }
+    }
+
+    /// The activity outcome a Lab run's classified error ends its activity with (bug-log `#224`;
+    /// ADR-0042 § Changelog). A no-data notice is a completed run (lab-yahoo-empty-range-ux
+    /// D-ER-3), so `Success`, and the status bar's tape drops the row at once. An operator Stop
+    /// (`#215`) is `Cancelled`. Anything else is `Failed(<raw, verbatim>)`, which by `classify`'s
+    /// contract carries no sentinel prefix. The one mapping both Lab producers use: the
+    /// binary's `LabRun` activity (`lab::run_activity::LabRunActivity`) and the Yahoo preload
+    /// arm's `YahooPreload` activity.
+    #[must_use]
+    pub fn activity_outcome(raw: &str) -> trading_core::ActivityOutcome {
+        use trading_core::ActivityOutcome;
+        match classify(raw) {
+            RunMessageKind::Notice(_) => ActivityOutcome::Success,
+            RunMessageKind::Cancelled(_) => ActivityOutcome::Cancelled,
+            RunMessageKind::Error(msg) => ActivityOutcome::Failed(msg.to_string()),
         }
     }
 
@@ -1931,6 +1957,69 @@ pub mod preload_notice {
             assert!(
                 matches!(classify(body), RunMessageKind::Error(s) if s == body),
                 "the same body untagged must classify as Error(body)"
+            );
+        }
+
+        /// bug-log `#224` U1 — a no-data notice is a completed run: `activity_outcome` ends it
+        /// `Success`. Its twin, the same body without the tag, is a hard error and ends
+        /// `Failed(<body>)` (the pair differs only in the tag, `#161`).
+        #[test]
+        fn activity_outcome_ends_a_no_data_notice_success_and_its_untagged_twin_failed() {
+            use trading_core::ActivityOutcome;
+            let notice = no_data_message("BTC-USD", "2026-04-29", "2026-05-29");
+            let Some(body) = notice.strip_prefix("\u{1}NODATA\u{1}") else {
+                panic!("HARNESS: no_data_message builds a NO_DATA_TAG-tagged fixture: {notice:?}")
+            };
+            assert!(
+                matches!(activity_outcome(&notice), ActivityOutcome::Success),
+                "a no-data notice must end its activity Success; got {:?}",
+                activity_outcome(&notice)
+            );
+            assert!(
+                matches!(activity_outcome(body), ActivityOutcome::Failed(ref r) if r == body),
+                "the same body untagged must end Failed(<body>); got {:?}",
+                activity_outcome(body)
+            );
+        }
+
+        /// bug-log `#224` U2 — an operator Stop ends `Cancelled`; the same body untagged is a
+        /// hard error and ends `Failed(<body>)`.
+        #[test]
+        fn activity_outcome_ends_a_stop_cancelled_and_its_untagged_twin_failed() {
+            use trading_core::ActivityOutcome;
+            let stop = cancelled_message("operator cancelled during preload");
+            assert!(
+                matches!(activity_outcome(&stop), ActivityOutcome::Cancelled),
+                "a Stop must end its activity Cancelled; got {:?}",
+                activity_outcome(&stop)
+            );
+            assert!(
+                matches!(
+                    activity_outcome("operator cancelled during preload"),
+                    ActivityOutcome::Failed(ref r) if r == "operator cancelled during preload"
+                ),
+                "the same body untagged must end Failed(<body>); got {:?}",
+                activity_outcome("operator cancelled during preload")
+            );
+        }
+
+        /// bug-log `#224` U3 — a hard error ends `Failed(<the error, verbatim>)`, the empty
+        /// string included (`classify`'s empty-string edge).
+        #[test]
+        fn activity_outcome_keeps_a_hard_error_verbatim() {
+            use trading_core::ActivityOutcome;
+            assert!(
+                matches!(
+                    activity_outcome("network error: connection refused"),
+                    ActivityOutcome::Failed(ref r) if r == "network error: connection refused"
+                ),
+                "a hard error must end Failed(<verbatim>); got {:?}",
+                activity_outcome("network error: connection refused")
+            );
+            assert!(
+                matches!(activity_outcome(""), ActivityOutcome::Failed(ref r) if r.is_empty()),
+                "the empty string must end Failed(\"\"); got {:?}",
+                activity_outcome("")
             );
         }
 

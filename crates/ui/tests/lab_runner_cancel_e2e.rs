@@ -93,7 +93,7 @@
 //! | T215-P5 | `runner.rs` `spawn_lab_run`: `Err(backtest::engine::RunError::Cancelled) => {` → `… if false => {` | 6 alone (7 stays green) |
 //! | T215-P6 | `state.rs`: `model.lab_state.last_run_cancelled = true;` → `= false;` | 4, 6 |
 //! | T215-P10 | `runner.rs` `spawn_lab_run`: `Err(e) => Err(SmolStr::new(format!("{e}"))),` → `Err(e) => Err(preload_notice::cancelled_message(&e.to_string())),` | 7 alone |
-//! | T215-P11 | `runner.rs` `run_yahoo_preload_arm`, the classified-error arm's trailing `Err(e)` (after `handle.fail(preload_notice::classify(e.as_str()).msg().as_str());`) → `Err(preload_notice::cancelled_message(&e))` | 5 alone |
+//! | T215-P11 | `runner.rs` `run_yahoo_preload_arm`, the classified-error arm's trailing `Err(e)` (after `crate::lab::run_activity::end_activity(handle, outcome);` and its closing `}`) → `Err(preload_notice::cancelled_message(&e))` | 5 alone |
 //! | T215-P13 | `state.rs` `RunFinished.detail`: `crate::lab::runner::preload_notice::classify(e)` / `.msg()` / `.to_string()` → `e.to_string()` | 4 alone ("the session log must record the Stop's body, without the U+0001 tag") |
 //!
 //! P7, P8, P9, P12 and P14 have no red here by design (render, `run_button` and

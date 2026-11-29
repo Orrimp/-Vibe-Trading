@@ -101,6 +101,21 @@
 # widget's marker names it and says so; the file is a NAMED_FILES entry so a
 # rename reaches this gate. It calls no clock itself: 78 files, 6 exemptions.
 #
+# RE-VERIFIED 2026-11-29 (bug-log `#224`). A third populated-tape render
+# landed: `tests/lab_run_activity_render.rs` replays the production Lab run's
+# activity events (the binary's `LabRun` row, through `ui::lab::run_activity`,
+# and the preload arm's `YahooPreload` row) as `ActivityEventReceived` through
+# `program_from_build`, so its failed rows are stamped by `ActivityTape::apply`'s
+# own clock read and their elapsed label is wall-clock. It stays out of every
+# baseline because it stores none. On the frames that hold a failed row it
+# counts colours, and its one byte comparison of such a band (L2: FS's status
+# bar against ES's) asserts only that they DIFFER, which a red row against an
+# empty bar always does. Every band it asserts byte-IDENTICAL has an empty tape
+# (the no-data frames, the Stop frames and the idle references: a `Success` or
+# `Cancelled` row is dropped at once). The widget's marker names it; the file is
+# a NAMED_FILES entry so a rename reaches this gate. It calls no clock itself:
+# 79 files, 6 exemptions.
+#
 # Acceptance criteria (V4):
 #   - Exits 0 on the clean tree.
 #   - Exits non-zero when a `SystemTime::now()` is injected.
@@ -162,13 +177,14 @@ SCAN_DIRS=(
 )
 
 # The harness's own files, which live outside those trees. Every entry MUST
-# exist — these seven are also what makes a mis-rooted run impossible to mistake
+# exist — these eight are also what makes a mis-rooted run impossible to mistake
 # for a clean one. The sixth (bug-log `#217`) is the one pixel test that bakes a
 # clock reading into rendered state: `activity_tape.rs`'s exemption rests on
 # its seed being an hour AHEAD of the clock, so its `Instant::now()` carries a
 # marker that says so, and this gate reads it. The seventh (bug-log `#215`)
 # renders tape rows stamped by production's own clock read; the exemption
-# rests on what it compares (above), and the widget's marker names it.
+# rests on what it compares (above), and the widget's marker names it. The
+# eighth (bug-log `#224`) does the same for the binary's `LabRun` row.
 NAMED_FILES=(
   "crates/ui/src/test_support.rs"
   "crates/ui/tests/visual_snapshots.rs"
@@ -177,11 +193,13 @@ NAMED_FILES=(
   "crates/ui/tests/fixtures/visual_diff.rs"
   "crates/ui/tests/activity_tape_failed_hold_render.rs"
   "crates/ui/tests/lab_stop_render.rs"
+  "crates/ui/tests/lab_run_activity_render.rs"
 )
 
 # Non-vacuity floor. Measured 2026-11-10: 51 `widgets/*.rs` + 20 `screens/*.rs`
 # + 5 named = 76; since 2026-11-24 (bug-log `#217`) + 6 named = 77, then
-# (bug-log `#215`) + 7 named = 78. The floor's job is to make "the glob returned nothing" or a
+# (bug-log `#215`) + 7 named = 78, then (bug-log `#224`) + 8 named = 79.
+# The floor's job is to make "the glob returned nothing" or a
 # mis-rooted walk impossible to mistake for a pass — NOT to turn every deleted
 # widget into a gate failure, which is why it sits below the measurement rather
 # than on it. A drop to 59 means something structural moved and should be read,

@@ -109,8 +109,9 @@ fn yahoo_preload_activity_emits_start_and_end_success() {
 
 /// T-D-N7 — Yahoo preload producer emits End { Failed } on error.
 ///
-/// When `preload_yahoo_bars` returns an Err, the caller calls `handle.fail()`
-/// before returning. Verify the End { Failed } event carries the error message.
+/// When the arm's preload returns a hard error, the caller calls `handle.fail()`
+/// before returning; a no-data notice ends `Success` since bug-log `#224`.
+/// Verify the End { Failed } event carries the error message.
 #[test]
 fn yahoo_preload_activity_emits_end_failed_on_error() {
     let bus_cfg = BusConfig::default();

@@ -61,7 +61,7 @@
 //! | F-P2 (AC4) | `run_yahoo_preload_arm` | `_ = ticker.tick() => {` | `_ = std::future::pending::<()>() => {` | `yahoo_arm_ticker_emits_during_preload_with_increasing_elapsed` at "expected 3..=5 ticker events during a 1000 ms preload; got 0"; test 3's precondition |
 //! | F-P6 | `run_yahoo_preload_arm` | `ticker.tick().await;` (the t=0 consume) | append a detached `rt.spawn` ticker holding a `progress_tx` clone | `yahoo_arm_ticker_stops_after_preload_resolves` at "after the post-return marker the channel must close with no further item" |
 //! | F-P7 | `run_yahoo_preload_arm` (NOT the Binance arm: its first line also occurs in `run_binance_preload_arm`) | the 3-line block `match classify_preload_result(preload_result, cfg) {` / `Ok((bars, _sha)) => {` / `scenario_cfg.data_source = backtest::engine::ScenarioDataSource::YahooCache;` | first line → `match preload_result {` | `yahoo_arm_empty_bars_returns_no_data_notice` at "empty preload must short-circuit with a NO_DATA_TAG notice" |
-//! | F-P9 | `run_yahoo_preload_arm` | `preload_notice::classify(e.as_str()).msg().as_str()` | `e.as_str()` | `yahoo_arm_empty_bars_returns_no_data_notice` at "activity failure reason must be the tag-stripped notice" |
+//! | F-P9 → T224-P15 (bug-log `#224`; the row's line was deleted by the fix) | `run_yahoo_preload_arm` | `let outcome = preload_notice::activity_outcome(&e);` | `let outcome = trading_core::ActivityOutcome::Failed(preload_notice::classify(e.as_str()).msg().to_string());` (the arm's pre-`#224` mapping) | `yahoo_arm_empty_bars_returns_no_data_notice` at "a no-data preload must end its activity Success" |
 //! | F-P10 | `run_yahoo_preload_arm` | `s.start(ActivityKind::YahooPreload, yahoo_label)` | `ActivityKind::LabRun` | `yahoo_arm_reports_preload_activity_start_then_success_end` at "Start kind must be ActivityKind::YahooPreload" |
 //! | F-P11 | `run_yahoo_preload_arm` | `tokio::time::interval(std::time::Duration::from_millis(250))` | `250` → `25` | test 2 at "expected 3..=5 ticker events during a 1000 ms preload; got …" (upper bound) |
 //! | F-P12 | the same line | the same | `250` → `500` | test 2 at the same assert (lower bound) |
@@ -86,7 +86,7 @@
 //! | 1 | `yahoo_arm_emits_sentinel_before_preload_resolves` | sentinel late / not first; arm returned first; stale bars not overwritten |
 //! | 2 | `yahoo_arm_ticker_emits_during_preload_with_increasing_elapsed` | tick count outside 3..=5; first tick outside [200, 600) ms; stale stamps |
 //! | 3 | `yahoo_arm_ticker_stops_after_preload_resolves` | any item after the arm returned |
-//! | 4 | `yahoo_arm_empty_bars_returns_no_data_notice` | untagged / wrong notice; cfg written on failure; tagged activity reason |
+//! | 4 | `yahoo_arm_empty_bars_returns_no_data_notice` | untagged / wrong notice; cfg written on failure; a notice's activity not ended `Success` |
 //! | 5 | `yahoo_arm_hard_error_passes_through_verbatim` | a tagged / rewritten hard error; cfg written on failure |
 //! | 6 | `yahoo_arm_reports_preload_activity_start_then_success_end` | wrong kind / label / outcome; missing or duplicate event |
 //! | 7 | `task_driven::spawn_lab_run_routes_the_yahoo_override_through_the_arm` | override bypassed; no cancel; a Stop not tagged / not `Cancelled` (bug-log `#215`); activity not passed or not ended `Cancelled`; source not aborted |
@@ -235,7 +235,8 @@ fn yahoo_arm_ticker_stops_after_preload_resolves() {
 // ── Test 4 — an empty preload is a tagged no-data notice ─────────────────────
 
 /// Zero bars → `Err(NO_DATA_TAG + notice)`, `scenario_cfg` untouched, and the
-/// activity ends `Failed(<the tag-stripped notice>)`.
+/// activity ends `Success`: a no-data preload is a completed preload, not a
+/// failure (bug-log `#224`; lab-yahoo-empty-range-ux D-ER-3).
 #[test]
 fn yahoo_arm_empty_bars_returns_no_data_notice() {
     let mut run = start_arm(Spec {
@@ -300,18 +301,11 @@ fn yahoo_arm_empty_bars_returns_no_data_notice() {
         "the first event must be Start; got {events:?}"
     );
     match &events[1].phase {
-        ActivityPhase::End(ActivityOutcome::Failed(reason)) => {
-            assert_eq!(
-                reason.as_str(),
-                body.as_str(),
-                "activity failure reason must be the tag-stripped notice"
-            );
-            assert!(
-                !reason.contains('\u{1}'),
-                "the activity reason must carry no tag byte: {reason:?}"
-            );
-        }
-        other => panic!("the activity must end Failed(<notice>); got {other:?}"),
+        ActivityPhase::End(ActivityOutcome::Success) => {}
+        other => panic!(
+            "a no-data preload must end its activity Success (bug-log #224: a completed \
+             preload, not a failure); got {other:?}"
+        ),
     }
 }
 

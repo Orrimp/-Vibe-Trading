@@ -712,7 +712,7 @@ fn main() -> Result<()> {
         // cockpit-activity-status-bar v0.1.0 Wave C — T-D-N8 / T-D-N9.
         // Both handles start as None; started on the first activity trigger.
         #[cfg(feature = "live")]
-        lab_activity_handle: None,
+        lab_run_activity: ui::lab::run_activity::LabRunActivity::default(),
         #[cfg(feature = "live")]
         training_activity_handle: None,
         // cockpit-training-pressed-wiring v0.1.0 T-D-N1.
@@ -1071,22 +1071,17 @@ struct AppState {
     lab_progress_recipe_salt: u64,
 
     // ── cockpit-activity-status-bar v0.1.0 Wave C — T-D-N8 / T-D-N9 ─────────
-    /// In-flight Lab run `ActivityHandle` (T-D-N8 approach A).
-    ///
-    /// Started on `LabRunRequested` (before `iced::Task::perform`); ticked
-    /// on each `LabRunProgress` message; ended (`Success` or `Failed`) on
-    /// `LabRunCompleted`. Held on the iced side because `ActivityHandle` is
-    /// `!Send` (uses `Cell<>` for the throttle state).
-    ///
-    /// `None` when no run is in flight.
+    /// The in-flight Lab run's `LabRun` activity (T-D-N8; bug-log `#224`), started on
+    /// `LabRunRequested` and then ticked, cancelled or ended by `LabRunActivity::observe`,
+    /// which this wrapper calls once per message.
     #[cfg(feature = "live")]
-    lab_activity_handle: Option<agent::ActivityHandle>,
+    lab_run_activity: ui::lab::run_activity::LabRunActivity,
 
     /// In-flight Training subprocess `ActivityHandle` (T-D-N9 approach A).
     ///
     /// Started on `TrainingPressed`; ticked on each `TrainingEventsRefreshed`;
     /// ended (`Success` or `Cancelled`) on `TrainingExited` / `TrainingCancelPressed`.
-    /// Held on the iced side — same `!Send` constraint as `lab_activity_handle`.
+    /// Held on the iced side, like `lab_run_activity`.
     ///
     /// `None` when no training run is in flight.
     #[cfg(feature = "live")]
@@ -1263,7 +1258,7 @@ impl Clone for AppState {
             // Activity handles are never cloned — they are unique per run.
             // The clone only happens at cold-boot where both are None.
             #[cfg(feature = "live")]
-            lab_activity_handle: None,
+            lab_run_activity: ui::lab::run_activity::LabRunActivity::default(),
             #[cfg(feature = "live")]
             training_activity_handle: None,
             // Training log receiver is not cloned — clone only happens at cold-boot.
@@ -1596,21 +1591,6 @@ impl AppState {
         // T-D3.4 — detect LabRunStopRequested to drop the cancel handle.
         let lab_run_stop_requested = matches!(&msg, Message::LabRunStopRequested);
 
-        // cockpit-activity-status-bar T-D-N8 — capture LabRunProgress current
-        // bar so we can tick the activity handle after state::update.
-        #[cfg(feature = "live")]
-        let lab_run_progress_current: Option<u64> = match &msg {
-            Message::LabRunProgress(p) => Some(p.current_bar as u64),
-            _ => None,
-        };
-        // cockpit-activity-status-bar T-D-N8 — capture LabRunCompleted error
-        // so we can fail the activity handle if needed.
-        #[cfg(feature = "live")]
-        let lab_run_completed_err: Option<smol_str::SmolStr> = match &msg {
-            Message::LabRunCompleted(Err(e)) => Some(e.clone()),
-            _ => None,
-        };
-
         // cockpit-activity-status-bar T-D-N9 / cockpit-training-pressed-wiring T-D-N1 —
         // capture training lifecycle events. `TrainingPressed` is intercepted BELOW
         // (before delegation) to spawn the subprocess and populate the activity handle.
@@ -1720,6 +1700,12 @@ impl AppState {
             self.training_log_rx = None;
             self.cockpit.lab_state.training_cancel = None;
         }
+
+        // cockpit-activity-status-bar T-D-N8 / bug-log #224: the LabRun activity's tick, Stop
+        // and end, by the run's classified outcome (ui::lab::run_activity). Here, before `msg`
+        // moves into `update`; `update` has no early return before this line.
+        #[cfg(feature = "live")]
+        self.lab_run_activity.observe(&msg);
 
         ui::live::update_and_dispatch_explain(
             &mut self.cockpit,
@@ -1846,33 +1832,6 @@ impl AppState {
             // header has its own "best of the bake-off" provenance).
             self.cockpit.pending_forward_promotion = None;
             return iced::Task::done(Message::ForwardPaperTradeStarted(budget, fx_note));
-        }
-
-        // ── cockpit-activity-status-bar T-D-N8 — Lab Run activity handle ───────
-        // Approach A: handle held on the iced side; ticked via LabRunProgress
-        // messages already flowing to the iced thread (no Send required).
-        #[cfg(feature = "live")]
-        {
-            // Tick on progress.
-            if let Some(current) = lab_run_progress_current
-                && let Some(ref handle) = self.lab_activity_handle
-            {
-                handle.tick(current);
-            }
-            // End on stop-requested: cancel the activity.
-            if lab_run_stop_requested && let Some(handle) = self.lab_activity_handle.take() {
-                handle.cancel();
-                // Drop emits End { Cancelled }.
-            }
-            // End on completion.
-            if lab_run_completed_any && let Some(handle) = self.lab_activity_handle.take() {
-                if let Some(ref err) = lab_run_completed_err {
-                    handle.fail(err.as_str());
-                    // Drop emits End { Failed }.
-                }
-                // Else: Success — Drop emits End { Success }.
-                drop(handle);
-            }
         }
 
         // ── cockpit-activity-status-bar T-D-N9 — Training activity handle ──────
@@ -2125,20 +2084,8 @@ impl AppState {
                 progress_rx,
             ))));
 
-            // cockpit-activity-status-bar T-D-N8 — start Lab Run activity handle
-            // (approach A: held on iced side, ticked via LabRunProgress messages,
-            // ended on LabRunCompleted). Label: "<strategy> · <symbol> · <range>".
-            let lab_activity_label = format!(
-                "Backtest {} · {} · {}",
-                run_cfg.strategy_id,
-                run_cfg.symbol,
-                run_cfg.range_label()
-            );
-            let lab_activity_sender = self.bus.activity();
-            self.lab_activity_handle = Some(
-                lab_activity_sender
-                    .start(agent::activity::ActivityKind::LabRun, lab_activity_label),
-            );
+            // cockpit-activity-status-bar T-D-N8 / bug-log #224: start the LabRun activity.
+            self.lab_run_activity.start(&self.bus.activity(), &run_cfg);
 
             // T-D-N7: pass the ActivitySender so spawn_lab_run can wrap the
             // Yahoo preload in its own YahooPreload handle (approach A inline).

@@ -372,7 +372,11 @@ SHA assertion.
   **Known residuals** (recorded in the story): the bin's `AppState` cannot be
   built in a test (K3 #6), so its `SubscriptionCtx` literal (C1-RES1,
   C1-RES2), its receiver lifecycle and the bin-side activity producers stay
-  unpinned; a cancelled Yahoo preload ends `Failed("operator cancelled")`,
+  unpinned *(2026-11-29, bug-log `#224`: the `LabRun` producer is pinned since
+  its lifecycle moved into `ui::lab::run_activity::LabRunActivity` —
+  `activity_tape_lab_run.rs` A1-A9 at the event layer, W1 at the source level,
+  `lab_run_activity_render.rs` at the pixel layer (AD-10, macOS); the Training
+  producer stays unpinned)*; a cancelled Yahoo preload ends `Failed("operator cancelled")`,
   not `Cancelled`, and `lab_runner_cancel_e2e.rs` pins it as it is
   *(fixed 2026-11-24, bug-log `#215`: it ends `Cancelled` and the Lab state
   records the Stop (`last_run_cancelled`), both pinned by

@@ -413,3 +413,33 @@ approach because:
   would have shown red for at most one 500 ms tick. The purge driver is
   ADR-0046's `ToastTick` (its § Changelog, the same day). D1.1–D1.5 are
   unchanged; UI-only; anchors 119/119.
+- 2026-11-29 (bug-log `#224` fix): amendment — what a Lab run's activities
+  end with. D1.3's three outcomes, for the two Lab producers (the binary's
+  `LabRun` and the Yahoo preload arm's `YahooPreload`), are read off the
+  run's classified result by
+  `ui::lab::runner::preload_notice::activity_outcome`: `Ok` gives `Success`;
+  a no-data notice gives `Success` (a completed run, lab-yahoo-empty-range-ux
+  D-ER-3; the Lab draws a muted note and the tape drops the row at once); a
+  Stop gives `Cancelled`; any other error gives `Failed(<verbatim, no
+  sentinel>)`. For the `LabRun` row this supersedes lab-yahoo-empty-range-ux
+  Caution #4, which accepted `fail(<tagged>)` for v0.1.0 because "the
+  activity tape is forensic, not operator-primary". D1.5 says the reverse
+  ("the activity tape is purely operator-eyeball UX"; forensics use the audit
+  ledger), so a red row is a signal to the operator, and a run the Lab calls
+  non-alarming must not raise it. For the `YahooPreload` row, what a no-data
+  preload ends with was never specified: its `Failed(<stripped>)` came from
+  the Drop contract (R1.3, F3), and it now ends `Success` on the same
+  grounds. Before: the binary's `LabRun` ended `Failed(<raw>)` for every
+  completion error, a no-data notice included (the U+0001 tag in its reason);
+  a Stop ended `Cancelled` only through the binary's Stop branch, which ran
+  before the completion. The binary's `LabRun` lifecycle moved into
+  `ui::lab::run_activity::LabRunActivity` (`start`, `observe`); the binary's
+  two calls are pinned at the source level (W1), because `AppState` cannot be
+  built in a test (ADR-0048 K3 #6). Enforced by: ci.yml's `cargo test -p ui`
+  steps (both legs; the pixel target on the macOS leg only), through the
+  lib's `lab::runner::preload_notice::classify_tests` (U1-U3),
+  `tests/activity_tape_lab_run.rs` (A1-A9, W1) and
+  `tests/lab_run_activity_render.rs` (L1-L4, AD-10, macOS); the two targets'
+  counts are declared in `scripts/ci_test_target_counts.py` (10 on both legs;
+  5 on macOS, 0 on Windows). D1.1–D1.5 unchanged; the tape and the widget unchanged; UI-only; anchors
+  119/119.

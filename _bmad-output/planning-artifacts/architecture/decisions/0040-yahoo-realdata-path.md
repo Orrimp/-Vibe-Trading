@@ -640,3 +640,7 @@ Binance / Coinbase / Kraken rows are untouched.
   operator Stop (neither a notice nor an error; `classify` checks it before
   `NO_DATA_TAG`). `LabRunResult` is unchanged. Details: ADR-0050 § Changelog
   2026-11-24.
+- 2026-11-29 (bug-log `#224`): item (3)'s tag also decides what a Lab run's
+  activities end with (`preload_notice::activity_outcome`: a no-data notice →
+  `Success`, a Stop → `Cancelled`, any other error → `Failed(<verbatim>)`).
+  `LabRunResult` is unchanged. Details: ADR-0042 § Changelog 2026-11-29.

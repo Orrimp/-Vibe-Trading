@@ -294,6 +294,14 @@ pub const ACTIVITY_KIND_YAHOO_LABEL: &str = "Loading data";
 /// Status-bar activity tape: label prefix for Lab Run backtest activities.
 pub const ACTIVITY_KIND_LAB_RUN_LABEL: &str = "Backtesting";
 
+/// The `LabRun` activity's event label, `Backtest <strategy> · <symbol> · <window>` (bug-log
+/// `#224`; moved unchanged from `bin/cockpit_live.rs`). The tape draws the kind label
+/// [`ACTIVITY_KIND_LAB_RUN_LABEL`], not this.
+#[must_use]
+pub fn fmt_lab_run_activity_label(strategy: &str, symbol: &str, window: &str) -> String {
+    format!("Backtest {strategy} · {symbol} · {window}")
+}
+
 /// Status-bar activity tape: label prefix for Training subprocess activities.
 pub const ACTIVITY_KIND_TRAINING_LABEL: &str = "Training";
 

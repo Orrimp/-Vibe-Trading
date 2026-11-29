@@ -38,13 +38,15 @@ THE COUNTS ARE DECLARED, NOT MEASURED OFF THE SUBJECT. Each one was read off
 the source at the stage that ships it: the `#[test]` / `#[tokio::test]` items
 that survive the leg's cfg set. Both legs build ui's default features (`live`,
 `yahoo`, `binance`, `live-fx`); Windows adds `fixtures`, which no declared file
-has a cfg on. Five declared files are OS-gated at file level (ADR-0057 D2, pixels
+has a cfg on. Six declared files are OS-gated at file level (ADR-0057 D2, pixels
 are macOS-canonical), so each declares its count on macOS and 0 on Windows:
 `activity_tape_failed_hold_render` (bug-log `#217`),
 `plan_export_button_render` and `forward_plan_populated_render` (bug-log `#223`
 and `#222`) and `lab_custom_range_render` (bug-log `#230`) are
-`#![cfg(target_os = "macos")]`, and `lab_stop_render` (bug-log `#215`) is
-`#![cfg(all(target_os = "macos", feature = "live"))]`. One more,
+`#![cfg(target_os = "macos")]`; `lab_stop_render` (bug-log `#215`) is
+`#![cfg(all(target_os = "macos", feature = "live"))]`; and `lab_run_activity_render`
+(bug-log `#224`) is `#![cfg(all(target_os = "macos", feature = "yahoo", feature =
+"binance"))]`. One more,
 `bidi_paragraph_separators` (bug-log `#239`), puts `#[cfg(target_os = "macos")]`
 on its 4 pixel items only, so Windows lists 4 fewer. The rows make the macOS-only
 AD-10 proofs' counts a measurement instead of a silent zero. No other declared
@@ -325,11 +327,33 @@ DECLARED: dict[str, dict] = {
                "`boot`, modelled) reads back what Inspect, a Compare cell and Open in Lab opened; a "
                "screen switch writes no file. No cfg on any item, so both legs list the same.",
     },
+    # ── bug-log #224 (a Lab run's activities end by its classified outcome) ──
+    "activity_tape_lab_run": {
+        "macos": 10,
+        "windows": 10,
+        "why": "A1-A9 + W1, bug-log #224, 3 -> 10: the production "
+               "`ui::lab::run_activity::LabRunActivity` on a real bus (start, tick, Stop, and "
+               "the end by the classified outcome: Ok and a no-data notice Success, a Stop "
+               "Cancelled, an error Failed verbatim), the real `spawn_lab_run` Task with both "
+               "activities (A8/A9), and the binary's wiring at the source level (W1). `live` "
+               "file gate, A8/A9 under `#[cfg(feature = \"yahoo\")] mod task_driven` (8 "
+               "without `yahoo`); no OS cfg. Until #224 it held 3 tests of agent's API and no "
+               "row.",
+    },
+    "lab_run_activity_render": {
+        "macos": 5,
+        "windows": 0,
+        "why": "L1-L4, the AD-10 pixel proof that a no-data run and a Stop draw no activity "
+               "row and a failed run draws a red one (bug-log #224), + the `#[ignore]` "
+               "`measure`, which `--list` includes. `#![cfg(all(target_os = \"macos\", "
+               "feature = \"yahoo\", feature = \"binance\"))]` (ADR-0057 D2; `binance` "
+               "implies `live`), so Windows lists 0 by design.",
+    },
 }
 
 # Non-vacuity floor for the declaration itself: deleting rows must be deliberate.
 # Raise it when a row is added; lowering it is a decision, not a fix.
-MIN_DECLARED = 25
+MIN_DECLARED = 27
 
 # ── Parsing ───────────────────────────────────────────────────────────────────
 

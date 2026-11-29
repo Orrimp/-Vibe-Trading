@@ -1,6 +1,8 @@
 //! Shared harness for the story 2-63 Wave F Yahoo-arm tests
 //! (`spawn_lab_run_yahoo_harness.rs`, `lab_runner_ticker_e2e.rs`,
-//! `lab_runner_cancel_e2e.rs`).
+//! `lab_runner_cancel_e2e.rs`), since bug-log `#215` and `#230` also of
+//! `lab_stop_render.rs` and `lab_custom_range_order.rs`, and since bug-log
+//! `#224` of `activity_tape_lab_run.rs` and `lab_run_activity_render.rs`.
 //!
 //! NOT a cargo target: cargo auto-discovers `tests/*.rs` and `tests/*/main.rs`
 //! only, so this `mod.rs` is compiled once into each test binary that includes

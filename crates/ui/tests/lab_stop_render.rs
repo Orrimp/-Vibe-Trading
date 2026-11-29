@@ -4,11 +4,15 @@
 //!
 //! **Scope of the status-bar claim.** The frames hold only the activity events
 //! the production ARM sends (`YahooPreload`). In the shipped cockpit every Lab
-//! run also puts the binary's `LabRun` activity on the tape, and on a Stop only
-//! `cockpit_live.rs`'s `LabRunStopRequested` branch (`handle.cancel()`) keeps
-//! that row from ending `Failed`. The binary's `AppState` cannot be built in a
-//! test (ADR-0048 K3 #6), so that branch is NOT in these frames and is unpinned
-//! (bug-log `#215` "Not done", `#224`).
+//! run also puts the binary's `LabRun` activity on the tape, and that row is
+//! NOT in these frames. Before bug-log `#224` only `cockpit_live.rs`'s
+//! `LabRunStopRequested` branch kept it from ending `Failed` on a Stop, in an
+//! `AppState` no test can build (ADR-0048 K3 #6; bug-log `#215` "Not done").
+//! *Since `#224` the binary's `LabRun` lifecycle is
+//! `ui::lab::run_activity::LabRunActivity`: the Stop branch ends it `Cancelled`
+//! at the press, and a Stop-tagged completion ends it `Cancelled` too. Its row
+//! is pinned at the pixel layer by `lab_run_activity_render.rs` (L3) and at the
+//! event layer by `activity_tape_lab_run.rs` (A5, A6).*
 //!
 //! ## What this file drives
 //!

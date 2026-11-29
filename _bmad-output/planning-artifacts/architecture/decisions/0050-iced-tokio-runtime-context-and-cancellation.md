@@ -5,7 +5,7 @@ status: accepted
 date: 2026-05-29
 supersedes: none
 superseded-by: none
-updated: 2026-11-24
+updated: 2026-11-29
 ---
 
 # ADR-0050: iced ↔ tokio runtime-context contract and cooperative cancellation primitives
@@ -386,3 +386,11 @@ invariant.
   pixel proof of the drawn button and of the `YahooPreload` row (macOS). The
   binary's own `LabRun` activity end on a Stop (`cockpit_live.rs`) stays
   unpinned (ADR-0048 K3 #6; bug-log `#224`).
+
+- 2026-11-29 (bug-log `#224`): the binary's `LabRun` Stop branch now lives in
+  `ui::lab::run_activity::LabRunActivity::observe`, pinned by
+  `activity_tape_lab_run.rs` A5 (`End(Cancelled)` at the press, nothing at
+  the completion). A `CANCELLED_TAG` completion with no Stop message before
+  it also ends `Cancelled` (A6; `lab_run_activity_render.rs` L3, frame S0),
+  so the latent path recorded at `#215` is closed. Details: ADR-0042
+  § Changelog 2026-11-29.
