@@ -5,6 +5,7 @@ status: accepted
 date: 2026-11-28
 supersedes: none
 superseded-by: none
+updated: 2026-11-28
 related: ["ADR-0055 Lab run persistence topology and anchor-safety (§ D9 item 3)", "ADR-0094 the Lab session persists, and the cockpit says whether it came back (§ D2)", "ADR-0057 cockpit render verification is macOS-canonical (D2)"]
 ---
 
@@ -86,8 +87,11 @@ keystroke then becomes a draft that drops the first one's character from the dis
 holds the commit). Nothing wrong is run or saved: the draft never parses, and Run refuses it by
 name. The dirty mark comes from the wrapper in `state::update`:
 `commits_custom_range` asks the same classifier, so the session is marked dirty exactly when
-`range` changes (ADR-0094 § D2 amendment). The cost: one commit per completed date-only bound,
-two for an RFC 3339 bound (its date-only prefix parses first), against one per keystroke before.
+`range` changes (ADR-0094 § D2 amendment). *(2026-11-28, bug-log `#250`: ADR-0094 § D2 now
+derives the mark from `SavedLab`. A commit changes `range`, and a draft changes only the unsaved
+`custom_draft`, so the outcome is the same and `commits_custom_range` is deleted.)* The cost:
+one commit per completed date-only bound, two for an RFC 3339 bound (its date-only prefix parses
+first), against one per keystroke before.
 
 **D4 — Run runs what the fields show.** `LabState::run_range()` is the draft while it edits
 `range`, else `range`; `lab_run_config` reads it. A draft never parses, so a Run from a draft is
@@ -168,7 +172,8 @@ the CLI and other callers.
     `set_range`);
   - `state::tests` D1-D8 (through `state::update`: a draft moves nothing but the text, a commit
     clears and persists, `persists_lab_state` is unchanged, the chip, Inspect and Compare drop the
-    draft, the session log keeps `range`);
+    draft, the session log keeps `range`) (D3 deleted by the `#250` fix with `persists_lab_state`,
+    its subject);
   - `widgets::date_range::tests` W2, W5, W5b, K1-K4 (`iced_test::Simulator`: the message per
     keystroke, the cross-field capture with a draft in both directions, and the messages of one
     widget tree applied through `update`, the stale batch included);
@@ -192,3 +197,7 @@ the CLI and other callers.
   ADR-0094 § D2 amended in the same commit. The review round, before the commit: D2's 210 px
   fields and hint copy, D3's recorded residual, D8 the order rule (correcting the Consequences'
   "the engine refuses it" sentence), and the probe record stated as measured.
+- 2026-11-28 (orchestrator, bug-log `#250` fix): D3's dirty-mark sentence gains a dated note
+  (ADR-0094 § D2 now derives the mark from `SavedLab`; `commits_custom_range` deleted, same
+  outcome), and the Consequences' `state::tests` D1-D8 entry notes D3's deletion with
+  `persists_lab_state`. No decision of this ADR changes.

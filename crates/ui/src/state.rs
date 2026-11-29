@@ -2906,42 +2906,26 @@ fn lab_run_inputs(lab: &LabState) -> std::collections::BTreeMap<String, String> 
     m
 }
 
-/// Does this message change something the saved Lab session records?
+/// Pure state transition, plus the lines that make the Lab session durable.
 ///
-/// Deliberately an explicit list rather than a `Message::Lab*` prefix match:
-/// run progress, run completion and stop requests are transient, and marking
-/// them dirty would rewrite the file on every progress tick. The schema
-/// (`persistence::LabStateJson`) is the contract — strategy, pair, range,
-/// compare set, training-panel state. Nothing else is persisted, so nothing
-/// else belongs here.
+/// The persistence wiring lives HERE rather than in each binary because `update` is the one seam
+/// both cockpits share, and for three years it was wired into neither (bug-log #102).
 ///
-/// `LabCustomRangeEdited` persists only when it commits, which depends on the state, so the
-/// wrapper asks [`commits_custom_range`] (bug-log `#230`, ADR-0094 § D2 amendment).
-#[must_use]
-pub const fn persists_lab_state(msg: &Message) -> bool {
-    matches!(
-        msg,
-        Message::LabSelectPair(..)
-            | Message::LabSelectPrimaryStrategy(..)
-            | Message::LabToggleCompare(..)
-            | Message::LabSelectRange(..)
-            | Message::TrainingPanelToggled
-    )
-}
-
-/// Pure state transition, plus the two lines that make the Lab session durable.
-///
-/// The persistence wiring lives HERE rather than in each binary because
-/// `update` is the one seam both cockpits share — and for three years it was
-/// wired into neither (bug-log #102). `flush_if_due` is an `Instant` compare
-/// when nothing is pending, and the 1 Hz server-time tick guarantees an
-/// `update` at least once a second, so a change reaches disk within ~1.5 s of
-/// the operator going quiet without a subscription of its own.
+/// The session is dirty exactly when the message changed what the file records,
+/// [`crate::lab::persistence::SavedLab`] (bug-log `#250`, ADR-0094 § D2 as amended). The mark is
+/// derived, not listed. A message no list names (a navigation into the Lab, a future control) is
+/// saved, and one that changes no saved field (a progress tick, a re-click of the selected
+/// preset, pair or strategy chip, a draft keystroke) writes nothing; a re-click of "Custom…"
+/// while bounds are set still writes, because it empties `range`. The two projections are a few
+/// `SmolStr` clones with no heap allocation. `flush_if_due` is an `Instant` compare when nothing is pending, and the 1 Hz
+/// server-time tick guarantees an `update` at least once a second, so a change reaches disk
+/// within ~1.5 s of the first unsaved change, without a subscription of its own.
 pub fn update(model: &mut Cockpit, msg: Message) {
-    if persists_lab_state(&msg) || commits_custom_range(&model.lab_state, &msg) {
+    let saved = crate::lab::persistence::SavedLab::of(&model.lab_state);
+    update_state_machine(model, msg);
+    if crate::lab::persistence::SavedLab::of(&model.lab_state) != saved {
         model.lab_persist.mark_dirty();
     }
-    update_state_machine(model, msg);
     // `is_due` first: it is an `Instant` compare and false on almost every
     // message, so the hot path (bars, ticks) never reaches the `PathBuf` clone.
     if model.lab_persist.is_due()
@@ -2951,18 +2935,8 @@ pub fn update(model: &mut Cockpit, msg: Message) {
     }
 }
 
-/// Does this Custom-field keystroke commit a range (bug-log `#230`, ADR-0105 D3, ADR-0094 D2
-/// amendment)? Decided against the LIVE range by the same classifier its arm applies, so the
-/// session is marked dirty exactly when `range` changes, and a draft keystroke writes nothing.
-/// Not in [`persists_lab_state`], a pure list of messages, because this one message's answer
-/// depends on the state.
-fn commits_custom_range(lab: &LabState, msg: &Message) -> bool {
-    matches!(msg, Message::LabCustomRangeEdited { start_raw, end_raw }
-        if lab.classify_custom_edit(start_raw, end_raw) == CustomEdit::Commit)
-}
-
 /// The state machine itself. Split out only so the early `return`s in its arms
-/// cannot skip the flush above; call `update`, not this.
+/// cannot skip the dirty check or the flush above; call `update`, not this.
 #[allow(clippy::too_many_lines)]
 fn update_state_machine(model: &mut Cockpit, msg: Message) {
     match msg {
@@ -3509,8 +3483,9 @@ fn update_state_machine(model: &mut Cockpit, msg: Message) {
         }
         // bug-log #230 (ADR-0105 D3): one keystroke in a Custom field, decided against the live
         // range. A commit is a range change, so the run mirrors go exactly as in
-        // `LabSelectRange` (the wrapper marked the session dirty). A draft moves only the
-        // editor's text: tuple, mirrors, equity cache and saved session stay.
+        // `LabSelectRange` (the wrapper sees `range` change and marks the session dirty). A
+        // draft moves only the editor's text: tuple, mirrors, equity cache and saved session
+        // stay.
         Message::LabCustomRangeEdited { start_raw, end_raw } => {
             if model.lab_state.apply_custom_edit(start_raw, end_raw) == CustomEdit::Commit {
                 model.lab_state.last_run_report = None;
@@ -6103,6 +6078,12 @@ mod tests {
             DateRange::Preset(Preset::H1_2024),
             "boot must restore persisted range"
         );
+        // bug-log `#250` review: a launch is not a change. The restored session is what the
+        // file already holds, so `boot` arms the writer clean (ADR-0094 § D2 as amended).
+        assert!(
+            !cockpit.lab_persist.is_dirty(),
+            "boot must not mark the restored session dirty"
+        );
     }
 
     // ── cockpit-training-control T-D-N4 training_arms ────────────────────────
@@ -7339,15 +7320,9 @@ mod tests {
         assert!(c.lab_state.custom_draft.is_none());
     }
 
-    /// D3 — `persists_lab_state` names the commit (`LabSelectRange`), not the keystroke.
-    #[test]
-    fn persists_lab_state_names_the_commit_not_the_edit() {
-        assert!(persists_lab_state(&Message::LabSelectRange(custom_230(
-            "2024-01-15",
-            "2024-02-01"
-        ))));
-        assert!(!persists_lab_state(&edited_230("2024-01-16", "2024-02-01")));
-    }
+    // D3, a test of `persists_lab_state`, was deleted with it by the bug-log `#250` fix: the dirty
+    // mark is derived from `SavedLab` (ADR-0094 § D2 as amended), and D1, D2, D8 and
+    // `widgets::date_range` K1, K2 pin its Custom half through `update`.
 
     /// D4 — the Custom chip (`LabSelectRange(Custom{"",""})`) resets the editor's text.
     #[test]

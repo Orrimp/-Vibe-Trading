@@ -528,8 +528,9 @@ impl LabState {
 
     /// Classify one keystroke against the LIVE `range` (bug-log `#230`, ADR-0105 D3). iced
     /// applies a whole batch of messages built from one view before it draws again, so a
-    /// decision taken in the view can be stale when the message lands; this one cannot. Pure:
-    /// `apply_custom_edit` and `state::update`'s dirty check share it.
+    /// decision taken in the view can be stale when the message lands; this one cannot. Pure;
+    /// `apply_custom_edit` applies it. The dirty mark no longer asks it, because a commit changes
+    /// `range` (bug-log `#250`).
     #[must_use]
     pub fn classify_custom_edit(&self, start_raw: &str, end_raw: &str) -> CustomEdit {
         match &self.range {
@@ -620,6 +621,96 @@ impl LabState {
         self.compare_len += 1;
         true
     }
+}
+
+/// Whether the session file records a `LabState` field (bug-log `#250` review).
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum FieldClass {
+    /// In `lab::persistence::SavedLab` and the file; `persistence::tests` SV1 has a SAVED row.
+    Saved,
+    /// Not saved; SV1 has an UNSAVED row, which must move neither `SavedLab` nor the bytes.
+    Unsaved,
+    /// Not saved, and no SV1 row: a value of the field cannot be built in a unit test.
+    UnsavedNoRow,
+}
+
+/// Every `LabState` field and whether the session file records it (bug-log `#250` review).
+///
+/// The fields are private outside this module, so this is the one place that can name them all.
+/// The destructure below has no `..`: a field added to `LabState` fails to compile here
+/// (`E0027`, "pattern does not mention field") until it is named, and `deny(unused_variables)`
+/// makes a named field without its entry a hard error too. `lab::persistence::tests` SV1 then
+/// fails until a classified field has its row (a SAVED field must also join
+/// `persistence::SavedLab`, or its row fails).
+#[cfg(test)]
+#[deny(unused_variables)]
+pub(crate) fn lab_state_fields() -> Vec<(&'static str, FieldClass)> {
+    use FieldClass::{Saved, Unsaved, UnsavedNoRow};
+    fn c<T>(name: &'static str, class: FieldClass, _field: &T) -> (&'static str, FieldClass) {
+        (name, class)
+    }
+    let LabState {
+        strategy,
+        pair,
+        range,
+        custom_draft,
+        params,
+        compare_buf,
+        compare_len,
+        training_inflight,
+        training_log,
+        training_log_anchored,
+        training_panel_collapsed,
+        #[cfg(feature = "live")]
+        training_events,
+        last_run_report,
+        prev_run_report,
+        last_run_error,
+        last_run_notice,
+        last_run_cancelled,
+        sma_fast_len,
+        sma_slow_len,
+        sma_fast_input,
+        sma_slow_input,
+        data_source,
+        run_cancel,
+        training_cancel,
+        run_progress,
+        cache_summary,
+    } = LabState::default();
+    #[allow(unused_mut)] // `mut` is used only under `live` (`training_events`)
+    let mut fields = vec![
+        c("strategy", Saved, &strategy),
+        c("pair", Saved, &pair),
+        c("range", Saved, &range),
+        c("custom_draft", Unsaved, &custom_draft),
+        c("params", Unsaved, &params),
+        c("compare_buf", Saved, &compare_buf),
+        c("compare_len", Saved, &compare_len),
+        // An OS process handle (`TrainingHandle`: a spawned `train_tcn` under `live`).
+        c("training_inflight", UnsavedNoRow, &training_inflight),
+        c("training_log", Unsaved, &training_log),
+        c("training_log_anchored", Unsaved, &training_log_anchored),
+        c("training_panel_collapsed", Saved, &training_panel_collapsed),
+        c("last_run_report", Unsaved, &last_run_report),
+        c("prev_run_report", Unsaved, &prev_run_report),
+        c("last_run_error", Unsaved, &last_run_error),
+        c("last_run_notice", Unsaved, &last_run_notice),
+        c("last_run_cancelled", Unsaved, &last_run_cancelled),
+        c("sma_fast_len", Unsaved, &sma_fast_len),
+        c("sma_slow_len", Unsaved, &sma_slow_len),
+        c("sma_fast_input", Unsaved, &sma_fast_input),
+        c("sma_slow_input", Unsaved, &sma_slow_input),
+        c("data_source", Unsaved, &data_source),
+        c("run_cancel", Unsaved, &run_cancel),
+        c("training_cancel", Unsaved, &training_cancel),
+        c("run_progress", Unsaved, &run_progress),
+        c("cache_summary", Unsaved, &cache_summary),
+    ];
+    #[cfg(feature = "live")]
+    fields.push(c("training_events", Unsaved, &training_events));
+    fields
 }
 
 #[cfg(test)]

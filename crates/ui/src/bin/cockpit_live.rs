@@ -630,11 +630,12 @@ fn main() -> Result<()> {
     // session AND arms the debounced writer. `new()` does neither, which is
     // how this binary spent three years persisting nothing at all.
     //
-    // Known bound, not a claim of completeness: the flush is debounced 500 ms
-    // and driven by `ui::state::update`, and `iced::application(..).run()`
+    // Known bound, not a claim of completeness: the flush lands at the first
+    // `ui::state::update` at least 500 ms after the first unsaved change,
+    // which the 1 Hz tick bounds at ~1.5 s, and `iced::application(..).run()`
     // consumes the `AppState` — the `app_state` still in scope below is a
     // pre-boot clone, so there is no correct place to force a final flush.
-    // A selection changed in the last ~500 ms before the window closes is
+    // A selection changed in the last ~1.5 s before the window closes can be
     // lost. Documented in docs/runbooks/paper-state-durability.md.
     let mut cockpit = Cockpit::boot(None);
     cockpit.kill_switch = Some(trip);

@@ -15,17 +15,17 @@
 //! - **Corruption → cold-start, and the operator is TOLD** — never panic on a
 //!   malformed state file (R6.3), but never swallow it either. `restore`
 //!   returns a [`RestoreOutcome`] alongside the state, and a file it could not
-//!   use is renamed out of the writer's path first, because the debounced
-//!   writer would otherwise overwrite it with defaults ~500 ms later
-//!   (story 3-21 AC3/AC4, bug-log #102).
+//!   use is renamed out of the writer's path first, because the writer would
+//!   otherwise overwrite it with defaults at the first flush after the next
+//!   change (story 3-21 AC3/AC4, bug-log #102).
 //! - **`version: 1` schema** — `params: null` reserved for Phase B; `compare_set`
 //!   as an array so Phase B can extend additively (Design § 5.1).
 //!
 //! ## Thread safety
 //!
-//! The debouncer and write task run on the side-thread tokio runtime
-//! (same handle as `KillSwitch`). The iced thread calls only `mark_dirty` +
-//! `flush_if_due` — both are synchronous, lock-free, and `Send`.
+//! Everything here runs on the iced thread. `state::update` calls `mark_dirty`
+//! and `flush_if_due`, and a due flush writes the file synchronously
+//! (`write_sync`, under 1 KB). Nothing is spawned.
 
 use std::path::{Path, PathBuf};
 
@@ -74,6 +74,36 @@ struct LabStateJson {
     /// start and on upgrade from a pre-feature cockpit state file).
     #[serde(default = "default_training_panel_collapsed")]
     training_panel_collapsed: bool,
+}
+
+/// What the session file records, and nothing else (bug-log `#250`, ADR-0094 § D2 as amended).
+/// `LabStateJson` is built in one place, `encode_saved`, from this projection alone, and
+/// `state::update` marks the session dirty exactly when a message changes it. So what triggers a
+/// save and what the save holds name the same fields by construction. `tests` SV1 pins it for
+/// each listed field, and its list is complete by construction: it must name every field that
+/// `lab::state::lab_state_fields` (an exhaustive destructure of `LabState`) classifies.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SavedLab {
+    strategy: Option<trading_core::StrategyId>,
+    pair: Option<(trading_core::Venue, trading_core::Symbol)>,
+    range: DateRange,
+    compare_set: [Option<trading_core::StrategyId>; COMPARE_SET_CAP],
+    training_panel_collapsed: bool,
+}
+
+impl SavedLab {
+    /// No heap allocation: each string is a `SmolStr` clone (inline, or an `Arc` bump).
+    #[must_use]
+    pub fn of(state: &LabState) -> Self {
+        let set = state.compare_set();
+        Self {
+            strategy: state.strategy.clone(),
+            pair: state.pair.clone(),
+            range: state.range.clone(),
+            compare_set: std::array::from_fn(|i| set.get(i).cloned().flatten()),
+            training_panel_collapsed: state.training_panel_collapsed,
+        }
+    }
 }
 
 /// Default function for `#[serde(default)]` on `training_panel_collapsed`.
@@ -171,24 +201,31 @@ fn range_from_json(r: &PersistRange) -> DateRange {
 /// Returns a `serde_json` error if serialization fails (should not happen in
 /// practice — all types are trivially serializable).
 pub fn encode(state: &LabState) -> Result<String, serde_json::Error> {
-    use trading_core::StrategyId;
+    encode_saved(&SavedLab::of(state))
+}
+
+/// The only place `LabStateJson` is built. It sees no `LabState`, only the projection, so a
+/// schema field added to `LabStateJson` has to come from `SavedLab`, which the dirty check
+/// compares (bug-log `#250`): the two move together by construction, and SV1 pins it for each
+/// listed field.
+fn encode_saved(s: &SavedLab) -> Result<String, serde_json::Error> {
     let json = LabStateJson {
         version: SCHEMA_VERSION,
-        strategy: state.strategy.as_ref().map(|s| s.0.to_string()),
-        pair: state.pair.as_ref().map(|(v, sym)| PersistPair {
+        strategy: s.strategy.as_ref().map(|id| id.0.to_string()),
+        pair: s.pair.as_ref().map(|(v, sym)| PersistPair {
             venue: format!("{v:?}"),
             symbol: sym.0.to_string(),
         }),
-        range: range_to_json(&state.range),
+        range: range_to_json(&s.range),
         params: None,
-        compare_set: state
-            .compare_set()
+        compare_set: s
+            .compare_set
             .iter()
             .flatten()
-            .map(|id: &StrategyId| id.0.to_string())
+            .map(|id| id.0.to_string())
             .collect(),
         // cockpit-training-control T-D-N5 — persist training panel collapsed state.
-        training_panel_collapsed: state.training_panel_collapsed,
+        training_panel_collapsed: s.training_panel_collapsed,
     };
     serde_json::to_string_pretty(&json)
 }
@@ -383,8 +420,8 @@ pub fn write_sync(state: &LabState, path: &Path) -> std::io::Result<()> {
 /// Read and decode a `LabState` from `path`, reporting what happened.
 ///
 /// A file this function could not use is MOVED ASIDE before it returns. That is
-/// not tidiness: the debounced writer overwrites `path` unconditionally about
-/// 500 ms after the next Lab interaction, so without the rescue a load failure
+/// not tidiness: the writer overwrites `path` with the whole state at the first
+/// flush after the next change to a saved field, so without the rescue a load failure
 /// would DESTROY the operator's saved session rather than merely ignore it
 /// (bug-log #102, story 3-21 AC3).
 #[must_use]
@@ -455,9 +492,13 @@ pub const DEBOUNCE_MS: u64 = 500;
 
 /// Lightweight debounce tracker held in the `Cockpit` struct.
 ///
-/// Call `mark_dirty()` on every `Message::Lab*` mutation, then
-/// `flush_if_due(state, path)` on a periodic timer (or at cockpit shutdown)
-/// to write if the deadline has passed.
+/// Driven by `ui::state::update` and nothing else (ADR-0094 § D2, as amended by bug-log
+/// `#250`). `update` calls `mark_dirty()` when a message changes [`SavedLab`], whichever message
+/// it is (a Lab control, or opening the Lab from the registry, the leaderboard or Compare), and
+/// calls `flush_if_due(state, path)` after a message when a write is due ([`Self::is_due`]) and
+/// the writer is armed (`Cockpit::lab_state_path` is `Some`). The write lands at the first
+/// `update` at least [`DEBOUNCE_MS`] after the first unsaved change, and the 1 Hz server-time
+/// tick bounds that at about 1.5 s. There is no flush at window close (ADR-0094 § D7).
 #[derive(Debug, Clone, Default)]
 pub struct PersistenceDebouncer {
     /// `Some(instant_millis)` when a write is pending.
@@ -491,8 +532,8 @@ impl PersistenceDebouncer {
         self.dirty_since = None;
     }
 
-    /// Force a flush regardless of the debounce deadline (e.g. on cockpit
-    /// shutdown or integration tests). Resets the dirty flag.
+    /// Force a flush regardless of the debounce deadline. Resets the dirty flag. Tests only: no
+    /// production code calls it, because there is no flush at window close (ADR-0094 § D7).
     pub fn force_flush(&mut self, state: &LabState, path: &Path) {
         if self.dirty_since.is_none() {
             return; // nothing to flush
@@ -910,5 +951,290 @@ mod tests {
             PRE_230_SESSION,
             "a commit is saved"
         );
+    }
+
+    // ── bug-log #250: `encode` builds the file from `SavedLab` ────────────────
+    //
+    // Written by hand from the schema (`LabStateJson`'s field order, `range_to_json`'s preset
+    // form, serde_json's pretty print: each array element on its own line), not captured from
+    // `encode`. A non-empty compare set and an open panel: the two paths PS2's literal (an
+    // empty set and `true`) does not reach.
+    const SESSION_250: &str = r#"{
+  "version": 1,
+  "strategy": "v0.5.macd",
+  "pair": {
+    "venue": "Yahoo",
+    "symbol": "BTC-USD"
+  },
+  "range": {
+    "kind": "preset",
+    "preset": "H2_2024"
+  },
+  "params": null,
+  "compare_set": [
+    "v0.sma",
+    "v1.momentum"
+  ],
+  "training_panel_collapsed": false
+}"#;
+
+    /// SV1's base: `make_test_state` (v1.momentum × (Binance, XRPUSDT), compare set [v0.sma],
+    /// panel collapsed) over a committed Custom range, so that a draft over it is visible to
+    /// `run_range`.
+    fn sv1_base() -> LabState {
+        let mut s = make_test_state();
+        s.set_range(DateRange::Custom {
+            start_raw: SmolStr::new("2024-01-15"),
+            end_raw: SmolStr::new("2024-02-01"),
+        });
+        s
+    }
+
+    /// One SV1 row: the field (or `+`-joined fields) it moves, a one-field mutation of
+    /// `sv1_base()`, and a witness that the field now differs from the base (false on the base,
+    /// true after the mutation).
+    type Sv1Row = (&'static str, fn(&mut LabState), fn(&LabState) -> bool);
+
+    /// SV1's SAVED rows: each must move both `SavedLab` and the bytes.
+    fn sv1_saved_rows() -> Vec<Sv1Row> {
+        vec![
+            (
+                "strategy",
+                |s| s.strategy = Some(StrategyId(SmolStr::new("v0.5.macd"))),
+                |s| s.strategy.as_ref().is_some_and(|x| x.0 == "v0.5.macd"),
+            ),
+            (
+                "pair",
+                |s| s.pair = Some((Venue::Yahoo, Symbol::new("BTC-USD"))),
+                |s| s.pair == Some((Venue::Yahoo, Symbol::new("BTC-USD"))),
+            ),
+            (
+                "range",
+                |s| s.set_range(DateRange::Preset(Preset::H2_2024)),
+                |s| s.range == DateRange::Preset(Preset::H2_2024),
+            ),
+            (
+                "compare_buf+compare_len",
+                |s| {
+                    let _ = s.toggle_compare(StrategyId(SmolStr::new("v0.5.macd")));
+                },
+                |s| s.is_in_compare_set(&StrategyId(SmolStr::new("v0.5.macd"))),
+            ),
+            (
+                "training_panel_collapsed",
+                |s| s.training_panel_collapsed = !s.training_panel_collapsed,
+                |s| !s.training_panel_collapsed,
+            ),
+        ]
+    }
+
+    /// SV1's UNSAVED rows: each must move neither `SavedLab` nor the bytes.
+    #[allow(clippy::too_many_lines)] // one row per field; splitting it hides the list
+    fn sv1_unsaved_rows() -> Vec<Sv1Row> {
+        use crate::lab::state::{CustomRangeDraft, LabDataSource};
+        #[allow(unused_mut)] // `mut` is used only under `live` (`training_events`)
+        let mut rows: Vec<Sv1Row> = vec![
+            (
+                "custom_draft",
+                |s| {
+                    s.custom_draft = Some(CustomRangeDraft {
+                        base: s.range.clone(),
+                        start_raw: SmolStr::new("2024-01-1"),
+                        end_raw: SmolStr::new("2024-02-01"),
+                    });
+                },
+                |s| s.custom_fields().is_some_and(|(a, _)| a == "2024-01-1"),
+            ),
+            ("params", |s| s.params = Some(()), |s| s.params.is_some()),
+            (
+                "data_source",
+                |s| s.data_source = LabDataSource::YahooCache,
+                |s| s.data_source == LabDataSource::YahooCache,
+            ),
+            (
+                "sma_fast_len",
+                |s| s.sma_fast_len = Some(10),
+                |s| s.sma_fast_len == Some(10),
+            ),
+            (
+                "sma_slow_len",
+                |s| s.sma_slow_len = Some(60),
+                |s| s.sma_slow_len == Some(60),
+            ),
+            (
+                "sma_fast_input",
+                |s| s.sma_fast_input = "10".to_owned(),
+                |s| s.sma_fast_input == "10",
+            ),
+            (
+                "sma_slow_input",
+                |s| s.sma_slow_input = "60".to_owned(),
+                |s| s.sma_slow_input == "60",
+            ),
+            (
+                "training_log",
+                |s| s.training_log.push_back(SmolStr::new("epoch 1")),
+                |s| s.training_log.len() == 1,
+            ),
+            (
+                "training_log_anchored",
+                |s| s.training_log_anchored = false,
+                |s| !s.training_log_anchored,
+            ),
+            (
+                "last_run_report",
+                |s| s.last_run_report = Some(crate::fixtures::fake_run_report_mirror_pair().0),
+                |s| s.last_run_report.is_some(),
+            ),
+            (
+                "prev_run_report",
+                |s| s.prev_run_report = Some(crate::fixtures::fake_run_report_mirror_pair().1),
+                |s| s.prev_run_report.is_some(),
+            ),
+            (
+                "last_run_error",
+                |s| s.last_run_error = Some(SmolStr::new("boom")),
+                |s| s.last_run_error.is_some(),
+            ),
+            (
+                "last_run_notice",
+                |s| s.last_run_notice = Some(SmolStr::new("no data")),
+                |s| s.last_run_notice.is_some(),
+            ),
+            (
+                "last_run_cancelled",
+                |s| s.last_run_cancelled = true,
+                |s| s.last_run_cancelled,
+            ),
+            (
+                "run_cancel",
+                |s| s.run_cancel = Some(crate::lab::runner::cancellation_pair().0),
+                |s| s.run_cancel.is_some(),
+            ),
+            (
+                "training_cancel",
+                |s| s.training_cancel = Some(crate::lab::runner::cancellation_pair().0),
+                |s| s.training_cancel.is_some(),
+            ),
+            (
+                "run_progress",
+                |s| {
+                    s.run_progress = Some(backtest::progress::Progress {
+                        current_bar: 3,
+                        total_bars: 10,
+                        elapsed_ms: 7,
+                    });
+                },
+                |s| s.run_progress.is_some(),
+            ),
+            (
+                "cache_summary",
+                |s| s.cache_summary = Some(crate::lab::cache_state::CacheSummary::empty()),
+                |s| s.cache_summary.is_some(),
+            ),
+        ];
+        #[cfg(feature = "live")]
+        rows.push((
+            "training_events",
+            |s| {
+                s.training_events
+                    .push_back(trading_core::views::TrainingEventRow {
+                        id: SmolStr::new("row-1"),
+                        ts: SmolStr::new("2024-01-01T00:00:00.000000Z"),
+                        run_id: SmolStr::new("run-1"),
+                        kind: SmolStr::new("start"),
+                        epoch: None,
+                        total_epochs: None,
+                        train_loss: None,
+                        val_loss: None,
+                        wall_clock_ms: None,
+                        model_revision: None,
+                        scenario: SmolStr::new("s"),
+                        seed: 1,
+                        pid: None,
+                        error_message: None,
+                    });
+            },
+            |s| s.training_events.len() == 1,
+        ));
+        rows
+    }
+
+    /// SV1 (bug-log `#250`) — the dirty trigger (`SavedLab`) and the file (`encode`) see the
+    /// same fields, for each listed field and on both sides (`#161`): every SAVED row moves BOTH,
+    /// and every UNSAVED row moves NEITHER. A row whose mutation changes nothing fails its
+    /// witness, so no row passes vacuously. The rows are complete by construction: they must name
+    /// exactly the fields `lab::state::lab_state_fields` (an exhaustive destructure of
+    /// `LabState`) classifies as saved or unsaved, so a new field fails here until it has its
+    /// row. All failures are collected and reported once.
+    #[test]
+    fn saved_lab_and_the_file_change_together_field_by_field() {
+        use crate::lab::state::{FieldClass, lab_state_fields};
+        let (saved, unsaved) = (sv1_saved_rows(), sv1_unsaved_rows());
+        let mut failures = Vec::new();
+
+        let mut listed: Vec<(&str, FieldClass)> = Vec::new();
+        for (class, rows) in [(FieldClass::Saved, &saved), (FieldClass::Unsaved, &unsaved)] {
+            for (name, _, _) in rows {
+                listed.extend(name.split('+').map(|f| (f, class)));
+            }
+        }
+        listed.sort_unstable();
+        let mut classified: Vec<(&str, FieldClass)> = lab_state_fields()
+            .into_iter()
+            .filter(|(_, c)| *c != FieldClass::UnsavedNoRow)
+            .collect();
+        classified.sort_unstable();
+        for f in &classified {
+            if !listed.contains(f) {
+                failures.push(format!("{f:?}: classified, but SV1 has no such row"));
+            }
+        }
+        for f in &listed {
+            if !classified.contains(f) {
+                failures.push(format!("{f:?}: an SV1 row, but not so classified"));
+            }
+        }
+
+        let base = sv1_base();
+        let (base_saved, base_bytes) = (SavedLab::of(&base), encode(&base).unwrap());
+        for (is_saved, rows) in [(true, &saved), (false, &unsaved)] {
+            for (name, mutate, witness) in rows {
+                if witness(&base) {
+                    failures.push(format!("{name}: the witness is already true on the base"));
+                }
+                let mut s = sv1_base();
+                mutate(&mut s);
+                if !witness(&s) {
+                    failures.push(format!("{name}: the mutation changed nothing (vacuous)"));
+                }
+                let projection_moved = SavedLab::of(&s) != base_saved;
+                let bytes_moved = encode(&s).unwrap() != base_bytes;
+                if is_saved && !(projection_moved && bytes_moved) {
+                    failures.push(format!(
+                        "{name} (saved): SavedLab moved {projection_moved}, bytes moved {bytes_moved}"
+                    ));
+                }
+                if !is_saved && (projection_moved || bytes_moved) {
+                    failures.push(format!(
+                        "{name} (unsaved): SavedLab moved {projection_moved}, bytes moved {bytes_moved}"
+                    ));
+                }
+            }
+        }
+        assert!(failures.is_empty(), "{failures:#?}");
+    }
+
+    /// SV2 (bug-log `#250`) — a session with a compare set and an open training panel
+    /// re-encodes byte for byte: the byte pin for `encode`'s compare-set and panel paths.
+    #[test]
+    fn a_session_with_a_compare_set_and_an_open_panel_re_encodes_byte_for_byte() {
+        let state = decode(SESSION_250, "test").expect("the literal is a version-1 session");
+        assert_eq!(state.compare_len(), 2, "precondition: the set loaded");
+        assert!(
+            !state.training_panel_collapsed,
+            "precondition: the panel loaded open"
+        );
+        assert_eq!(encode(&state).unwrap(), SESSION_250);
     }
 }

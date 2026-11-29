@@ -150,3 +150,65 @@ in the wrapper, so the writer is still driven from `ui::state::update` (this dec
 `state::tests` D1, D2, D3 and D8 and `widgets::date_range::tests` K1 and K2. The schema
 (`version: 1`) is unchanged; a session written before the amendment loads unchanged
 (`lab::persistence::tests`).
+
+## Amendment 2026-11-28 (bug-log `#250`)
+
+**To § D2.** The dirty mark is derived, not listed. `update` takes `lab::persistence::SavedLab`
+(strategy, pair, range, compare set, training-panel state) before the state machine runs, and
+marks the session dirty when the projection after it differs. `LabStateJson` is built in one
+place, `encode_saved`, from that projection alone. So what triggers a save and what it holds name
+the same fields by construction. `persistence::tests` SV1 pins it for each listed field, and
+its list is complete by construction: it must name every field `lab::state::lab_state_fields`
+classifies, and that fn is an exhaustive destructure of `LabState` (no `..`), so a new field
+does not compile until it is classified. `persists_lab_state` and `commits_custom_range` are
+deleted.
+
+**Why.** The list is the shape of `#250`: three navigation messages (`OpenStrategyInLab`,
+`InspectStrategyFromLeaderboard`, `OpenLabFromCompare`) wrote saved fields from D2's first day and
+were never listed, so a Lab opened from the registry, the leaderboard or Compare was not saved
+until a listed message followed. It is also the shape of `#230`, whose keystroke needed a
+state-dependent predicate beside the list. Pinning a list as complete would mean building every
+one of about 125 `Message` variants.
+
+**D2's reason still holds.** Against a `Lab*` prefix match: a progress tick changes no saved
+field, so it marks nothing. The comparison runs after `update_state_machine` returns, so an arm's
+early `return` cannot skip it (D2's split, unchanged).
+
+**To § D4 and § D7.** D4's "~500 ms after the next interaction" reads "at the first flush after
+the next change". D7's "the last ~500 ms" reads "the last ~1.5 s". The writer throttles from the
+first unsaved change: the write lands at the first `update` at least 500 ms later, and the 1 Hz
+tick bounds that. The Alternatives' ~500 ms reads the same way: the shutdown-flush alternative
+would buy a window of up to ~1.5 s, and an unreadable file kept in place would be overwritten at
+the first flush after the next change.
+
+**Consequences.** A message that changes no saved field no longer rewrites the file or moves its
+mtime. Examples: a re-click of the selected preset, pair or strategy chip, a compare toggle at
+the cap, opening the Lab on what it shows. So "Restored from <ts>" names the last change. A
+re-click of "Custom…" while bounds are set is not such a message: it sends
+`LabSelectRange(Custom { "", "" })`, which empties `range`, so it still writes (bug-log `#247`).
+
+**Scope.** Messages through `ui::state::update`. Neither binary writes a saved field outside it
+(measured at `e01038d6` and re-measured at `65456a0a`: the only other writes are tests, `decode`
+and `cockpit_live`'s `#[cfg(test)]` module), and `boot`'s restore is not a change (pinned:
+`boot_restores_persisted_state` asserts the booted session is clean). A future write outside
+`update` would be invisible to the rule; no source guard is added. A write that FAILS clears the
+mark (`flush_if_due`, unchanged here), so the change is not retried until the next one: bug-log
+`#262`, open.
+
+**Cost.** Two projections per message, with no heap allocation.
+
+**Unchanged.** Schema `version: 1` and the file's bytes (PS2, SV2).
+
+**Pinned by.**
+- SV1 and SV2, with `lab::state::lab_state_fields` (every `LabState` field classified; only
+  `training_inflight`, an OS process handle, has no SV1 row, and says so).
+- `state::tests::boot_restores_persisted_state`: a launch is not a change.
+- `crates/ui/tests/lab_session_saves_navigation.rs` (declared 19/19):
+  - N1-N15, the mark through `update`;
+  - R1-R4, `persistence::restore` after `update`'s own flush (the Lab half of `boot`, modelled;
+    `boot`'s own call to `restore` is pinned by `state::tests::boot_restores_persisted_state`).
+- The `#230` pins D1, D2, D8, K1 and K2. D3, a test of `persists_lab_state`, is deleted with it.
+
+The 2026-11-28 `#230` amendment above keeps its dated text. Its statements that "`persists_lab_state`
+stays a pure list of messages" and "Pinned by `state::tests` D1, D2, D3 and D8" are superseded by
+this section. Probes P250-1..9 are recorded in bug-log `#250`.

@@ -312,11 +312,24 @@ DECLARED: dict[str, dict] = {
                "`#![cfg(feature = \"live\")]`, a default ui feature on both legs, no OS "
                "cfg; without `live` the count is 0, the silent drop this row catches.",
     },
+    # ── bug-log #250 (navigation into the Lab is saved; ADR-0094 § D2 amended) ──
+    "lab_session_saves_navigation": {
+        "macos": 19,
+        "windows": 19,
+        "why": "N1-N15, the dirty mark through `state::update` on a clean cockpit, each with a "
+               "witness that is false before the message: Inspect, Open in Lab and a Compare cell "
+               "mark it when they change a saved field and not when they open what is shown; the "
+               "pair, range, strategy, compare and training-panel controls mark it, a pair re-click "
+               "and a compare toggle at the cap do not; a screen switch and a progress tick stay "
+               "clean. R1-R4, `persistence::restore` after `update`'s own flush (the Lab half of "
+               "`boot`, modelled) reads back what Inspect, a Compare cell and Open in Lab opened; a "
+               "screen switch writes no file. No cfg on any item, so both legs list the same.",
+    },
 }
 
 # Non-vacuity floor for the declaration itself: deleting rows must be deliberate.
 # Raise it when a row is added; lowering it is a decision, not a fix.
-MIN_DECLARED = 24
+MIN_DECLARED = 25
 
 # ── Parsing ───────────────────────────────────────────────────────────────────
 

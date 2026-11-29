@@ -16,7 +16,7 @@ Scope: **paper / simulation only.** This repo executes no live orders.
 | Cash, positions, fills (double-entry) | `./data/audit/ledger.db` | ✅ atomic per fill | on every fill, one balanced transaction |
 | Live equity series | same `ledger.db` (ADR-0052) | ✅ | per bar, in paper/live mode |
 | Reflection / lesson cards | `./data/audit/reflection.db` | ✅ | per lesson |
-| Lab session selection | `$XDG_CONFIG_HOME/trading/cockpit-lab-state.json`<br>(default `~/.config/trading/…`) | ⚠️ up to ~500 ms may be lost — see below | debounced 500 ms after a change |
+| Lab session selection | `$XDG_CONFIG_HOME/trading/cockpit-lab-state.json`<br>(default `~/.config/trading/…`) | ⚠️ up to ~1.5 s may be lost — see below | written ≤ ~1.5 s after a change |
 | Lab run results, equity curves, KPI strip | — | ❌ session-scoped, recomputed | never |
 | Data-source toggle, SMA params | — | ❌ not in the schema | never |
 | Activity tape, toasts, panel states | — | ❌ session-scoped | never |
@@ -72,12 +72,17 @@ writers. The paper session has exactly one writer.
 The Lab selection — schema version, strategy, pair, date range, compare set,
 training-panel state — is JSON at
 `$XDG_CONFIG_HOME/trading/cockpit-lab-state.json`. `Cockpit::boot` reads it at
-launch; `ui::state::update` writes it 500 ms after the last change.
+launch; `ui::state::update` writes it at the first message at least 500 ms after
+the first unsaved change (within about 1.5 s, the 1 Hz tick). Any change to those
+fields counts, whether a Lab control made it or opening the Lab from the strategy
+registry, the leaderboard or Compare.
 
 **Gap, measured and accepted:** `iced::application(..).run()` consumes the
 application state, so there is no correct place to force a final flush at window
-close. A selection changed in the last ~500 ms before the window closes is lost.
-Nothing else is.
+close. A selection changed in the last ~1.5 s before the window closes can be
+lost. Nothing else is, as long as the write succeeds: a write that fails (a full
+disk, a read-only directory) is logged as a `warn!` and not retried until the
+next change (bug-log `#262`, open).
 
 **If the file cannot be read** — a schema version this cockpit does not
 understand, or bytes that do not parse — the cockpit does three things, in this
