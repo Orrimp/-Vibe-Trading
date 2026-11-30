@@ -163,7 +163,8 @@ fn seed_a(path: &Path) {
     .expect("seed A");
 }
 
-/// Past the debounce, then a production 1 Hz tick: `update`'s own flush, not `force_flush`.
+/// Past the debounce, then a production 1 Hz tick: `update`'s own flush, the only flush since
+/// bug-log `#262`.
 /// The tick's payload is irrelevant (the arm only stores it), so it is a fixed instant.
 fn settle(c: &mut Cockpit) {
     std::thread::sleep(Duration::from_millis(DEBOUNCE_MS + 100));

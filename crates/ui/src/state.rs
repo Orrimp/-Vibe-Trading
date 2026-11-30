@@ -2950,17 +2950,20 @@ fn lab_run_inputs(lab: &LabState) -> std::collections::BTreeMap<String, String> 
 /// saved, and one that changes no saved field (a progress tick, a re-click of the selected
 /// preset, pair or strategy chip, a draft keystroke) writes nothing; a re-click of "Custom…"
 /// while bounds are set still writes, because it empties `range`. The two projections are a few
-/// `SmolStr` clones with no heap allocation. `flush_if_due` is an `Instant` compare when nothing is pending, and the 1 Hz
-/// server-time tick guarantees an `update` at least once a second, so a change reaches disk
-/// within ~1.5 s of the first unsaved change, without a subscription of its own.
+/// `SmolStr` clones with no heap allocation. `is_due` reads no clock when nothing is pending,
+/// and the 1 Hz server-time tick guarantees an `update` at least once a second, so a change
+/// reaches disk within ~1.5 s of the first unsaved change, without a subscription of its own. A
+/// write that fails keeps the mark and is retried at most once per `DEBOUNCE_MS` until one lands
+/// (bug-log `#262`).
 pub fn update(model: &mut Cockpit, msg: Message) {
     let saved = crate::lab::persistence::SavedLab::of(&model.lab_state);
     update_state_machine(model, msg);
     if crate::lab::persistence::SavedLab::of(&model.lab_state) != saved {
         model.lab_persist.mark_dirty();
     }
-    // `is_due` first: it is an `Instant` compare and false on almost every
-    // message, so the hot path (bars, ticks) never reaches the `PathBuf` clone.
+    // `is_due` first: it reads no clock when nothing is pending (one `Instant`
+    // compare while a write is) and is false on almost every message, so the hot
+    // path (bars, ticks) never reaches the `PathBuf` clone.
     if model.lab_persist.is_due()
         && let Some(path) = model.lab_state_path.clone()
     {

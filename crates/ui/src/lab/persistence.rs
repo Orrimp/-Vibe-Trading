@@ -31,7 +31,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
-use tracing::warn;
+use tracing::{debug, info, warn};
 
 use crate::lab::defaults::{
     LAB_COLD_START_RANGE, LAB_COLD_START_VENUE, cold_start_strategy, cold_start_symbol,
@@ -492,56 +492,145 @@ pub const DEBOUNCE_MS: u64 = 500;
 
 /// Lightweight debounce tracker held in the `Cockpit` struct.
 ///
-/// Driven by `ui::state::update` and nothing else (ADR-0094 § D2, as amended by bug-log
-/// `#250`). `update` calls `mark_dirty()` when a message changes [`SavedLab`], whichever message
-/// it is (a Lab control, or opening the Lab from the registry, the leaderboard or Compare), and
-/// calls `flush_if_due(state, path)` after a message when a write is due ([`Self::is_due`]) and
-/// the writer is armed (`Cockpit::lab_state_path` is `Some`). The write lands at the first
-/// `update` at least [`DEBOUNCE_MS`] after the first unsaved change, and the 1 Hz server-time
-/// tick bounds that at about 1.5 s. There is no flush at window close (ADR-0094 § D7).
+/// Driven by `ui::state::update` and nothing else (ADR-0094 § D2, as amended by bug-log `#250`
+/// and `#262`). `update` calls `mark_dirty()` when a message changes [`SavedLab`], whichever
+/// message it is (a Lab control, or opening the Lab from the registry, the leaderboard or
+/// Compare), and calls `flush_if_due(state, path)` after a message when a write is due
+/// ([`Self::is_due`]) and the writer is armed (`Cockpit::lab_state_path` is `Some`). The write
+/// lands at the first `update` at least [`DEBOUNCE_MS`] after the first unsaved change, and the
+/// 1 Hz server-time tick bounds that at about 1.5 s.
+///
+/// Only a write that lands clears the mark. A write that fails keeps it, re-stamped when the
+/// attempt ended, so the first `update` at least [`DEBOUNCE_MS`] later retries it with the whole
+/// current state: at most once per [`DEBOUNCE_MS`] while the failure lasts (about every 0.5 to
+/// 1 s in `cockpit_live`, whose 500 ms toast tick is always on), never on every message (bug-log
+/// `#262`). The first failure of a streak is a `warn!`, later ones are `debug!`, and the write
+/// that ends the streak is an `info!`. Nothing on screen says a save is failing (ADR-0094 § D5
+/// covers loading only; bug-log `#270`). There is no flush at window close (ADR-0094 § D7), so a
+/// change still pending then is lost.
 #[derive(Debug, Clone, Default)]
 pub struct PersistenceDebouncer {
-    /// `Some(instant_millis)` when a write is pending.
+    /// `Some(instant)` while a write is pending: the first unsaved change, or the end of the
+    /// last failed attempt (bug-log `#262`).
     dirty_since: Option<std::time::Instant>,
+    /// Failed writes since the last one that landed (bug-log `#262`). It chooses the log line
+    /// only (`write_log`).
+    failed_writes: u32,
+}
+
+/// The line one write attempt logs (bug-log `#262`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum WriteLog {
+    /// The first failure of a streak: a `warn!`.
+    FirstFailure,
+    /// A later failure of the same streak: a `debug!`, off under `cockpit_live`'s `ui=info`.
+    StillFailing,
+    /// The write that ends a streak: an `info!` naming how many failed.
+    Recovered,
+}
+
+/// What a write attempt logs, from the failures before it and whether it landed; a healthy
+/// write logs nothing. Pure, so the policy is pinned without capturing tracing (bug-log `#262`
+/// L3).
+fn write_log(failures_before: u32, landed: bool) -> Option<WriteLog> {
+    match (landed, failures_before) {
+        (true, 0) => None,
+        (true, _) => Some(WriteLog::Recovered),
+        (false, 0) => Some(WriteLog::FirstFailure),
+        (false, _) => Some(WriteLog::StillFailing),
+    }
 }
 
 impl PersistenceDebouncer {
-    /// Mark the state as dirty (a mutation occurred).
+    /// Mark the state as dirty (a mutation occurred). The first mark sets the instant and later
+    /// ones keep it, so the writer throttles from the first unsaved change, and a change made
+    /// while a write is failing does not postpone the retry (bug-log `#262`).
     pub fn mark_dirty(&mut self) {
+        self.mark_dirty_at(std::time::Instant::now());
+    }
+
+    /// `mark_dirty` at an injected instant (ADR-0046 K5), so tests seed fixed instants.
+    fn mark_dirty_at(&mut self, at: std::time::Instant) {
         if self.dirty_since.is_none() {
-            self.dirty_since = Some(std::time::Instant::now());
+            self.dirty_since = Some(at);
         }
     }
 
-    /// Returns `true` if a write is due (dirty for ≥ 500 ms).
+    /// Returns `true` if a write is due (dirty for ≥ 500 ms). Reads no clock while nothing is
+    /// pending, so `update`'s call on every message is an `Option` check when clean and one
+    /// `Instant` compare while a write is pending, as before bug-log `#262`.
     #[must_use]
     pub fn is_due(&self) -> bool {
-        self.dirty_since
-            .is_some_and(|t| t.elapsed().as_millis() >= u128::from(DEBOUNCE_MS))
+        self.is_dirty() && self.is_due_at(std::time::Instant::now())
     }
 
-    /// Write `state` to `path` if the debounce deadline has passed.
-    /// Resets the dirty flag on success.
+    /// `is_due` at an injected instant (ADR-0046 K5).
+    #[must_use]
+    fn is_due_at(&self, now: std::time::Instant) -> bool {
+        self.dirty_since.is_some_and(|t| {
+            now.saturating_duration_since(t).as_millis() >= u128::from(DEBOUNCE_MS)
+        })
+    }
+
+    /// Write `state` to `path` if the debounce deadline has passed. Only a write that lands
+    /// clears the mark; a failed one keeps it, re-stamped when the attempt ended, so the retry is
+    /// one debounce away (bug-log `#262`).
     pub fn flush_if_due(&mut self, state: &LabState, path: &Path) {
-        if !self.is_due() {
+        if !self.is_dirty() {
+            return; // nothing pending: no clock read
+        }
+        let now = std::time::Instant::now();
+        // `Instant::now` as the end-of-attempt clock is pinned by no test (declared, bug-log
+        // `#262` P262-13): a closure returning `now` would re-stamp before a slow attempt.
+        self.flush_if_due_at(state, path, now, std::time::Instant::now);
+    }
+
+    /// `flush_if_due` at injected instants (ADR-0046 K5). `now` decides whether a write is due.
+    /// `attempt_ended` is read only after a write fails, and re-stamps the mark, so a failing
+    /// write that is slow still leaves a full debounce before the retry.
+    fn flush_if_due_at(
+        &mut self,
+        state: &LabState,
+        path: &Path,
+        now: std::time::Instant,
+        attempt_ended: impl FnOnce() -> std::time::Instant,
+    ) {
+        if !self.is_due_at(now) {
             return;
         }
-        if let Err(e) = write_sync(state, path) {
-            warn!(path = %path.display(), error = %e, "failed to persist lab state");
+        match write_sync(state, path) {
+            Ok(()) => {
+                if write_log(self.failed_writes, true) == Some(WriteLog::Recovered) {
+                    info!(
+                        path = %path.display(),
+                        failed_writes = self.failed_writes,
+                        "lab state persisted after failed writes"
+                    );
+                }
+                self.failed_writes = 0;
+                self.dirty_since = None;
+            }
+            Err(e) => {
+                if write_log(self.failed_writes, false) == Some(WriteLog::FirstFailure) {
+                    warn!(
+                        path = %path.display(),
+                        error = %e,
+                        "failed to persist lab state; retrying while the cockpit runs"
+                    );
+                } else {
+                    debug!(
+                        path = %path.display(),
+                        error = %e,
+                        failed_before = self.failed_writes,
+                        "lab state still not persisted"
+                    );
+                }
+                self.failed_writes = self.failed_writes.saturating_add(1);
+                // Keep the mark, re-stamped when this attempt ended: the next due `update`
+                // retries a full debounce later, never on every message (bug-log `#262`).
+                self.dirty_since = Some(attempt_ended());
+            }
         }
-        self.dirty_since = None;
-    }
-
-    /// Force a flush regardless of the debounce deadline. Resets the dirty flag. Tests only: no
-    /// production code calls it, because there is no flush at window close (ADR-0094 § D7).
-    pub fn force_flush(&mut self, state: &LabState, path: &Path) {
-        if self.dirty_since.is_none() {
-            return; // nothing to flush
-        }
-        if let Err(e) = write_sync(state, path) {
-            warn!(path = %path.display(), error = %e, "failed to force-flush lab state");
-        }
-        self.dirty_since = None;
     }
 
     /// Is there a pending write?
@@ -744,19 +833,131 @@ mod tests {
         assert!(!path.exists(), "no file should be written when not dirty");
     }
 
-    /// T-D-17 — debouncer: `force_flush` writes immediately.
+    /// bug-log `#262` L1 — a failed write keeps the mark, re-stamped when the attempt ended, so the
+    /// retry waits one full debounce (a change made meanwhile does not postpone it, a slow failure
+    /// does not shorten it) and then writes the whole state; the streak counter goes 1, 2, 0.
     #[test]
-    fn debouncer_force_flush_writes() {
+    fn a_failed_write_keeps_the_mark_re_stamped_and_the_retry_writes() {
+        use std::time::{Duration, Instant};
+        let ms = Duration::from_millis;
+        let tmp = tempfile::tempdir().unwrap();
+        let blocker = tmp.path().join("not-a-dir");
+        std::fs::write(&blocker, b"a regular file where the config dir should be").unwrap();
+        let path = blocker.join("state.json");
+        let state = make_test_state(); // not the cold start, so a Fresh read-back fails
+        // CLOCK-OK: an origin only; every instant below is t0 plus a fixed offset (ADR-0046 K5).
+        let t0 = Instant::now();
+        let mut d = PersistenceDebouncer::default();
+        d.mark_dirty_at(t0);
+        assert!(
+            !d.is_due_at(t0 + ms(DEBOUNCE_MS - 1)),
+            "not due before the deadline"
+        );
+        let t1 = t0 + ms(DEBOUNCE_MS);
+        assert!(d.is_due_at(t1), "due at the deadline");
+        d.flush_if_due_at(&state, &path, t1, || t1); // a fast failure: it ends when it starts
+        assert!(
+            blocker.is_file() && !path.exists(),
+            "witness: the write could not land"
+        );
+        assert!(d.is_dirty(), "a failed write keeps the mark (bug-log #262)");
+        assert_eq!(d.failed_writes, 1, "the first failure of a streak");
+        assert!(
+            !d.is_due_at(t1 + ms(DEBOUNCE_MS - 1)),
+            "re-stamped: no retry before a full debounce"
+        );
+        d.mark_dirty_at(t1 + ms(DEBOUNCE_MS - 100)); // a change made during the streak
+        let t2 = t1 + ms(DEBOUNCE_MS);
+        assert!(
+            d.is_due_at(t2),
+            "the retry is due one debounce after the failure"
+        );
+        let t3 = t2 + ms(700); // a slow failure: the attempt ends 700 ms after it starts
+        d.flush_if_due_at(&state, &path, t2, || t3);
+        assert!(d.is_dirty(), "a second failure keeps the mark");
+        assert_eq!(d.failed_writes, 2, "and counts");
+        assert!(
+            !d.is_due_at(t3 + ms(DEBOUNCE_MS - 1)),
+            "a slow failure is re-stamped when it ended"
+        );
+        let t4 = t3 + ms(DEBOUNCE_MS);
+        std::fs::remove_file(&blocker).unwrap();
+        d.flush_if_due_at(&state, &path, t4, || t4);
+        assert!(!d.is_dirty(), "the write that lands clears the mark");
+        assert_eq!(d.failed_writes, 0, "and ends the streak");
+        let (back, outcome) = restore(&path);
+        assert!(
+            matches!(outcome, RestoreOutcome::Restored { .. }),
+            "got {outcome:?}"
+        );
+        assert_eq!(back.strategy, state.strategy);
+        assert_eq!(back.pair, state.pair);
+        assert_eq!(back.compare_len(), state.compare_len());
+    }
+
+    /// bug-log `#262` L2, L1's twin on a writable path — one instant before the deadline nothing is
+    /// written and the mark stays (the refusing path writes nothing, `#187`); at the deadline the
+    /// write lands and clears the mark. Replaces `debouncer_force_flush_writes`, deleted with
+    /// `force_flush`.
+    #[test]
+    fn a_due_write_lands_at_the_deadline_not_before_and_clears_the_mark() {
+        use std::time::{Duration, Instant};
+        let ms = Duration::from_millis;
         let tmp = tempfile::tempdir().unwrap();
         let path = tmp.path().join("state.json");
-        let state = cold_start_defaults();
+        let state = make_test_state();
+        // CLOCK-OK: an origin only; every instant below is t0 plus a fixed offset (ADR-0046 K5).
+        let t0 = Instant::now();
         let mut d = PersistenceDebouncer::default();
-        d.mark_dirty();
-        d.force_flush(&state, &path);
-        assert!(path.exists(), "force_flush must write the file");
+        d.mark_dirty_at(t0);
+        let early = t0 + ms(DEBOUNCE_MS - 1);
+        d.flush_if_due_at(&state, &path, early, || early);
+        assert!(!path.exists(), "not due: nothing written (#187)");
+        assert!(d.is_dirty(), "not due: the mark stays");
+        let t1 = t0 + ms(DEBOUNCE_MS);
+        d.flush_if_due_at(&state, &path, t1, || t1);
+        assert!(path.is_file(), "due: the write lands");
+        assert!(!d.is_dirty(), "a write that lands clears the mark");
+        assert_eq!(d.failed_writes, 0, "no failure was counted");
+        let (back, outcome) = restore(&path);
         assert!(
-            !d.is_dirty(),
-            "dirty flag must be cleared after force_flush"
+            matches!(outcome, RestoreOutcome::Restored { .. }),
+            "got {outcome:?}"
+        );
+        assert_eq!(back.strategy, state.strategy);
+        assert_eq!(back.pair, state.pair);
+    }
+
+    /// bug-log `#262` L3 — the log policy, pinned without capturing tracing: a healthy write logs
+    /// nothing, the first failure of a streak warns, later ones do not, and the write that ends a
+    /// streak is reported. Two-sided in both inputs (`#161`).
+    #[test]
+    fn a_failure_streak_warns_once_and_its_end_is_reported() {
+        assert_eq!(write_log(0, true), None, "a healthy write logs nothing");
+        assert_eq!(
+            write_log(0, false),
+            Some(WriteLog::FirstFailure),
+            "the first failure warns"
+        );
+        assert_eq!(
+            write_log(1, false),
+            Some(WriteLog::StillFailing),
+            "the second does not"
+        );
+        assert_eq!(
+            write_log(41, false),
+            Some(WriteLog::StillFailing),
+            "nor any later one"
+        );
+        assert_eq!(
+            write_log(1, true),
+            Some(WriteLog::Recovered),
+            "the write that ends a streak is reported"
+        );
+        assert_eq!(
+            write_log(u32::MAX, true),
+            Some(WriteLog::Recovered),
+            "however long it was"
         );
     }
 

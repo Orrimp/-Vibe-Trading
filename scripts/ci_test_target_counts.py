@@ -364,11 +364,21 @@ DECLARED: dict[str, dict] = {
                "arm none) and its `#[ignore]`d child `boot_child`, which `--list` includes. No "
                "cfg on any item, so both legs list the same.",
     },
+    # ── bug-log #262 (a failed Lab session write keeps its mark and is retried; ADR-0094 amended) ──
+    "lab_session_retries_a_failed_save": {
+        "macos": 2,
+        "windows": 2,
+        "why": "U1, U2 through `state::update` on a cockpit armed at a tempdir path: in U1 the "
+               "config dir is a regular file, so the due flush fails and the mark survives; "
+               "once the file is removed the next due tick writes what `persistence::restore` "
+               "reads back. U2, its twin on a writable path, clears the mark on the first due "
+               "tick. No cfg on any item, so both legs list the same.",
+    },
 }
 
 # Non-vacuity floor for the declaration itself: deleting rows must be deliberate.
 # Raise it when a row is added; lowering it is a decision, not a fix.
-MIN_DECLARED = 28
+MIN_DECLARED = 29
 
 # ── Parsing ───────────────────────────────────────────────────────────────────
 

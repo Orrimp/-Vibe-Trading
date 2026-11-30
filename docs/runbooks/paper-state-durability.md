@@ -16,7 +16,7 @@ Scope: **paper / simulation only.** This repo executes no live orders.
 | Cash, positions, fills (double-entry) | `./data/audit/ledger.db` | ✅ atomic per fill | on every fill, one balanced transaction |
 | Live equity series | same `ledger.db` (ADR-0052) | ✅ | per bar, in paper/live mode |
 | Reflection / lesson cards | `./data/audit/reflection.db` | ✅ | per lesson |
-| Lab session selection | `$XDG_CONFIG_HOME/trading/cockpit-lab-state.json`<br>(default `~/.config/trading/…`) | ⚠️ up to ~1.5 s may be lost — see below | written ≤ ~1.5 s after a change |
+| Lab session selection | `$XDG_CONFIG_HOME/trading/cockpit-lab-state.json`<br>(default `~/.config/trading/…`) | ⚠️ up to ~1.5 s may be lost (longer while a write is failing) — see below | written ≤ ~1.5 s after a change |
 | Lab run results, equity curves, KPI strip | — | ❌ session-scoped, recomputed | never |
 | Data-source toggle, SMA params | — | ❌ not in the schema | never |
 | Activity tape, toasts, panel states | — | ❌ session-scoped | never |
@@ -80,9 +80,16 @@ registry, the leaderboard or Compare.
 **Gap, measured and accepted:** `iced::application(..).run()` consumes the
 application state, so there is no correct place to force a final flush at window
 close. A selection changed in the last ~1.5 s before the window closes can be
-lost. Nothing else is, as long as the write succeeds: a write that fails (a full
-disk, a read-only directory) is logged as a `warn!` and not retried until the
-next change (bug-log `#262`, open).
+lost. Nothing else is lost while the cockpit runs. A write that fails (a full
+disk, a read-only directory) keeps the change pending and is retried at most once
+per debounce, about every 0.5 to 1 s, until one lands. The first failure of a
+streak is logged as a `warn!` and the write that ends it as an `info!` (bug-log
+`#262`). Nothing on screen says a save is failing (bug-log `#270`), so a change
+still pending when the window closes is lost. On a full disk the previous
+session can be lost too: the writer overwrites the file in place, truncating it
+first, so a write that fails part-way can leave it truncated, and if the window
+closes before a retry lands, the next launch reads it as corrupt, keeps it aside
+and starts fresh (bug-log `#271`).
 
 **If the file cannot be read** — a schema version this cockpit does not
 understand, or bytes that do not parse — the cockpit does three things, in this

@@ -197,7 +197,8 @@ and `cockpit_live`'s `#[cfg(test)]` module), and `boot`'s restore is not a chang
 `boot_restores_persisted_state` asserts the booted session is clean). A future write outside
 `update` would be invisible to the rule; no source guard is added. A write that FAILS clears the
 mark (`flush_if_due`, unchanged here), so the change is not retried until the next one: bug-log
-`#262`, open.
+`#262`, open. *(2026-11-30, bug-log `#262`: superseded; a failed write keeps the mark and is
+retried, see the `#262` amendment below.)*
 
 **Cost.** Two projections per message, with no heap allocation.
 
@@ -218,3 +219,60 @@ mark (`flush_if_due`, unchanged here), so the change is not retried until the ne
 The 2026-11-28 `#230` amendment above keeps its dated text. Its statements that "`persists_lab_state`
 stays a pure list of messages" and "Pinned by `state::tests` D1, D2, D3 and D8" are superseded by
 this section. Probes P250-1..9 are recorded in bug-log `#250`.
+
+## Amendment 2026-11-30 (bug-log `#262`)
+
+**To § D2 (the writer).** Only a write that lands clears the dirty mark. A write that fails keeps
+it, re-stamped when the attempt ended, so the first `update` at least `DEBOUNCE_MS` later retries
+it with the whole current state. That is at most once per `DEBOUNCE_MS` while the failure lasts
+(about every 0.5 to 1 s in `cockpit_live`, whose 500 ms toast tick is always on), never on every
+message. A change made during the failure does not postpone the retry, and a failing write that is
+slow does not shorten the pause after it. Before this amendment a failed write cleared the mark:
+the change was dropped with one `warn!` and not retried until the next change to a saved field.
+
+**Logging.** The first failure of a streak is a `warn!` naming the path and the error. Later ones
+are `debug!`, which is off under `cockpit_live`'s `ui=info` filter. `cockpit_live` shows them with
+`RUST_LOG=ui::lab::persistence=debug`: the binary adds its `ui=info` on top of `RUST_LOG`, and the
+more specific target wins, whereas `RUST_LOG=ui=debug` is replaced by the added `ui=info`. (The
+fixtures-only `cockpit` never arms the writer.) The write that ends the streak is an `info!`
+naming how many failed. So a failure that lasts writes one warning, not one or two a second. The
+policy is the pure `write_log`.
+
+**`force_flush` is deleted.** It had no production caller (§ D7 rules out a flush at close), and
+it cleared the mark on a failed write too.
+
+**To § D5 (scope, declared).** "The outcome is a value, not a log line" still covers loading only.
+A save that keeps failing is a pending mark and one log line. Nothing on screen says so, and a
+change still pending at window close is lost (§ D7). On a full disk the failed write may already
+have truncated the saved file (`write_sync` overwrites it in place, bug-log `#271`), so a close
+during the failure can lose the previous session too. Surfacing a failing save is bug-log `#270`,
+open, and needs its own pixel proof (AD-10).
+
+**Cost, declared.** While a write keeps failing, the iced thread makes one attempt per debounce. A
+filesystem that takes D to fail therefore blocks the UI for D out of every D + 0.5 to 1 s; before
+this amendment it blocked for D once per change. That the config directory is local is a premise,
+not a check: a network-mounted `$XDG_CONFIG_HOME` with a long timeout would block the UI for that
+timeout once per retry. Accepted, not checked (paper/sim); backoff was not adopted.
+
+**Unchanged.** What is saved and when the first write lands (the `#250` amendment), the schema and
+the file's bytes. No view reads the writer, so no pixel moves.
+
+**Pinned by.**
+- `lab::persistence::tests` at injected instants (ADR-0046 K5: the private twins `mark_dirty_at`,
+  `is_due_at` and `flush_if_due_at`):
+  - L1 `a_failed_write_keeps_the_mark_re_stamped_and_the_retry_writes`;
+  - L2 `a_due_write_lands_at_the_deadline_not_before_and_clears_the_mark`;
+  - L3 `a_failure_streak_warns_once_and_its_end_is_reported` (the log policy, without capturing
+    tracing).
+- `crates/ui/tests/lab_session_retries_a_failed_save.rs` (declared 2/2 on both legs):
+  - U1, through `update` on a cockpit armed under a regular file where the config directory
+    should be: the mark survives the failed flush, and once the file is removed the next due tick
+    writes what `restore` reads back;
+  - U2, its twin on a writable path.
+- Not pinned: which macro each `WriteLog` value calls (no ui test captures tracing), and the
+  `flush_if_due` wrapper's choice of `Instant::now` as the end-of-attempt clock (L1 drives the
+  private twin; a wrapper closure returning the pre-attempt instant stays green, probe P262-13).
+
+The `#250` amendment's sentence "A write that FAILS clears the mark … bug-log `#262`, open" (in
+its **Scope** paragraph) is superseded by this section. Probes P262-1..13 and H1 are recorded in
+bug-log `#262`.
