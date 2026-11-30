@@ -14059,3 +14059,168 @@ Every claim below is tagged. **MEASURED** = read off that tree; **REASONED** = i
 - Masking: in the usual order both runs end cancelled and nothing is stored, as at HEAD. The divergence from HEAD needs the second run to finish `Ok` before its handle is dropped and its completion to arrive after the first's: it then finds no held tuple and is not stored (HEAD stored it under the tuple on screen). The session log records two `RunStarted` and two `RunFinished`.
 
 **Fix (proposed; its own change).** An in-flight guard at `LabRunRequested` in the binary, like the bake-off's (`lab_run_requested = matches!(…) && !self.cockpit.lab_run_inflight`, read before `update`), and a decision on whether pure `update`'s arm should also ignore a request while a run is in flight (it logs a second `RunStarted` and clears the progress and the outcome fields). Pin: a source-level guard in the `#224`/`#246` W1 style (the guard's needle, by position), and an event-layer test of two `LabRunRequested` in a row through `LabRunMirror` and `update` (the second ignored: one `RunStarted`, the held tuple unchanged).
+
+### `#280` — an in-memory `Ledger` loses its schema when the runtime that last used it is dropped: every pooled connection still on its way back to the pool dies with that runtime, so `#185`'s one-connection floor cannot hold, and the Windows `t906` test went red again
+
+**Status**: **`fixed` 2026-11-30 — `53c15ef579d7`** (an in-memory ledger holds one `SQLite` connection to its database OUTSIDE its pool for as long as any clone of it lives: `Ledger::open(":memory:")` dispatches to the private `open_in_memory`, which parses `sqlite::memory:` once, connects the keeper from that value first, then builds the pool from the same value (`#185`'s settings kept, no longer load-bearing) and migrates; `Ledger` gains the private `memory_db_keeper: Option<Arc<sqlx::SqliteConnection>>`, shared by every clone, `None` for a file; a `const` check keeps `Ledger: Clone + Send + Sync + 'static`; one `run_migrations` helper replaces the stale "001..009" comment. The database survives every way the pool reaches zero (a dropped runtime, `close()`, the reaper) and goes with the last `Ledger`. File-backed ledgers and the public API unchanged; no ADR amended. Pinned by W2, G1, G2, G3 and F1 in `crates/audit/tests/in_memory_schema_outlives_the_pool.rs` and U1 in `ledger::tests`, run on both CI legs by the workspace step; G2 is `t906`'s topology made deterministic. Measured: Step 0 reached the fatal state naturally on macOS in 6 of 500 bootstraps, each one `no such table: journal_transactions`; G1 and G2 red first, 40 of 40 runs; probes P280-1..7 as declared; `t906` 40 of 40 green with the fix; anchor-neutral, 119/119. Siblings `#281`, `#282`.)
+
+History: **found** 2026-11-30 on CI run `46488262083` at `110a9927`, `windows-latest`, step "Test ui (non-visual, Windows)". The two Windows runs before it (`2b218cf9`, `bf8fb7ed`) were green, and the commit under test touched only `crates/ui`'s Lab persistence, so the failure is intermittent and pre-existing. **Designed** the same day (`bug-designs/280.md`, session scratch) on HEAD `110a9927`, from the sqlx-core / sqlx-sqlite 0.8.6 and tokio 1.52.3 sources the lockfile pins, nothing built or run. **Implemented** 2026-11-30 on HEAD `c802d726fa4c` (the `#246` docs commit) with the design's open decisions decided as it recommends: `#185`'s pool settings kept for `:memory:`; the in-memory config assertions of `the_in_memory_ledger_pool_cannot_reach_zero` deleted and its file half kept as F1; `t906` not edited; no ADR amendment; the field `Option<Arc<sqlx::SqliteConnection>>`, private, `#[allow(dead_code)]` with a doc; the keeper by a separate connect from the same parsed options, not `leak()`; S0-a 500 iterations, thrown away; the reflection store's twin filed (`#281`), not fixed; no seam. It **regresses `#185`** (append-only: `#185` is not edited); `#185`'s "What is still NOT established" paragraph predicted exactly this.
+
+Every claim below is tagged. **MEASURED** = read off the tree at HEAD `110a9927` (the design) or `c802d726fa4c` (the fix session), or off the registry sources `Cargo.lock` pins (`sqlx-core` / `sqlx-sqlite` 0.8.6, `tokio` 1.52.3), or produced by a run in the fix session (macOS dev box, Darwin 25.6.0, 2026-11-30, rustc 1.94.1, `SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk`, every cargo run alone, with `TRADING_SESSION_LOG=0` and `XDG_STATE_HOME` / `XDG_CONFIG_HOME` pointed at scratch directories); the CI text and run id are the orchestrator's. **REASONED** = inferred, not run. **UNMEASURED** = not run on that OS.
+
+**The failure** (MEASURED, CI). The same test, line and string as `#185`:
+
+```text
+test t906_stitch_kill_confirmed_via_state_update_writes_both_audit_rows ... FAILED
+panicked at crates\ui\tests\cockpit_live_kill_button_writes_audit.rs:92:14:
+all_transaction_ids: Database("error returned from database: (code: 1) no such table: journal_transactions")
+```
+
+**Root cause** (MEASURED, read, unless tagged).
+
+1. sqlx names every parse of `sqlite::memory:` `file:sqlx-in-memory-<n>`, with a fresh `n` and a shared cache (`sqlx-sqlite options/parse.rs:20-24`). All of a pool's connections share one database, which `SQLite` frees when the last connection to it closes; a later connection to the same name creates a new, empty one (`#185`'s W1).
+2. A dropped `PoolConnection` goes back to the pool through a task spawned on the runtime current where it was dropped (`sqlx-core pool/connection.rs:198-211`, `rt/mod.rs:61-75`).
+   - The task owns the connection from the start (`:134-155`, whose comment names "spawned into a dying runtime", sqlx issue 1396); its `DecrementSizeGuard` (`inner.rs:577-619`) fixes only the accounting if the task is destroyed.
+   - It pings the connection's worker thread before releasing it to the idle queue (`:275-328`).
+3. tokio's current-thread `block_on` returns as soon as its future is ready, without running queued tasks (`tokio runtime/scheduler/current_thread/mod.rs:764-785`). Dropping the runtime destroys every unfinished task, synchronously (`runtime.rs:497-505`, `current_thread/mod.rs:244-300`).
+4. **So the connection a `block_on` used last is always in transit when it returns, and any other connection is idle only if its return task won a cross-thread race** (REASONED from 2-3; measured below).
+   - `t906`, like `cockpit_live`, builds its ledger on a throwaway current-thread runtime (`chart_of_accounts`' 13 inserts) and drops it (`cockpit_live_kill_button_writes_audit.rs:119-124`).
+   - When every connection is in transit at that moment, the drop takes `pool.size()` to 0, the database is freed, and the next query on the long-lived runtime opens an empty, unmigrated one.
+   - **Not Windows-only.** Step 0 below reached that state on macOS in 6 of 500 natural bootstraps (MEASURED). Why both CI failures were on `windows-latest` is not established; that leg may simply hit it more often (UNMEASURED).
+5. **`#185`'s floor cannot hold this, and nothing can repair it.**
+   - These connections leave through task destruction, which only decrements the count (`inner.rs:610-619`). `min_connections` is restored only by spawned tasks (`inner.rs:503-571`, `connection.rs:151-153`), on the same runtime. W2 measures it: `size()` n → 0 across `drop(rt1)` with `min_connections(1)` and both reapers off.
+   - A connection opened after zero creates a fresh empty database anyway: the migrations ran once, in `Ledger::open`.
+6. **`#185`'s mechanism 3 (the reaper) cannot have been the CI cause.** With the defaults that applied then, the reaper's period is 600 s and its first pass reaps only connections idle over 600 s (`pool/options.rs:161-162`, `inner.rs:508-511`, `:544-555`); `t906` lives seconds (REASONED).
+   - `#185` reproduced that path on a 50 ms pool: real, but not what CI ran.
+   - Its mechanism 2 (the runtime drop) was the cause (REASONED: the same topology and the same string, which Step 0 produces on macOS). It was "NOT REPRODUCED" only because the probe measured natural runs (3 → 2, three runs) and never forced the all-in-transit state; at 6 in 500 (MEASURED below), three natural runs would show it about 4% of the time (REASONED).
+   - The green verdict after `848126c8` was one sample of an intermittent failure.
+7. **Production:** `cockpit_live`'s ledger is file-backed (`config/agent.toml:56`, `crates/agent/src/config.rs:589`), so a destroyed connection costs one reconnect. Not affected (REASONED). No shipped config names `:memory:` (MEASURED, grep).
+
+**Step 0, natural odds** (MEASURED, a throwaway `crates/audit/tests/zz_throwaway_280_step0.rs`, 500 iterations of `t906`'s bootstrap on HEAD's `ledger.rs`, a 300 s deadline, deleted after; `git status` showed no trace). Each iteration: a fresh current-thread `rt1` runs `Ledger::in_memory()` + `chart_of_accounts`; record `(size(), num_idle())`; `drop(rt1)`; record `size()`; `all_transaction_ids` on a fresh current-thread `rt2`.
+- `(size, idle)` after `block_on`: (2, 0) ×6, (2, 1) ×399, (3, 1) ×24, (3, 2) ×71.
+- `size()` after `drop(rt1)`: 0 ×6, 1 ×423, 2 ×71.
+- Errors: 6, every one `Database("error returned from database: (code: 1) no such table: journal_transactions")`, every one on a size-0 iteration (size 0 and ok: 0). 1.11 s.
+- Exactly the all-in-transit iterations (idle 0 after `block_on`) reached zero, as point 4 says.
+- The same throwaway re-run once WITH the fix (not in the design): (2, 0) ×7, (2, 1) ×386, (3, 1) ×14, (3, 2) ×93; after the drop 0 ×7, 1 ×400, 2 ×93; **0 errors** (size 0 and ok: 7). The pool still reaches zero; the database no longer goes with it. Deleted again.
+
+**Fix** (landed in `53c15ef579d7`).
+
+1. `crates/audit/src/ledger.rs` (+125 / −44):
+   - `open` dispatches `:memory:` to a private `open_in_memory`. It parses `sqlite::memory:` once, connects the **keeper** from that value first (`ConnectOptions::connect`), then builds the pool from the same value with `connect_with` (`#185`'s `min_connections(1)`, `idle_timeout(None)`, `max_lifetime(None)` kept, commented as not load-bearing since P280-5), then migrates.
+   - `Ledger` gains a private `memory_db_keeper: Option<Arc<sqlx::SqliteConnection>>`, shared by every clone (`#[derive(Clone)]` clones the `Arc`); `None` for a file. Its doc carries the mechanism `#185`'s deleted comment block got wrong.
+   - `const _` asserts `Ledger: Clone + Send + Sync + 'static` at the type; it compiled, so `SqliteConnection` is `Send + Sync` (MEASURED; the design's `Mutex` fallback was not needed).
+   - Migrations run through one module-private `run_migrations` (`sqlx::migrate!` expanded once); the stale "001..009" comment is gone (there are 13).
+   - No `pub` item added or removed; `in_memory`, `open_with_tick_bus`, `with_run_id`, `with_pid`, `pool` untouched, and all reach the keeper through `open` or `clone`.
+2. `crates/audit/tests/in_memory_schema_outlives_the_pool.rs` (+293 / −43): the module doc rewritten (W1, W2 the why; G1-G3 the guards; F1 the file half); helpers `open_with_sentinel` (the ledger plus an account row `test:sentinel:bug-280` only that database holds), `check_out_every_connection` (bounded wait, 10 s, until every connection is idle, then drains with `try_acquire`; asserts it holds `size()` and leaves none idle, `#187`) and `accounts_tables` (a fresh probe connection counts the `accounts` table, then closes); W1 kept verbatim; W2, G1, G2, G3 added; `the_in_memory_ledger_pool_cannot_reach_zero`'s in-memory config assertions deleted (they asserted a non-requirement, `#185`'s mechanism-1 lesson) and its file half kept as F1. No `cfg`, no `required-features`.
+3. `ledger::tests` U1 (new).
+
+**Pins.**
+
+| id | where | what |
+|---|---|---|
+| W1 `a_pool_that_reaches_zero_connections_loses_the_schema` | integration | zero is fatal: a plain pool reaped to 0 loses its table (kept from `#185`) |
+| W2 `a_runtime_drop_takes_every_pooled_connection_despite_a_floor` | integration | `#185`'s exact pool options on a plain pool: every connection checked out and dropped as the last statement of a current-thread `block_on`, `size() == n && num_idle() == 0` asserted, then `size()` 0 after `drop(rt1)`. Deterministic; accounting only |
+| G1 `the_in_memory_ledger_keeps_its_data_when_every_pooled_connection_closes` | integration, `current_thread` | every pooled connection of `Ledger::in_memory()` `close()`d, `size() == 0` asserted, then `account_list` returns the sentinel |
+| G2 `the_in_memory_ledger_survives_the_runtime_that_built_it` | integration | `t906`'s topology made deterministic: everything in transit at the end of a current-thread `block_on`, `drop(rt1)`, `size() == 0` asserted, a 100 ms settle, then the sentinel and `all_transaction_ids` from a multi-thread runtime |
+| G3 `dropping_the_last_in_memory_ledger_frees_its_database` | integration, `current_thread` | the same probe sees the `accounts` table while a clone lives and stops seeing it within 10 s after the last `Ledger` drops |
+| F1 `a_file_backed_ledger_keeps_sqlx_pool_defaults` | integration | a file-backed ledger keeps sqlx's pool defaults (`#185`'s file half) |
+| U1 `only_an_in_memory_ledger_holds_a_keeper_and_its_clones_share_it` | `ledger::tests` | a keeper for `in_memory()` and `open_with_tick_bus(":memory:", 4)`, the same `Arc` in a `with_run_id` clone (`Arc::ptr_eq`), none for a file |
+
+**Red first** (MEASURED, at HEAD's `ledger.rs` plus only the new integration file; `cmp` against HEAD's bytes before the run). `cargo test -p audit --test in_memory_schema_outlives_the_pool --no-fail-fast` (`Compiling audit`): `running 6 tests`, 4 passed, 2 failed: G1 at `:248` and G2 at `:302`, both `Database("error returned from database: (code: 1) no such table: accounts")`; W1, W2, G3, F1 green. The built binary run 40 more times (20 with `--test-threads=1`, 20 default): 40 of 40 the same two failures with the same string, so G2's settle-dependent red did not flake. U1 names the new private field, so it cannot compile at HEAD (MEASURED: HEAD's `ledger.rs` with only U1's module appended, `cargo test -p audit --lib --no-run` fails with 4 × E0609, no field `memory_db_keeper` on type `ledger::Ledger`; the fixed file was then restored with `cp -p`, `touch`, `cmp` identical, and the lib and target re-run green, 49 and 6); its red is measured by P280-1 and P280-4. (The first S0-b build failed to compile on the test file's own missing `use sqlx::Connection`; fixed before any test ran.)
+
+**With the fix** (MEASURED). `cargo test -p audit --lib --test in_memory_schema_outlives_the_pool --no-fail-fast`: lib 49 passed (HEAD's 48 + U1), the target 6 passed; the target's binary 30 more times: 30 of 30 green. `cargo test -p ui --test cockpit_live_kill_button_writes_audit`: 1 passed (twice), and its built binary 20 times in a bounded loop (each run under a 60 s alarm), twice: **40 of 40 passed**. The integration file goes from 2 tests to 6 (+4) and the lib from 48 to 49 (the design's "+3" miscounted).
+
+**Probes / T-T4** (MEASURED, one exact-once edit each: the old text's `grep -cF` was 1 (for P280-5, the first line's, plus a Python count of the four-line block, 1); `touch`; `cargo test -p audit --lib --test in_memory_schema_outlives_the_pool --no-fail-fast`, `Compiling audit` once in every log; then restored with `cp -p` from a pre-batch snapshot, `touch`, `cmp` identical; both files `cmp`-identical to the snapshot after the batch).
+
+| Probe | Edit | Declared red | Observed (lib; target) |
+|---|---|---|---|
+| P280-1 | `memory_db_keeper: Some(Arc::new(keeper))` → `memory_db_keeper: { drop(keeper); None }` | U1; G1, G2 | as declared: 48/1 {U1 at `Ledger::in_memory() must hold a keeper`}; 4/2 {G1 `:248`, G2 `:302`, both `no such table: accounts`} |
+| P280-2 | the keeper from a second parse of `sqlite::memory:` (another database) | G1, G2 (U1 green: a structural pin cannot tell which database) | as declared: 49 passed; 4/2 {G1, G2}, the same string |
+| P280-3 | the keeper leaked (`std::mem::forget` of an `Arc` clone) | G3 | as declared: 49 passed; 5/1 {G3 at `:340`, "outlived the last Ledger by 10s"}, the target 10.02 s |
+| P280-4 | `if db_path == ":memory:" {` → `if true {` | U1 (its file half), F1 | as declared: 48/1 {U1 at its file half}; 5/1 {F1 at `:360`} |
+| P280-5 | `#185`'s three settings removed (`SqlitePoolOptions::new()` alone) | none | as declared: 49 passed; 6 passed |
+| P280-6 (test edit) | G2: `rt1` given 200 ms before `drop(rt1)` | G2 at its precondition | first run with the design's edit text, `rt1.block_on(tokio::time::sleep(…))`: G2 red at the probe's own line (`:288`, "there is no reactor running"), because `sleep` is constructed outside the runtime. Edit corrected to `rt1.block_on(async { tokio::time::sleep(Duration::from_millis(200)).await });` and re-run: as declared, G2 at its precondition (`:290` in the probed file), left 2, right 0 |
+| P280-7 (test edit) | G1: `conn.close().await.expect("close");` → `drop(conn);` | G1 at its precondition | as declared: G1 at `:241`, left 2, right 0 |
+
+Every new test reddens under at least one probe (W2 under none by design: it pins sqlx and tokio, not this code, and its red would be a sqlx change; U1: 1, 4; G1: Step 0, 1, 2, 7; G2: Step 0, 1, 2, 6; G3: 3; F1: 4). P280-5 measures that `#185`'s settings are not load-bearing; they stay for fewer reconnects.
+
+**Gates** (MEASURED, each run alone and serially; logs in the session scratch `s280/logs/`).
+- `cargo fmt --all -- --check`: exit 0, no output.
+- `cargo clippy -p audit --lib --tests -- -D warnings` after `touch` of both changed files: exit 0, `Checking audit` ran, 0 warnings (the crate is `#![warn(clippy::pedantic)]`).
+- `cargo test -p audit --no-fail-fast`: 40 test binaries plus doc-tests (41 result lines), **202 passed, 0 failed, 2 ignored**.
+- `cargo test -p ui --test cockpit_live_kill_button_writes_audit`: 1 passed; the 20-run loop above.
+- `cargo test -p agent --test kill_switch_trip_writes_both`: 3 passed.
+- CI's step "Test workspace (non-ui crates)", the body run as written under `bash --noprofile --norc -eo pipefail` with `RUNNER_TEMP` in scratch: exit 0 in 15 min 54 s, 284 test binaries plus 16 doc-test runs (300 result lines), **2,790 passed, 0 failed, 62 ignored**, no `::error` line; the target ran its 6 and the lib ran U1.
+- `python3 scripts/spec_lint.py`: PASS (0 violations). `python3 scripts/feature_gated_targets_check.py`: PASS (0 violations).
+- `bash scripts/verify_anchors.sh`: `ANCHORS PASS (119 / 119)` after the fix, and again at the session's end. It was not run before the first edit (a miss); the change touches nothing under `evidence/` (`git status --short evidence` empty) and no report rendering.
+- `bug_log_schema_check.py` on a scratch copy assembled by `assemble_buglog.py` from the live bug-log (highest entry `#279`) with HEAD `c802d726fa4c` as a stand-in sha: PASS, 94 entries gated (`#189`-`#282`), fixed 50, open 44, 80 commit citations (71 distinct) all landed; the same copy assembled with a sha that is not a commit fails E4 on `#280` (exit 1), and the assembler refuses (exit 1, nothing written) on a leftover placeholder, a bad sha and a live file whose highest entry is not `#279`.
+- The trigger-character scan (Cc other than tab and LF, Zl, Zp, Bidi_Class B, bidi controls, BOM; files read with `newline=''`) over the two changed files and the drafts: 0 hits over 9 files.
+- `target/debug/deps` held 68,407 entries at the session's start and 129,818 at its end (the 300,000 stop line never near).
+
+**CI.** The pins carry no `cfg` and run in "Test workspace (non-ui crates)" (`cargo test --workspace --exclude ui --no-fail-fast`, no `if:`) on both legs, so `windows-latest` now runs a deterministic copy of the failure. One green `t906` is not evidence; G2 green on Windows is. UNMEASURED until the first run after the push (read once: `gh run view <id> --json jobs`, the Windows job's "Test workspace (non-ui crates)" step). If G2 is red only on Windows, the root cause is incomplete (the keeper does not depend on timing): re-diagnose, never re-run to green.
+
+**ADR.** None amended (AD-18: no decision changes). ADR-0024's "`:memory:` path for tests" stays true and now holds for the ledger's lifetime; the public API is byte-identical; the file-backed path is unchanged; the keeper is a private implementation invariant carried by its doc, the pins and this entry, as `#185`'s settings were. ADR-0024's "crate-private" sentence was already false at HEAD: `#282`.
+
+**Review round** (one independent read-only reviewer after the gates; no blocker, nothing to fix before commit; it confirmed the mechanism in sqlx-sqlite 0.8.6: the in-memory name `IN_MEMORY_DB_SEQ` is assigned once per parse (`options/parse.rs:20-24`) and `SqliteConnectOptions` clones keep it, so the keeper and the pool open one shared-cache database; `SqliteConnection` has no spawning `Drop`, its worker is a detached std thread that ends and closes the handle when the keeper drops; tokio 1.52.3's current-thread `block_on` returns on `Ready` before running queued tasks, and `Runtime::drop` destroys them synchronously). Four nits applied by the orchestrator, comment and draft text only: the keeper's field doc no longer says the reaper can empty this pool (#185's settings keep it off; it says "if those settings are ever dropped"); G3's doc says its "while a clone lives" half validates the probe, not the keeper, and that sharing is pinned by U1's `Arc::ptr_eq`; the commit message scopes "always in transit" to a drop in the same poll that returns `Ready`, as in t906; `#282` notes that a caller can `.clone()` the `pool()` and outlive the keeper (none does, MEASURED by grep). Not changed: `ci.yml`'s comment citing "#185's Windows verdict came back green" is accurate as history.
+
+**The orchestrator's own gates** (independent of the fix session; `TRADING_SESSION_LOG=0`, both XDG homes in scratch): fmt clean; clippy `-p audit --lib --tests -D warnings` exit 0 after `touch`; `audit` lib 49 + the guard target 6 green; `cargo test -p audit --no-fail-fast` **202 passed, 0 failed, 2 ignored**; `agent`'s `kill_switch_trip_writes_both` 3 passed; the t906 target built and run, then its binary **30 of 30** green in a loop; spec_lint 0; feature-gated targets 0; anchors 119/119; `evidence/` untouched. One probe outside the P280 table, restored byte-identical: the keeper built from its OWN parse of `sqlite::memory:` (so it keeps a different in-memory database alive) reddened exactly G1 and G2 (`the_in_memory_ledger_keeps_its_data_when_every_pooled_connection_closes`, `the_in_memory_ledger_survives_the_runtime_that_built_it`) and left U1 green: the pins depend on the keeper sharing the pool's database, not merely existing.
+
+**Deviations from the design, decided and recorded.**
+- **P280-6's edit text** was malformed (see the probe table); corrected and re-run, both runs recorded.
+- **The probe command.** The design's `cargo test -p audit --lib ledger::tests --test in_memory_schema_outlives_the_pool` passes `ledger::tests` as a name filter, which cargo applies to every selected target, the integration file included (REASONED from cargo's CLI). The probes ran unfiltered: every lib test and the whole target each time.
+- **G2's `drop(rt1);` carries its own comment** (`` // t906's `drop(bootstrap_rt)` ``) so P280-6's needle occurs once; W2 has a `drop(rt1);` too.
+- **G3's probe is a helper** (`accounts_tables`, counting `type = 'table' AND name = 'accounts'`), used on both sides.
+- **Clippy** ran as `--lib --tests` (the orchestrator's form), not the design's `--all-targets`: audit's bench target was not linted.
+- **The post-fix S0-a re-run** is an addition.
+
+**Not done.**
+- Filed, not fixed: `#281` (the reflection store's in-memory mode has the same hazard, with a private database), `#282` (`Ledger::pool()` is `pub` while ADR-0024 and `audit`'s crate doc say the `sqlx` backend never escapes).
+- `t906` is not edited: its topology is production's, and G2 now pins it in `audit`.
+- `#185`'s settings are not pinned after F1 dropped their in-memory assertions; P280-5 says removing them is harmless.
+- One more OS thread per live in-memory `Ledger` (sqlx-sqlite runs one worker thread per connection); bounded because no test keeps many ledgers alive (REASONED, the design's grep).
+- The Windows verdict: UNMEASURED until CI (above).
+
+**Moral.**
+- `#185` closed the path it could reproduce rather than the path the failing test could take, and a guard on the floor stayed green while the failure waited.
+- What separated the mechanisms was the configuration and lifetime of the *failing test*: a reaper that first reaps at 600 s cannot fire in a test that lasts seconds.
+- Force the state (every connection in transit at the drop) instead of sampling natural runs: three samples of a 1-in-80 event say nothing, and 500 found it on the OS it "never" failed on.
+- A floor is not a lifetime: a database that must outlive a pool needs an owner outside it.
+
+### `#281` — `SqliteReflectionStore`'s in-memory mode can lose its schema the way the ledger did in `#280`: its one pooled connection IS the database, and a dropped runtime, the idle reaper or the lifetime cap can each take it
+
+**Status**: **`open`** 2026-11-30. Filed by the `#280` fix (its design's sibling A), read at HEAD `c802d726fa4c`. Anchor-impacting: **no** (tests only). Paper/sim only. Severity low: no failure observed; unmeasured.
+
+Every claim below is tagged. **MEASURED** = read or grepped off the tree at HEAD `c802d726fa4c`, or off the sqlx 0.8.6 sources `Cargo.lock` pins; **REASONED** = inferred, not run. Nothing was built or run for this entry.
+
+**The code** (MEASURED, read).
+- `crates/reflection/src/store/sqlite.rs:41-75`: `open(":memory:")` builds `SqliteConnectOptions::new().filename(":memory:")`, which does not go through sqlx's `sqlite::memory:` parse (`sqlx-sqlite options/parse.rs:20-24`, the named shared-cache database `#280` relies on), so every connection gets a **private** database. The comment at `:57-59` says so, which is why `max_connections(1)` is set (`:60`, `:63`). The pool keeps sqlx's other defaults: `min_connections` 0, `idle_timeout` 600 s, `max_lifetime` 1800 s (`sqlx-core pool/options.rs:152`, `:161-162`). `in_memory()` (`:82`) is `open(Path::new(":memory:"))`.
+- The test helper `build_test_pool` in `crates/reflection/src/query.rs:118-130` builds the same private, one-connection pool by hand.
+- Callers (MEASURED, `git grep`): 10 `SqliteReflectionStore::in_memory()` lines in 6 files (`crates/reflection/tests/store_idempotency.rs`, `store_smoke.rs`, `store_top_k_determinism.rs`, and the three `crates/reports/tests/fixtures/build_reflection_store_{7d,90d,1y}.rs`) plus 2 `SqliteReflectionStore::open(Path::new(":memory:"))` lines in `crates/agent/tests/reflection_wiring_regression.rs`; all tests. Production opens a file (`crates/agent/src/main.rs:142`, `cfg.reflection.path`).
+
+**Why it matters** (REASONED from the code and `#280`'s root cause). The store's one connection is its whole database, so losing it loses every card and the migrated schema, and the next acquire opens a new, empty, unmigrated private database. Three ways to lose it:
+1. **A dropped runtime** (`#280`'s mechanism): the connection a current-thread `block_on` used last is in transit, inside a task on that runtime, when `block_on` returns; dropping the runtime destroys it. With one connection this is not a race: it happens at the end of EVERY `block_on` whose last statement used the pool, if that runtime is then dropped and the store used elsewhere.
+2. **The idle reaper**: a connection idle over 600 s is closed, and `min_connections` 0 lets the pool stay at zero.
+3. **The lifetime cap**: a connection older than 1800 s is closed when it is returned.
+None of today's call sites is known to hit any of them (tests are short and mostly use one runtime), which is why this is filed, not fixed.
+
+**Fix (proposed; its own change).** The `#280` keeper, adapted: a private `:memory:` database cannot be shared, so either switch to a named shared-cache in-memory database (`"sqlite::memory:".parse::<SqliteConnectOptions>()`, as the ledger does) plus one connection held outside the pool for the store's lifetime, or hold the single connection outside a pool altogether. Decide whether `max_connections(1)` then stays. Pins: the `#280` W2 and G1 shapes against `SqliteReflectionStore::in_memory()` (drive the pool to zero by a runtime drop and by `close()`, assert zero was reached, read a card back), with a negative control.
+
+### `#282` — ADR-0024 and `audit`'s crate doc say the `sqlx` backend never escapes the crate, and `Ledger::pool()` returns it publicly to 19 test call lines in four other crates
+
+**Status**: **`open`** 2026-11-30. Filed by the `#280` fix (its design's sibling B), read at HEAD `c802d726fa4c`. Anchor-impacting: **no**. Paper/sim only. Severity low: documentation drift (AD-18 "no silent divergence"), no behaviour at stake.
+
+Every claim below is tagged. **MEASURED** = read or grepped off the tree at HEAD `c802d726fa4c`; **REASONED** = inferred, not run. Nothing was built or run for this entry.
+
+**The claims** (MEASURED, read).
+- `_bmad-output/planning-artifacts/architecture/decisions/0024-audit-sqlite-raw-sqlx.md:49-50`: "The backend (`sqlx::SqlitePool`) is crate-private; no consumer imports `sqlx` types from `audit`'s public API."
+- `crates/audit/src/lib.rs:8`: "Public API is `SQLite`-type-free — only `Decimal` / `core` types escape."
+
+**The code** (MEASURED, read and `git grep`).
+- `crates/audit/src/ledger.rs:173-178` (after the `#280` fix; `:154-159` before it): `pub fn pool(&self) -> &sqlx::SqlitePool`, documented "needed for raw SQL in tests / admin tooling", with no `cfg` gate.
+- Outside `crates/audit`, 19 `ledger.pool()` call lines in 11 files, every one under `tests/`: `crates/cost` (1 file), `crates/llm` (1), `crates/reports` (8, four of them shared fixtures), `crates/trader` (1). No production code outside `audit` calls it; `rec.pool()` in `crates/llm/src/recording.rs` and `cache.pool()` in `crates/replay-cache/src/lib.rs` are other types.
+- A caller can also `.clone()` the returned `SqlitePool` and hold it after the last `Ledger` drops; for a `:memory:` ledger that holder is not protected by `#280`'s keeper. `git grep -n 'pool().clone()\|\.pool\.clone()'` finds no such holder in the tree (MEASURED by the `#280` review).
+- The `#280` pins call it too (`crates/audit/tests/in_memory_schema_outlives_the_pool.rs`), as `#185`'s did. Under fix (a) below they would need the feature as well: an integration target builds the lib without `cfg(test)` (REASONED).
+
+**Why it matters** (REASONED). A reader of ADR-0024 or the crate doc would conclude that nothing outside `audit` can reach the database handle, and would change the backend (or the pool's configuration) on that premise; 19 test lines in four crates would break or, worse, keep testing a pool production no longer builds. The ADR is the binding text, so it, the crate doc and the code have to agree.
+
+**Fix (proposed; its own change).** Either (a) gate `pool()` behind `#[cfg(any(test, feature = "test-support"))]` and have the four crates' dev-dependencies enable `audit/test-support` (the `with_pid` precedent, `ledger.rs:161-171`), watching `#163`'s silent-skip shape: a test target that loses the feature must fail to compile, not compile out; or (b) amend ADR-0024 (no new number) and the crate doc to say the pool is exposed for tests and admin tooling, and name what may rely on it. Pin for (a): a `cargo check -p <crate> --tests` in CI for each of the four crates is already implied by the workspace test step; add a source guard that `pool()` carries the `cfg`.
