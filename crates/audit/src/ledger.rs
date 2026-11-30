@@ -1,4 +1,8 @@
 //! `Ledger` — async SQLite-backed double-entry ledger handle.
+use std::sync::Arc;
+
+use sqlx::ConnectOptions as _;
+use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
 use tracing::instrument;
 use trading_core::LedgerError;
 
@@ -25,7 +29,28 @@ pub struct Ledger {
     /// Default `Ledger::open(...)` leaves this `None` so the default boot
     /// path is bit-identical to pre-feature behaviour (H2 anchor preservation).
     pub(crate) tick_bus: Option<TickBus>,
+    /// bug-log #280 — `Some` for a `:memory:` ledger only: one connection to its
+    /// database, opened before the pool from the same parsed options, never
+    /// queried and never pooled, shared by every clone. An in-memory `SQLite`
+    /// database exists while ANY connection to it is open, and the pool cannot
+    /// promise one: a connection on its way back to the pool lives in a task on
+    /// the runtime that dropped it and dies with that runtime (sqlx-core 0.8.6
+    /// `pool/connection.rs:198-211`), and `close()` can empty the pool too (and
+    /// sqlx's reaper, if #185's settings below are ever dropped; bug-log #185). This
+    /// one goes only when the last clone drops, and
+    /// dropping it needs no runtime (`SqliteConnection` has no spawning `Drop`).
+    /// Never read: holding it is its whole job.
+    #[allow(dead_code)]
+    memory_db_keeper: Option<Arc<sqlx::SqliteConnection>>,
 }
+
+// bug-log #280 — callers share `Arc<Ledger>` across runtimes and threads; the
+// keeper must keep `Ledger` Clone + Send + Sync. Checked at the type, not in
+// thirty downstream crates.
+const _: () = {
+    const fn assert_shareable<T: Clone + Send + Sync + 'static>() {}
+    assert_shareable::<Ledger>();
+};
 
 impl Ledger {
     /// Open (or create) the ledger database at `db_path` and run migrations.
@@ -38,57 +63,52 @@ impl Ledger {
     /// migrations fail.
     #[instrument(name = "ledger.open", skip_all, fields(db_path))]
     pub async fn open(db_path: &str) -> Result<Self, LedgerError> {
-        let url = if db_path == ":memory:" {
-            "sqlite::memory:".to_string()
-        } else {
-            format!("sqlite://{db_path}?mode=rwc")
-        };
-
-        // bug-log #185 — an in-memory SQLite database lives exactly as long as ONE
-        // connection to it stays open. `sqlx::SqlitePool::connect` takes the default
-        // `min_connections = 0` with an `idle_timeout` and a `max_lifetime` that are
-        // both `Some`, so the pool is free to reap its way to ZERO open connections —
-        // at which point the database is destroyed, the next acquire creates a fresh
-        // empty one, and the migrations are never re-run. Every query after that is
-        // `no such table: journal_transactions`, which is precisely the intermittent,
-        // Windows-only CI failure in `ui`'s `t906_stitch_kill_confirmed_…` test.
-        //
-        // Measured (the probe this comment exists to record): a pool with
-        // `min_connections(0)` and a 50 ms idle timeout goes size 1 → 0 and then
-        // fails with that exact string. `crates/audit/tests/
-        // in_memory_schema_outlives_the_pool.rs` keeps both halves executable.
-        //
-        // So for `:memory:` only, pin the floor at one connection and disable both
-        // reapers. The cap stays at the default because sqlx 0.8 DOES share the
-        // in-memory database across the pool (separately probed: a second, freshly
-        // opened connection sees the schema), so extra connections are harmless —
-        // it is reaching zero that is fatal, not having several.
-        //
-        // A file-backed ledger keeps sqlx's defaults untouched: its schema is on
-        // disk and cannot evaporate, and pinning a connection open or disabling
-        // `max_lifetime` for the real database would be a production change made to
-        // fix a test-only property.
-        let pool = if db_path == ":memory:" {
-            sqlx::sqlite::SqlitePoolOptions::new()
-                .min_connections(1)
-                .idle_timeout(None)
-                .max_lifetime(None)
-                .connect(&url)
-                .await
-        } else {
-            sqlx::SqlitePool::connect(&url).await
+        if db_path == ":memory:" {
+            return Self::open_in_memory().await;
         }
-        .map_err(|e| LedgerError::Database(e.to_string()))?;
-
-        // Run embedded migrations (001..009)
-        sqlx::migrate!("./migrations")
-            .run(&pool)
+        // A file-backed ledger keeps sqlx's pool defaults and holds no keeper: its
+        // schema is on disk and cannot evaporate, and pinning or holding production
+        // connections would be a production change made for a test-only property.
+        let pool = sqlx::SqlitePool::connect(&format!("sqlite://{db_path}?mode=rwc"))
             .await
             .map_err(|e| LedgerError::Database(e.to_string()))?;
-
+        run_migrations(&pool).await?;
         Ok(Self {
             pool,
             tick_bus: None,
+            memory_db_keeper: None,
+        })
+    }
+
+    /// The `:memory:` branch of [`Ledger::open`] (bug-log #185, #280).
+    async fn open_in_memory() -> Result<Self, LedgerError> {
+        // ONE parse is ONE database: sqlx-sqlite 0.8.6 names every parse of
+        // `sqlite::memory:` `file:sqlx-in-memory-<n>` with a fresh `n` and a shared
+        // cache (`options/parse.rs:20-24`), so the keeper and every pooled
+        // connection must come from this one value.
+        let options: SqliteConnectOptions = "sqlite::memory:"
+            .parse()
+            .map_err(|e: sqlx::Error| LedgerError::Database(e.to_string()))?;
+        // The keeper first: the database is created by it and lives at least as long.
+        let keeper = options
+            .connect()
+            .await
+            .map_err(|e| LedgerError::Database(e.to_string()))?;
+        // #185's floor and disabled reapers stay. Since #280 they are not what keeps
+        // the schema (the keeper is; probe P280-5); they only spare the pool
+        // needless reconnects.
+        let pool = SqlitePoolOptions::new()
+            .min_connections(1)
+            .idle_timeout(None)
+            .max_lifetime(None)
+            .connect_with(options)
+            .await
+            .map_err(|e| LedgerError::Database(e.to_string()))?;
+        run_migrations(&pool).await?;
+        Ok(Self {
+            pool,
+            tick_bus: None,
+            memory_db_keeper: Some(Arc::new(keeper)),
         })
     }
 
@@ -156,5 +176,67 @@ impl Ledger {
     #[must_use]
     pub fn pool(&self) -> &sqlx::SqlitePool {
         &self.pool
+    }
+}
+
+/// Run every migration under `./migrations` (embedded at compile time).
+async fn run_migrations(pool: &sqlx::SqlitePool) -> Result<(), LedgerError> {
+    sqlx::migrate!("./migrations")
+        .run(pool)
+        .await
+        .map_err(|e| LedgerError::Database(e.to_string()))
+}
+
+#[cfg(test)]
+#[allow(clippy::expect_used, clippy::unwrap_used)]
+mod tests {
+    use std::sync::Arc;
+
+    use uuid::Uuid;
+
+    use super::Ledger;
+
+    /// U1 (bug-log #280) — structural, two-sided in the one dimension that
+    /// matters (bug-log #161): every `:memory:` constructor holds a keeper, its
+    /// clones share the SAME one, and a file-backed ledger holds none. The
+    /// behavioural pins in `tests/in_memory_schema_outlives_the_pool.rs` cannot
+    /// see the file side: with or without a keeper, a file survives zero.
+    #[tokio::test]
+    async fn only_an_in_memory_ledger_holds_a_keeper_and_its_clones_share_it() {
+        let mem = Ledger::in_memory().await.expect("open in-memory ledger");
+        let keeper = mem
+            .memory_db_keeper
+            .as_ref()
+            .expect("Ledger::in_memory() must hold a keeper (bug-log #280)");
+        let clone = mem.with_run_id(Uuid::new_v4());
+        let clone_keeper = clone
+            .memory_db_keeper
+            .as_ref()
+            .expect("a clone of an in-memory ledger must carry its keeper");
+        assert!(
+            Arc::ptr_eq(keeper, clone_keeper),
+            "every clone must share the ONE keeper, so the database lives until the \
+             last clone drops"
+        );
+
+        let (bus, _sender) = Ledger::open_with_tick_bus(":memory:", 4)
+            .await
+            .expect("open in-memory ledger with a tick bus");
+        assert!(
+            bus.memory_db_keeper.is_some(),
+            "open_with_tick_bus(\":memory:\") must hold a keeper (bug-log #280)"
+        );
+
+        let dir = tempfile::tempdir().expect("tempdir");
+        let path = dir.path().join("ledger.db");
+        let file = Ledger::open(path.to_str().expect("utf-8 path"))
+            .await
+            .expect("open file-backed ledger");
+        assert!(
+            file.memory_db_keeper.is_none(),
+            "a FILE-backed ledger must hold no keeper: its schema is on disk, and \
+             holding a production connection open would be a production change made \
+             for a test-only property"
+        );
     }
 }
