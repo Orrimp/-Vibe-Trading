@@ -15,6 +15,7 @@
 //! ├── defaults.rs      — cold-start constant (M-FINAL / T-D-17)
 //! ├── persistence.rs   — JSON read/write + debounce (M-FINAL / T-D-17)
 //! ├── run_activity.rs  — the binary's `LabRun` activity lifecycle (`live`; bug-log `#224`)
+//! ├── run_mirror.rs    — a Lab run's result, keyed to the tuple it was requested for (bug-log `#246`)
 //! └── runner.rs        — ADR-0030 invocation glue (M2.5 / T-D-14)
 //! ```
 
@@ -36,6 +37,9 @@ pub mod progress;
 /// Gated behind `live` because the handle is `agent`'s.
 #[cfg(feature = "live")]
 pub mod run_activity;
+/// bug-log `#246` (ADR-0055 D10) — a Lab run's in-memory result, keyed to the tuple the run was
+/// requested for; the binary calls `LabRunMirror::observe` once per message. Ungated.
+pub mod run_mirror;
 pub mod runner;
 pub mod state;
 pub mod trainer;

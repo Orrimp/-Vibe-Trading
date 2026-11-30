@@ -1,0 +1,952 @@
+//! bug-log `#246` (ADR-0055 D10) — a Lab run's result is drawn only under the tuple it was
+//! requested for, at the rendered-PIXEL layer (AD-10).
+//!
+//! ## What this file drives
+//!
+//! Every frame is built inside `test_support::program_from_build` (the run mirrors are not
+//! cloned, `lab/state.rs`'s `impl Clone`, so `program_from_cockpit` would lose them: the `#215`
+//! clone trap) and rendered with `iced_test::screenshot` at 1600×900, scale 1.0, Dark, after
+//! `ui::force_chart_utc_for_tests()`. Every message goes through [`step`], the binary's order:
+//! the production `ui::lab::run_mirror::LabRunMirror::observe`, then the production
+//! `ui::state::update`, then the returned markers message through `step` again (iced runs the
+//! binary's `Task::done` through `AppState::update`). The test calls no clock: `observe`'s
+//! clock is `OffsetDateTime::UNIX_EPOCH`, and no frame draws `generated_at`.
+//!
+//! [`lab`]: `test_support::charts_screen_cockpit()`, `Screen::Lab`, strategy `v0.sma`, pair
+//! Binance `BTCUSDT` (`selected_symbol` the same), `set_range(Preset(H1_2024))`, the source the
+//! default Synthetic, and `lab_report_roots = Vec::new()`, so no report walk touches the box and
+//! the equity overlay's cold path always misses.
+//!
+//! **Summaries.** S, a BTCUSDT run: `bars` are `synthetic_candles` of BTCUSDT from SOLUSDT's
+//! seed (a stale bar draw is visible; the fixed fixture epoch), `equity_series`
+//! `(bars[i].close_ts, 100 000 + 320·i)` (all in-window, so the equity axis is drawn), `kpis`
+//! `fake_run_report_mirror_pair().0.kpis` (+3.20 %, max DD 8 %, 12 trades), `fills`
+//! `synthetic_fills_for(Binance, BTCUSDT, 2)`, `position_curve` `[(bars[20].close_ts, 0.5),
+//! (bars[40].close_ts, 0)]`. S0 is S with no fills (the mirror holds no fills, so S and S0
+//! store the same mirror). S_eth_last / S_eth_prev, ETHUSDT runs: no bars (the chart draws the
+//! buffer's ETH bars), `equity_series` over the close times of the buffer's own ETH candles,
+//! `kpis` the fixture pair's `.0` / `.1`, no fills, no position curve.
+//!
+//! **Frames.**
+//!
+//! | frame | build | expected |
+//! |---|---|---|
+//! | EA | `lab()` | idle reference (v0.sma × BTCUSDT) |
+//! | R | `lab()` + Requested + Completed(Ok(S)) | populated: KPIs, curve, "Re-run", S's bars and S's 2 fills |
+//! | RD | `lab()` + Requested + Completed(Ok(S0)) + `ChartMarkersLoaded(Ok(synthetic_fills_for(Binance, BTCUSDT, 2)))` | = R |
+//! | R0 | `lab()` + Requested + Completed(Ok(S0)) | ≠ RD (the seeded 4 triangles stay) |
+//! | ES | `lab()` + `LabSelectPrimaryStrategy(pairs_mr_h1)` | idle reference |
+//! | MS | `lab()` + Requested + `LabSelectPrimaryStrategy(pairs_mr_h1)` + Completed(Ok(S)) | = ES |
+//! | EP | `lab()` + `LabSelectPair(Binance, ETHUSDT)` | idle reference |
+//! | MP | `lab()` + Requested + `LabSelectPair(Binance, ETHUSDT)` + Completed(Ok(S)) (the bug-log's scenario) | = EP |
+//! | B | `lab()` + Requested + `LabSelectPair(ETH)` + `LabSelectPair(BTC)` + Completed(Ok(S)) | = R |
+//! | P1 | EP + Requested + Completed(Ok(S_eth_last)) | one ETH run, no badge |
+//! | P2 | EP + Requested + Completed(Ok(S_eth_prev)) + Requested + Completed(Ok(S_eth_last)) | the delta badge |
+//! | PX | `lab()` + Requested + `LabSelectPair(ETH)` + Completed(Ok(S_eth_prev)) + Requested + Completed(Ok(S_eth_last)) | = P1; PX and P2 differ only in whether the first Requested comes before or after `LabSelectPair(ETH)` |
+//! | RN | `lab()` + Requested + Completed(Ok(S without bars)) | EA's price axis (the chart falls back to the buffer's bars); R and RN differ in the summary's bars only |
+//! | RP | `lab()` + Requested + Completed(Ok(S without a position curve)) | EA's position strip; R and RP differ in the summary's position curve only |
+//!
+//! ## The bands
+//!
+//! Measured by the `#[ignore]` `measure` test on 2026-11-30 (macOS dev box, HEAD `110a9927`
+//! plus this fix at red-first stage E1; no reference frame dispatches a run, so the references
+//! are the fixed code's) and read off its PNGs one pixel row at a time (ADR-0092's rule after
+//! bug-log `#96`: a band is stated with the render it came from). Non-background rows, x ≥ the
+//! 180 px sidebar, inclusive:
+//!
+//! ```text
+//!                  BTCUSDT frames (EA, R, ES)   ETHUSDT frames (EP, P1)   P2 (with the badge)
+//! toolbar badge    16..38                       16..38                    16..38
+//! pair chips       50..81                       50..81                    50..81
+//! Run row          213..245                     213..245                  213..246
+//! Buys/Sells card  257..349 (its Net wraps)     257..326                  259..328
+//! KPI strip        362..527                     338..504                  340..506
+//! chart            539..625                     516..614                  518..614
+//! position strip   628..704                     628..704                  628..704
+//! volume histogram 719..814                     719..814                  719..814
+//! status bar       875..899                     875..899                  875..899
+//! ```
+//!
+//! - BODY: rows `[44, H − 24)`, below the toolbar row (its cache badge ends at row 38) and above
+//!   the 24 px status bar. The toolbar is excluded because its badge reflects the filesystem and
+//!   the wall clock (the `LabRunCompleted` arm probes the working directory's `data/yahoo` with
+//!   `SystemTime::now()`), not because it differs: `measure` printed 0 differing toolbar px for
+//!   every frame pair it compares.
+//! - RUN: rows `[206, 252)` (`lab_stop_render.rs`'s band; the Run button, "Re-run" and the delta
+//!   badge, clear of the range chips that end at row 201 and the card that starts at 257).
+//! - KPI and CHART move with the pair, because the Buys/Sells card's `Net` wraps to two lines on
+//!   BTCUSDT and not on ETHUSDT: KPI `[356, 534)` and CHART `[534, 627)` on a BTCUSDT frame, KPI
+//!   `[332, 511)` and CHART `[511, 627)` on an ETHUSDT frame (used only to split L3's and L5's
+//!   failure counts). POSITION `[627, 712)`.
+//! - PRICE_AXIS: rows `[536, 592)`, x `[180, 246)` on a BTCUSDT frame: the chart's left price
+//!   labels (measured at x 191..241, rows 543..586, on EA and R), clear of the plot (its line
+//!   starts at x 252) and of the time labels (from row 595). They depend on the bars alone: R
+//!   (S's other-seed bars) differs from EA there, RN (no bars, so the buffer's) does not.
+//!
+//! `DOWN_500` and `ACCENT` are the Dark tokens within ±24 per channel (`lab_stop_render.rs`'s
+//! classifier); the rightmost-`ACCENT` column uses ±10 (`lab_buy_sell_overlay_render.rs`).
+//! Foreground is integer luma `(2r + 5g + b) / 8 > 70` (`activity_tape_failed_hold_render.rs`).
+//!
+//! **Measured** (the floors are fixed literals, the measured value halved, never recomputed):
+//!
+//! | what | measured | floor |
+//! |---|---|---|
+//! | KPI `DOWN_500`, R / EA (the max-DD figure) | 233 / 0 | [`KPI_DOWN_FLOOR`] 116 |
+//! | RUN differing px, R vs EA ("Re-run") | 2088 | [`RUN_DIFF_FLOOR`] 1044 |
+//! | CHART rightmost `ACCENT` column, EA → R | 1559 → 1518 (41 px; want 40 within `[34, 44]`) | — |
+//! | RUN differing px, P2 vs P1 (the badge) | 1231 | [`BADGE_DIFF_FLOOR`] 615 |
+//! | BODY differing px, R0 vs RD (4 seeded fills against 2) | 9245 | [`FILLS_DIFF_FLOOR`] 4622 |
+//! | BODY foreground, EA / ES / EP | 21722 / 21339 / 19151 | [`BODY_INK_FLOOR`] 9575 |
+//! | KPI foreground, EA | 1513 | [`KPI_INK_FLOOR`] 756 |
+//! | CHART `ACCENT`, EA | 860 | [`CHART_ACCENT_FLOOR`] 430 |
+//! | RUN `ACCENT`, EA (= ES = EP) | 1531 | [`IDLE_ACCENT_FLOOR`] 765 |
+//! | BODY differing px, R vs RD and B vs R | 0 and 0 | — |
+//! | PRICE_AXIS differing px, R vs EA / RN vs EA (fix round, 2026-11-30) | 1470 / 0 | [`PRICE_AXIS_DIFF_FLOOR`] 735 |
+//! | POSITION differing px, R vs EA / RP vs EA (fix round) | 2908 / 0 | [`POSITION_DIFF_FLOOR`] 1454 |
+//!
+//! ## Tests
+//!
+//! | test | what it pins |
+//! |---|---|
+//! | L1 `a_run_completed_under_its_own_tuple_draws_its_kpis_and_curve` | the populated state, and the detector control for L2/L3: R's KPI band holds the max-DD figure's `DOWN_500` (≥ [`KPI_DOWN_FLOOR`], EA's 0), the chart's rightmost `ACCENT` column moves left by [`ui::test_support::EQUITY_GUTTER_WIDENING_PX`] (the curve's axis is drawn), the Run row differs from EA's (≥ [`RUN_DIFF_FLOOR`], "Re-run"), the price axis differs from EA's (≥ [`PRICE_AXIS_DIFF_FLOOR`], the run's bars) while RN's does not, and the position strip differs from EA's (≥ [`POSITION_DIFF_FLOOR`], the run's position curve) while RP's does not (the fix round's positive clauses for the bars and position readers) |
+//! | L2 `the_same_run_after_a_mid_run_strategy_change_draws_none_of_it` | the negative control, L1's twin with one message: BODY(MS) = BODY(ES), 0 px |
+//! | L3 `the_same_run_after_a_mid_run_pair_change_draws_none_of_it` | BODY(MP) = BODY(EP), 0 px |
+//! | L4 `a_run_whose_tuple_came_back_before_it_completed_draws_like_an_undisturbed_run` | L3's twin with one more click: BODY(B) = BODY(R), 0 px |
+//! | L5 `a_run_after_a_stale_run_draws_no_delta_badge` | BODY(PX) = BODY(P1), 0 px; and the Run row of P2 differs from P1's (≥ [`BADGE_DIFF_FLOOR`]: the badge is drawn when the first run was requested for the same tuple) |
+//! | L6 `the_bands_hold_the_lab` | scope (`#188`): EA, ES and EP's BODY hold ink, and EA's KPI, CHART and RUN bands what L1-L5 compare |
+//! | L7 `a_run_completed_under_its_own_tuple_draws_its_fills` | BODY(R) = BODY(RD), 0 px (the chart draws exactly S's 2 triangles), and BODY(R0) ≠ BODY(RD) (≥ [`FILLS_DIFF_FLOOR`]: the detector) |
+//! | `measure` (`#[ignore]`) | prints what the bands and floors were read from, and writes the PNGs |
+//!
+//! **Pairs (`#161`).** R/MS and R/MP differ in one message and expect populated against
+//! idle-equal; B/MP differ in one message and expect R-equal against EP-equal; PX/P2 differ only
+//! in the first run's requested tuple and expect no badge against a badge; R/R0 differ only in
+//! the summary's fills and expect RD-equal against RD-different; R/RN differ only in the
+//! summary's bars and expect a changed price axis against EA's; R/RP differ only in the
+//! position curve and expect a drawn position strip against EA's. Range and source changes are
+//! pinned at the event layer only (`lab_run_mirror_keying.rs` M4, M5).
+//!
+//! The T-T4 probes (T246-P1..P19, H1..H3) and their measured red sets are recorded in bug-log
+//! `#246`.
+//!
+//! ## macOS gate (ADR-0057 § D2)
+//!
+//! Real-renderer pixel assertions are macOS-canonical. `scripts/ci_test_target_counts.py`
+//! declares this target at 8 on macOS (7 tests + the ignored `measure`, which `--list`
+//! includes) and 0 on Windows.
+//!
+//! PNGs: set `UI_DUMP_PNG` to a directory (else the OS temp dir is used):
+//! `lab_run_mirror_246_<frame>.png`.
+
+#![cfg(target_os = "macos")]
+#![allow(clippy::expect_used, clippy::unwrap_used)]
+#![allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::time::Duration;
+
+use rust_decimal::Decimal;
+use smol_str::SmolStr;
+use time::OffsetDateTime;
+use trading_core::{StrategyId, Symbol, Venue};
+use ui::fixtures::{fake_run_report_mirror_pair, seed_for, synthetic_candles, synthetic_fills_for};
+use ui::lab::run_mirror::LabRunMirror;
+use ui::lab::runner::RunSummary;
+use ui::lab::state::{DateRange, Preset};
+use ui::state::{Cockpit, Message, PanelState, Screen};
+use ui::test_support::program_from_build;
+
+const W: u32 = 1600;
+const H: u32 = 900;
+
+/// The status bar's content row height (`status_bar.rs`'s `BAR_HEIGHT`).
+const BAR_H: u32 = 24;
+
+/// BODY: rows `[BODY_TOP, H − BAR_H)`, below the Lab toolbar row (module doc).
+const BODY_TOP: u32 = 44;
+/// The Run row (module doc).
+const RUN_TOP: u32 = 206;
+const RUN_BOTTOM: u32 = 252;
+/// The KPI strip on a BTCUSDT frame (module doc).
+const KPI_TOP: u32 = 356;
+const KPI_BOTTOM: u32 = 534;
+/// The chart on a BTCUSDT frame (module doc).
+const CHART_TOP: u32 = 534;
+const CHART_BOTTOM: u32 = 627;
+/// The KPI strip and the chart on an ETHUSDT frame (module doc; failure splits only).
+const KPI_ETH_TOP: u32 = 332;
+const KPI_ETH_BOTTOM: u32 = 511;
+const CHART_ETH_TOP: u32 = 511;
+const CHART_ETH_BOTTOM: u32 = 627;
+/// The position-curve strip (module doc).
+const POSITION_TOP: u32 = 627;
+const POSITION_BOTTOM: u32 = 712;
+/// The chart's price-axis labels on a BTCUSDT frame: rows `[PRICE_AXIS_TOP,
+/// PRICE_AXIS_BOTTOM)`, from the sidebar to `PRICE_AXIS_X1` (module doc).
+const PRICE_AXIS_TOP: u32 = 536;
+const PRICE_AXIS_BOTTOM: u32 = 592;
+const PRICE_AXIS_X1: u32 = 246;
+
+/// L1: R's KPI-band `DOWN_500` floor (the max-DD figure): 233 measured, halved.
+const KPI_DOWN_FLOOR: u64 = 116;
+/// L1: R's Run row differs from EA's by at least this many px ("Re-run"): 2088 measured, halved.
+const RUN_DIFF_FLOOR: u64 = 1044;
+/// L1: R's price-axis labels differ from EA's by at least this many px (S's bars drawn): 1470
+/// measured, halved (RN, S without bars: 0).
+const PRICE_AXIS_DIFF_FLOOR: u64 = 735;
+/// L1: R's position strip differs from EA's by at least this many px (S's position curve): 2908
+/// measured, halved (RP, S without a position curve: 0).
+const POSITION_DIFF_FLOOR: u64 = 1454;
+/// L5: P2's Run row differs from P1's by at least this many px (the delta badge): 1231
+/// measured, halved.
+const BADGE_DIFF_FLOOR: u64 = 615;
+/// L7: R0's BODY differs from RD's by at least this many px (the seeded 4 fills against 2):
+/// 9245 measured, halved.
+const FILLS_DIFF_FLOOR: u64 = 4622;
+/// L6: the smallest reference BODY foreground (EP's 19151), halved.
+const BODY_INK_FLOOR: u64 = 9575;
+/// L6: EA's KPI-band foreground (8 labels and dashes): 1513 measured, halved.
+const KPI_INK_FLOOR: u64 = 756;
+/// L6: EA's CHART-band `ACCENT` (the price line): 860 measured, halved.
+const CHART_ACCENT_FLOOR: u64 = 430;
+/// L6: EA's Run-row `ACCENT` (the enabled "Run"): 1531 measured, halved (`lab_stop_render.rs`'s
+/// 765).
+const IDLE_ACCENT_FLOOR: u64 = 765;
+
+/// A frame (module doc).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Frame {
+    Ea,
+    R,
+    Rd,
+    R0,
+    Es,
+    Ms,
+    Ep,
+    Mp,
+    B,
+    P1,
+    P2,
+    Px,
+    Rn,
+    Rp,
+}
+
+impl Frame {
+    /// The bands that move with the pair (module doc).
+    fn layout(self) -> Layout {
+        match self {
+            Frame::Ep | Frame::Mp | Frame::P1 | Frame::P2 | Frame::Px => ETH_LAYOUT,
+            _ => BTC_LAYOUT,
+        }
+    }
+    const ALL: [Frame; 14] = [
+        Frame::Ea,
+        Frame::R,
+        Frame::Rd,
+        Frame::R0,
+        Frame::Es,
+        Frame::Ms,
+        Frame::Ep,
+        Frame::Mp,
+        Frame::B,
+        Frame::P1,
+        Frame::P2,
+        Frame::Px,
+        Frame::Rn,
+        Frame::Rp,
+    ];
+    fn name(self) -> &'static str {
+        match self {
+            Frame::Ea => "ea",
+            Frame::R => "r",
+            Frame::Rd => "rd",
+            Frame::R0 => "r0",
+            Frame::Es => "es",
+            Frame::Ms => "ms",
+            Frame::Ep => "ep",
+            Frame::Mp => "mp",
+            Frame::B => "b",
+            Frame::P1 => "p1",
+            Frame::P2 => "p2",
+            Frame::Px => "px",
+            Frame::Rn => "rn",
+            Frame::Rp => "rp",
+        }
+    }
+}
+
+fn btc() -> Symbol {
+    Symbol::new("BTCUSDT")
+}
+
+fn eth() -> Symbol {
+    Symbol::new("ETHUSDT")
+}
+
+/// S's bars: BTCUSDT candles from SOLUSDT's seed (module doc).
+fn s_bars() -> Vec<trading_core::Bar> {
+    synthetic_candles(
+        seed_for(Venue::Binance, &Symbol::new("SOLUSDT")),
+        Venue::Binance,
+        btc(),
+        60,
+    )
+}
+
+/// S with `fills` BTCUSDT fills (S: 2, S0: 0).
+fn s(fills: usize) -> RunSummary {
+    let bars = s_bars();
+    let equity_series = bars
+        .iter()
+        .zip(0i64..)
+        .map(|(b, i)| (b.close_ts.unix_millis(), Decimal::from(100_000 + 320 * i)))
+        .collect();
+    let position_curve = vec![
+        (bars[20].close_ts.unix_millis(), Decimal::new(5, 1)),
+        (bars[40].close_ts.unix_millis(), Decimal::ZERO),
+    ];
+    RunSummary {
+        strategy_id: SmolStr::new("v0.sma"),
+        symbol: SmolStr::new("BTCUSDT"),
+        report_path: None,
+        equity_series,
+        fills: synthetic_fills_for(Venue::Binance, &btc(), fills),
+        kpis: fake_run_report_mirror_pair().0.kpis,
+        bars: Arc::new(bars),
+        position_curve,
+    }
+}
+
+/// S with no bars: the chart falls back to the buffer's own BTCUSDT bars (RN, L1's partner for
+/// the price-axis clause; S's equity samples sit on the same close times, so its curve is drawn).
+fn s_no_bars() -> RunSummary {
+    RunSummary {
+        bars: Arc::new(Vec::new()),
+        ..s(2)
+    }
+}
+
+/// S with no position curve (RP, L1's partner for the position clause).
+fn s_no_position() -> RunSummary {
+    RunSummary {
+        position_curve: Vec::new(),
+        ..s(2)
+    }
+}
+
+/// S_eth_last (`last`) or S_eth_prev: an ETHUSDT run over the buffer's own ETH candles.
+fn s_eth(last: bool) -> RunSummary {
+    let candles = synthetic_candles(seed_for(Venue::Binance, &eth()), Venue::Binance, eth(), 60);
+    let (pair_last, pair_prev) = fake_run_report_mirror_pair();
+    let (rise, kpis) = if last {
+        (320, pair_last.kpis)
+    } else {
+        (120, pair_prev.kpis)
+    };
+    RunSummary {
+        strategy_id: SmolStr::new("v0.sma"),
+        symbol: SmolStr::new("ETHUSDT"),
+        report_path: None,
+        equity_series: candles
+            .iter()
+            .zip(0i64..)
+            .map(|(b, i)| (b.close_ts.unix_millis(), Decimal::from(100_000 + rise * i)))
+            .collect(),
+        fills: Vec::new(),
+        kpis,
+        bars: Arc::new(Vec::new()),
+        position_curve: Vec::new(),
+    }
+}
+
+/// The base Lab (module doc).
+fn lab() -> Cockpit {
+    let mut c = ui::test_support::charts_screen_cockpit();
+    c.current_screen = Screen::Lab;
+    c.lab_state.strategy = Some(StrategyId::new("v0.sma"));
+    c.lab_state.pair = Some((Venue::Binance, btc()));
+    c.selected_symbol = Some((Venue::Binance, btc()));
+    c.lab_state.set_range(DateRange::Preset(Preset::H1_2024));
+    c.lab_report_roots = Vec::new();
+    c
+}
+
+/// One message in the binary's order (module doc); a returned markers message is fed back.
+fn step(c: &mut Cockpit, m: &mut LabRunMirror, msg: Message) {
+    let mk = m.observe(&mut c.lab_state, &msg, || OffsetDateTime::UNIX_EPOCH);
+    ui::state::update(c, msg);
+    match mk {
+        None => {}
+        Some(markers @ Message::ChartMarkersLoaded(Ok(_))) => step(c, m, markers),
+        Some(other) => panic!("observe returned {other:?}; only ChartMarkersLoaded(Ok) is allowed"),
+    }
+}
+
+fn req() -> Message {
+    Message::LabRunRequested
+}
+
+fn done(summary: RunSummary) -> Message {
+    Message::LabRunCompleted(Ok(summary))
+}
+
+fn to_eth() -> Message {
+    Message::LabSelectPair(Venue::Binance, eth())
+}
+
+fn to_btc() -> Message {
+    Message::LabSelectPair(Venue::Binance, btc())
+}
+
+fn to_pairs_mr() -> Message {
+    Message::LabSelectPrimaryStrategy(StrategyId::new("pairs_mr_h1"))
+}
+
+/// The frame's cockpit, built through [`step`] from [`lab`].
+fn build(frame: Frame) -> Cockpit {
+    let msgs: Vec<Message> = match frame {
+        Frame::Ea => vec![],
+        Frame::R => vec![req(), done(s(2))],
+        Frame::Rd => vec![
+            req(),
+            done(s(0)),
+            Message::ChartMarkersLoaded(Ok(synthetic_fills_for(Venue::Binance, &btc(), 2))),
+        ],
+        Frame::R0 => vec![req(), done(s(0))],
+        Frame::Es => vec![to_pairs_mr()],
+        Frame::Ms => vec![req(), to_pairs_mr(), done(s(2))],
+        Frame::Ep => vec![to_eth()],
+        Frame::Mp => vec![req(), to_eth(), done(s(2))],
+        Frame::B => vec![req(), to_eth(), to_btc(), done(s(2))],
+        Frame::P1 => vec![to_eth(), req(), done(s_eth(true))],
+        Frame::P2 => vec![
+            to_eth(),
+            req(),
+            done(s_eth(false)),
+            req(),
+            done(s_eth(true)),
+        ],
+        Frame::Px => vec![
+            req(),
+            to_eth(),
+            done(s_eth(false)),
+            req(),
+            done(s_eth(true)),
+        ],
+        Frame::Rn => vec![req(), done(s_no_bars())],
+        Frame::Rp => vec![req(), done(s_no_position())],
+    };
+    let mut c = lab();
+    let mut m = LabRunMirror::default();
+    for msg in msgs {
+        step(&mut c, &mut m, msg);
+    }
+    c
+}
+
+/// The `HARNESS:` preconditions, on the fixture only (module doc).
+fn harness() {
+    let c = lab();
+    let PanelState::Ready(rows) = &c.strategies else {
+        panic!("HARNESS: the base cockpit's strategies are Ready");
+    };
+    assert!(
+        rows.iter().any(|r| r.id == StrategyId::new("pairs_mr_h1")),
+        "HARNESS: the Lab offers the pairs_mr_h1 chip MS and ES click"
+    );
+    assert!(
+        c.universe.contains(&(Venue::Binance, eth())),
+        "HARNESS: the universe holds Binance ETHUSDT"
+    );
+    let buffer_first = c
+        .chart_buffer
+        .bars(Venue::Binance, &btc())
+        .next()
+        .map(|b| b.close);
+    let s_first = s_bars().first().map(|b| b.close);
+    assert!(
+        buffer_first.is_some() && buffer_first != s_first,
+        "HARNESS: S's bars differ from the buffer's BTCUSDT bars ({s_first:?} vs {buffer_first:?})"
+    );
+    let PanelState::Ready(seeded) = &c.chart_markers else {
+        panic!("HARNESS: the base cockpit's chart markers are Ready");
+    };
+    assert!(
+        seeded.len() == 4 && s(2).fills.len() == 2,
+        "HARNESS: S has 2 fills against the seeded {}",
+        seeded.len()
+    );
+}
+
+/// Render `frame`, built inside `boot` (a fresh screenshot per call).
+fn render(frame: Frame) -> Vec<u8> {
+    ui::force_chart_utc_for_tests();
+    let program = program_from_build(move || build(frame));
+    let shot = iced_test::screenshot(&program, &iced::Theme::Dark, (W, H), 1.0, Duration::ZERO);
+    assert!(
+        shot.size.width == W && shot.size.height == H,
+        "HARNESS: frame is {}×{}, expected {W}×{H} at scale 1.0",
+        shot.size.width,
+        shot.size.height
+    );
+    let rgba = shot.rgba.to_vec();
+    if std::env::var_os("UI_DUMP_PNG").is_some() {
+        dump_png(&rgba, frame.name());
+    }
+    rgba
+}
+
+fn dump_dir() -> PathBuf {
+    std::env::var_os("UI_DUMP_PNG")
+        .map(PathBuf::from)
+        .filter(|p| p.is_dir())
+        .unwrap_or_else(std::env::temp_dir)
+}
+
+fn dump_png(rgba: &[u8], frame: &str) {
+    let path = dump_dir().join(format!("lab_run_mirror_246_{frame}.png"));
+    if let Some(img) = image::RgbaImage::from_raw(W, H, rgba.to_vec()) {
+        let _ = img.save(&path);
+        eprintln!("PNG {}", path.display());
+    }
+}
+
+/// A rectangle of the frame: rows `[top, bottom)`, columns `[x0, x1)`.
+#[derive(Clone, Copy, Debug)]
+struct Band {
+    top: u32,
+    bottom: u32,
+    x0: u32,
+    x1: u32,
+}
+
+/// The end of the 180 px sidebar, where every full-width band starts.
+const SIDEBAR_X: u32 = ui::theme::layout::SIDEBAR_WIDTH_PX as u32;
+
+/// A full-width band: rows `[top, bottom)`, from the end of the sidebar to `W`.
+const fn band(top: u32, bottom: u32) -> Band {
+    Band {
+        top,
+        bottom,
+        x0: SIDEBAR_X,
+        x1: W,
+    }
+}
+
+const BODY: Band = band(BODY_TOP, H - BAR_H);
+const RUN: Band = band(RUN_TOP, RUN_BOTTOM);
+const KPI: Band = band(KPI_TOP, KPI_BOTTOM);
+const CHART: Band = band(CHART_TOP, CHART_BOTTOM);
+const POSITION: Band = band(POSITION_TOP, POSITION_BOTTOM);
+/// The chart's price-axis labels on a BTCUSDT frame (module doc).
+const PRICE_AXIS: Band = Band {
+    top: PRICE_AXIS_TOP,
+    bottom: PRICE_AXIS_BOTTOM,
+    x0: SIDEBAR_X,
+    x1: PRICE_AXIS_X1,
+};
+
+/// The bands that move with the pair (module doc).
+#[derive(Clone, Copy, Debug)]
+struct Layout {
+    kpi: Band,
+    chart: Band,
+}
+
+const BTC_LAYOUT: Layout = Layout {
+    kpi: KPI,
+    chart: CHART,
+};
+
+const ETH_LAYOUT: Layout = Layout {
+    kpi: band(KPI_ETH_TOP, KPI_ETH_BOTTOM),
+    chart: band(CHART_ETH_TOP, CHART_ETH_BOTTOM),
+};
+
+/// The band's RGBA bytes.
+fn bytes(rgba: &[u8], b: Band) -> Vec<u8> {
+    let mut out = Vec::new();
+    for y in b.top..b.bottom {
+        let row = (y * W) as usize * 4;
+        out.extend_from_slice(&rgba[row + b.x0 as usize * 4..row + b.x1 as usize * 4]);
+    }
+    out
+}
+
+/// The token's Dark value as 8-bit RGB.
+fn rgb(token: ui::theme::color::ModeColor) -> [i32; 3] {
+    let c = token.current(ui::theme::ThemeMode::Dark);
+    [
+        (c.r * 255.0).round() as i32,
+        (c.g * 255.0).round() as i32,
+        (c.b * 255.0).round() as i32,
+    ]
+}
+
+fn near(p: &[u8], target: [i32; 3], tol: i32) -> bool {
+    (0..3).all(|k| (i32::from(p[k]) - target[k]).abs() <= tol)
+}
+
+/// Pixels within ±24 per channel of `token` inside `b` (`lab_stop_render.rs`'s classifier).
+fn count(rgba: &[u8], b: Band, token: ui::theme::color::ModeColor) -> u64 {
+    let target = rgb(token);
+    bytes(rgba, b)
+        .chunks_exact(4)
+        .filter(|p| near(p, target, 24))
+        .count() as u64
+}
+
+fn down(rgba: &[u8], b: Band) -> u64 {
+    count(rgba, b, ui::theme::color::DOWN_500)
+}
+
+fn accent(rgba: &[u8], b: Band) -> u64 {
+    count(rgba, b, ui::theme::color::ACCENT)
+}
+
+/// Foreground pixels: integer luma `(2r + 5g + b) / 8 > 70`
+/// (`activity_tape_failed_hold_render.rs`).
+fn foreground(rgba: &[u8], b: Band) -> u64 {
+    bytes(rgba, b)
+        .chunks_exact(4)
+        .filter(|p| (i32::from(p[0]) * 2 + i32::from(p[1]) * 5 + i32::from(p[2])) / 8 > 70)
+        .count() as u64
+}
+
+/// Pixels that differ between the same band of two frames.
+fn differing(a: &[u8], b: &[u8], band: Band) -> u64 {
+    bytes(a, band)
+        .chunks_exact(4)
+        .zip(bytes(b, band).chunks_exact(4))
+        .filter(|(p, q)| p != q)
+        .count() as u64
+}
+
+/// The rightmost column of `b` holding an `ACCENT` pixel within ±10 per channel
+/// (`lab_buy_sell_overlay_render.rs`'s `rightmost_accent_column`): the price line's last vertex
+/// sits on the plot's right edge.
+fn rightmost_accent_column(rgba: &[u8], b: Band) -> Option<u32> {
+    let target = rgb(ui::theme::color::ACCENT);
+    (b.x0..b.x1).rev().find(|&x| {
+        (b.top..b.bottom).any(|y| {
+            let i = ((y * W + x) * 4) as usize;
+            near(&rgba[i..i + 4], target, 10)
+        })
+    })
+}
+
+fn mark(ok: bool) -> &'static str {
+    if ok { "ok" } else { "RED" }
+}
+
+/// One assert naming each clause `[ok]`/`[RED]`.
+fn assert_clauses(what: &str, clauses: &[(bool, String)]) {
+    assert!(
+        !clauses.is_empty() && clauses.iter().all(|(good, _)| *good),
+        "{what}:\n  {}",
+        clauses
+            .iter()
+            .map(|(good, text)| format!("[{}] {text}", mark(*good)))
+            .collect::<Vec<_>>()
+            .join("\n  ")
+    );
+}
+
+/// BODY(`a`) against BODY(`b`), 0 px, with the count split into RUN, KPI, CHART, POSITION and
+/// the rest of BODY, at `b`'s layout.
+fn body_equal_clause(a: (&str, &[u8]), b: (&str, &[u8]), layout: Layout) -> (bool, String) {
+    let total = differing(a.1, b.1, BODY);
+    let parts = [RUN, layout.kpi, layout.chart, POSITION].map(|band| differing(a.1, b.1, band));
+    let rest = total.saturating_sub(parts.iter().sum::<u64>());
+    (
+        total == 0,
+        format!(
+            "BODY({}) byte-identical to BODY({}): {total} px differ, want 0 (RUN {}, KPI {}, \
+             CHART {}, POSITION {}, rest {rest})",
+            a.0, b.0, parts[0], parts[1], parts[2], parts[3]
+        ),
+    )
+}
+
+/// L1 — the populated state, and the detector control for L2 and L3: a run completed under
+/// its own tuple draws its KPI strip, its equity curve (the chart reserves the equity axis),
+/// "Re-run", its bars (the price-axis labels change) and its position curve. The bars and
+/// position clauses are two-sided (`#161`): RN (S without bars) draws EA's price axis, and RP
+/// (S without a position curve) EA's position strip, so each clause measures its own reader.
+#[test]
+fn a_run_completed_under_its_own_tuple_draws_its_kpis_and_curve() {
+    harness();
+    let (ea, r) = (render(Frame::Ea), render(Frame::R));
+    let (rn, rp) = (render(Frame::Rn), render(Frame::Rp));
+    let (axis_r, axis_rn) = (
+        differing(&r, &ea, PRICE_AXIS),
+        differing(&rn, &ea, PRICE_AXIS),
+    );
+    let (pos_r, pos_rp) = (differing(&r, &ea, POSITION), differing(&rp, &ea, POSITION));
+    let (kpi_r, kpi_ea) = (down(&r, KPI), down(&ea, KPI));
+    let (col_ea, col_r) = (
+        rightmost_accent_column(&ea, CHART),
+        rightmost_accent_column(&r, CHART),
+    );
+    let exp = ui::test_support::EQUITY_GUTTER_WIDENING_PX.round() as i64;
+    let shift = col_ea.zip(col_r).map(|(e, r)| i64::from(e) - i64::from(r));
+    let run_diff = differing(&r, &ea, RUN);
+    assert_clauses(
+        "L1 (bug-log #246): a run completed under its own tuple must draw its KPIs, curve and \
+         Re-run",
+        &[
+            (
+                kpi_r >= KPI_DOWN_FLOOR,
+                format!("KPI DOWN_500(R) = {kpi_r} >= {KPI_DOWN_FLOOR} (the max-DD figure)"),
+            ),
+            (kpi_ea == 0, format!("KPI DOWN_500(EA) = {kpi_ea}, want 0")),
+            (
+                shift.is_some_and(|d| (exp - 6..=exp + 4).contains(&d)),
+                format!(
+                    "CHART rightmost ACCENT column EA {col_ea:?} -> R {col_r:?}: moved left by \
+                     {shift:?}, want {exp} within [{}, {}] (the equity axis is drawn)",
+                    exp - 6,
+                    exp + 4
+                ),
+            ),
+            (
+                run_diff >= RUN_DIFF_FLOOR,
+                format!("RUN differing px(R, EA) = {run_diff} >= {RUN_DIFF_FLOOR} (Re-run)"),
+            ),
+            (
+                axis_r >= PRICE_AXIS_DIFF_FLOOR,
+                format!(
+                    "PRICE_AXIS differing px(R, EA) = {axis_r} >= {PRICE_AXIS_DIFF_FLOOR} (the \
+                     run's bars are drawn)"
+                ),
+            ),
+            (
+                axis_rn == 0,
+                format!(
+                    "PRICE_AXIS differing px(RN, EA) = {axis_rn}, want 0 (a run without bars draws \
+                     the buffer's)"
+                ),
+            ),
+            (
+                pos_r >= POSITION_DIFF_FLOOR,
+                format!(
+                    "POSITION differing px(R, EA) = {pos_r} >= {POSITION_DIFF_FLOOR} (the run's \
+                     position curve is drawn)"
+                ),
+            ),
+            (
+                pos_rp == 0,
+                format!(
+                    "POSITION differing px(RP, EA) = {pos_rp}, want 0 (a run without a position \
+                     curve draws none)"
+                ),
+            ),
+        ],
+    );
+}
+
+/// L2 — the negative control, L1's twin with one message: the same run after a mid-run
+/// strategy change draws none of it.
+#[test]
+fn the_same_run_after_a_mid_run_strategy_change_draws_none_of_it() {
+    harness();
+    let (es, ms) = (render(Frame::Es), render(Frame::Ms));
+    assert_clauses(
+        "L2 (bug-log #246): a run whose strategy changed mid-run must draw nothing under the new \
+         selection",
+        &[body_equal_clause(("MS", &ms), ("ES", &es), BTC_LAYOUT)],
+    );
+}
+
+/// L3 — the bug-log's scenario: the same run after a mid-run pair change draws none of it.
+#[test]
+fn the_same_run_after_a_mid_run_pair_change_draws_none_of_it() {
+    harness();
+    let (ep, mp) = (render(Frame::Ep), render(Frame::Mp));
+    assert_clauses(
+        "L3 (bug-log #246): a run whose pair changed mid-run must draw nothing under the new \
+         pair",
+        &[body_equal_clause(("MP", &mp), ("EP", &ep), ETH_LAYOUT)],
+    );
+}
+
+/// L4 — L3's twin with one more click: a run whose tuple came back before it completed draws
+/// like an undisturbed run.
+#[test]
+fn a_run_whose_tuple_came_back_before_it_completed_draws_like_an_undisturbed_run() {
+    harness();
+    let (r, b) = (render(Frame::R), render(Frame::B));
+    assert_clauses(
+        "L4 (bug-log #246): a run whose tuple came back before it completed must draw as R",
+        &[body_equal_clause(("B", &b), ("R", &r), BTC_LAYOUT)],
+    );
+}
+
+/// L5 — a run after a stale run draws no delta badge (PX = P1), while a run after a run of its
+/// own tuple does (P2's Run row differs from P1's).
+#[test]
+fn a_run_after_a_stale_run_draws_no_delta_badge() {
+    harness();
+    let (p1, p2, px) = (render(Frame::P1), render(Frame::P2), render(Frame::Px));
+    let badge = differing(&p2, &p1, RUN);
+    assert_clauses(
+        "L5 (bug-log #246): a run must pair in the delta badge only with a run requested for its \
+         own tuple",
+        &[
+            body_equal_clause(("PX", &px), ("P1", &p1), ETH_LAYOUT),
+            (
+                badge >= BADGE_DIFF_FLOOR,
+                format!(
+                    "RUN differing px(P2, P1) = {badge} >= {BADGE_DIFF_FLOOR} (the badge is drawn)"
+                ),
+            ),
+        ],
+    );
+}
+
+/// L6 — scope (`#188`): the bands hold the Lab, so L2-L5's and L7's comparisons are not made on
+/// empty bands.
+#[test]
+fn the_bands_hold_the_lab() {
+    harness();
+    let (ea, es, ep) = (render(Frame::Ea), render(Frame::Es), render(Frame::Ep));
+    let mut clauses = Vec::new();
+    for (name, frame) in [("EA", &ea), ("ES", &es), ("EP", &ep)] {
+        let fg = foreground(frame, BODY);
+        clauses.push((
+            fg >= BODY_INK_FLOOR,
+            format!("BODY foreground({name}) = {fg} >= {BODY_INK_FLOOR}"),
+        ));
+    }
+    let (kpi_fg, chart_accent, run_accent) =
+        (foreground(&ea, KPI), accent(&ea, CHART), accent(&ea, RUN));
+    clauses.push((
+        kpi_fg >= KPI_INK_FLOOR,
+        format!("KPI foreground(EA) = {kpi_fg} >= {KPI_INK_FLOOR} (8 labels and dashes)"),
+    ));
+    clauses.push((
+        chart_accent >= CHART_ACCENT_FLOOR,
+        format!("CHART ACCENT(EA) = {chart_accent} >= {CHART_ACCENT_FLOOR} (the price line)"),
+    ));
+    clauses.push((
+        run_accent >= IDLE_ACCENT_FLOOR,
+        format!("RUN ACCENT(EA) = {run_accent} >= {IDLE_ACCENT_FLOOR} (the enabled Run)"),
+    ));
+    assert_clauses("L6 (bug-log #246): the bands must hold the Lab", &clauses);
+}
+
+/// L7 — a run completed under its own tuple draws its fills: R (S, with 2 fills) draws as RD
+/// (S0, no fills, plus the literal 2-fill markers message), and R0 (S0 alone) does not (the
+/// seeded 4 triangles stay): the detector.
+#[test]
+fn a_run_completed_under_its_own_tuple_draws_its_fills() {
+    harness();
+    let (r, rd, r0) = (render(Frame::R), render(Frame::Rd), render(Frame::R0));
+    let detector = differing(&r0, &rd, BODY);
+    assert_clauses(
+        "L7 (bug-log #246): a run completed under its own tuple must draw its fills",
+        &[
+            body_equal_clause(("R", &r), ("RD", &rd), BTC_LAYOUT),
+            (
+                detector >= FILLS_DIFF_FLOOR,
+                format!(
+                    "BODY differing px(R0, RD) = {detector} >= {FILLS_DIFF_FLOOR} (the markers \
+                     move pixels)"
+                ),
+            ),
+        ],
+    );
+}
+
+/// Prints what the bands and floors were read from, and writes every frame's PNG.
+#[test]
+#[ignore = "measurement: run by hand to re-derive the bands and floors (ADR-0092)"]
+fn measure() {
+    harness();
+    let frames: Vec<(Frame, Vec<u8>)> = Frame::ALL.iter().map(|&f| (f, render(f))).collect();
+    let get = |f: Frame| -> &Vec<u8> {
+        &frames
+            .iter()
+            .find(|(g, _)| *g == f)
+            .expect("HARNESS: every frame is rendered")
+            .1
+    };
+    for (f, rgba) in &frames {
+        dump_png(rgba, f.name());
+    }
+    let toolbar = band(0, BODY_TOP);
+    for (a, b) in [
+        (Frame::R, Frame::Ea),
+        (Frame::Rd, Frame::R),
+        (Frame::R0, Frame::Rd),
+        (Frame::Ms, Frame::Es),
+        (Frame::Mp, Frame::Ep),
+        (Frame::B, Frame::R),
+        (Frame::P1, Frame::Ep),
+        (Frame::P2, Frame::P1),
+        (Frame::Px, Frame::P1),
+        (Frame::Es, Frame::Ea),
+        (Frame::Ep, Frame::Ea),
+        (Frame::Rn, Frame::Ea),
+        (Frame::Rp, Frame::Ea),
+    ] {
+        let (x, y) = (get(a), get(b));
+        let layout = b.layout();
+        eprintln!(
+            "{} vs {}: BODY {} (RUN {}, KPI {}, CHART {}, POSITION {}, PRICE_AXIS {}); toolbar \
+             rows {}",
+            a.name(),
+            b.name(),
+            differing(x, y, BODY),
+            differing(x, y, RUN),
+            differing(x, y, layout.kpi),
+            differing(x, y, layout.chart),
+            differing(x, y, POSITION),
+            differing(x, y, PRICE_AXIS),
+            differing(x, y, toolbar),
+        );
+    }
+    for (f, rgba) in &frames {
+        let layout = f.layout();
+        eprintln!(
+            "{}: KPI down={} fg={}; RUN accent={}; CHART accent={} rightmost-accent={:?}; BODY \
+             fg={}",
+            f.name(),
+            down(rgba, layout.kpi),
+            foreground(rgba, layout.kpi),
+            accent(rgba, RUN),
+            accent(rgba, layout.chart),
+            rightmost_accent_column(rgba, layout.chart),
+            foreground(rgba, BODY),
+        );
+    }
+    for f in [Frame::Ea, Frame::Es, Frame::Ep, Frame::R, Frame::P2] {
+        let rgba = get(f);
+        for y in (0..H).step_by(10) {
+            let b = band(y, (y + 10).min(H));
+            eprintln!(
+                "  {:<3} y {:>4}..{:<4} down={:<6} accent={:<6} fg={:<6}",
+                f.name(),
+                b.top,
+                b.bottom,
+                down(rgba, b),
+                accent(rgba, b),
+                foreground(rgba, b)
+            );
+        }
+    }
+    for f in [Frame::Ea, Frame::Ep] {
+        let rgba = get(f);
+        for y in 150..300 {
+            let a = accent(rgba, band(y, y + 1));
+            if a > 0 {
+                eprintln!("  {} row {y:>4} accent={a}", f.name());
+            }
+        }
+    }
+    eprintln!(
+        "PNGs: {}",
+        dump_dir().join("lab_run_mirror_246_<frame>.png").display()
+    );
+}

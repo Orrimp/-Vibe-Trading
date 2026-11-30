@@ -713,6 +713,7 @@ fn main() -> Result<()> {
         // Both handles start as None; started on the first activity trigger.
         #[cfg(feature = "live")]
         lab_run_activity: ui::lab::run_activity::LabRunActivity::default(),
+        lab_run_mirror: ui::lab::run_mirror::LabRunMirror::default(),
         #[cfg(feature = "live")]
         training_activity_handle: None,
         // cockpit-training-pressed-wiring v0.1.0 T-D-N1.
@@ -1077,6 +1078,12 @@ struct AppState {
     #[cfg(feature = "live")]
     lab_run_activity: ui::lab::run_activity::LabRunActivity,
 
+    /// The tuple of the Lab run in flight and the store of its result under that tuple
+    /// (bug-log `#246`): `LabRunMirror::observe`, which this wrapper calls once per message,
+    /// captures the tuple at `LabRunRequested` and stores the `RunReportMirror` under it at
+    /// `LabRunCompleted`.
+    lab_run_mirror: ui::lab::run_mirror::LabRunMirror,
+
     /// In-flight Training subprocess `ActivityHandle` (T-D-N9 approach A).
     ///
     /// Started on `TrainingPressed`; ticked on each `TrainingEventsRefreshed`;
@@ -1259,6 +1266,8 @@ impl Clone for AppState {
             // The clone only happens at cold-boot where both are None.
             #[cfg(feature = "live")]
             lab_run_activity: ui::lab::run_activity::LabRunActivity::default(),
+            // bug-log #246: no run is in flight at cold boot, the only clone site.
+            lab_run_mirror: ui::lab::run_mirror::LabRunMirror::default(),
             #[cfg(feature = "live")]
             training_activity_handle: None,
             // Training log receiver is not cloned — clone only happens at cold-boot.
@@ -1465,14 +1474,6 @@ impl AppState {
             None
         };
 
-        // T-D1.3 (lab-end-to-end-v2 T-AR-1) — capture LabRunCompleted BEFORE
-        // state::update so we still see the pre-forward LabState (operator MAY
-        // have clicked away during the run; the pre-forward snapshot is what
-        // the RunReportMirror.tuple must encode per K3).
-        let lab_run_completed_summary: Option<ui::lab::runner::RunSummary> = match &msg {
-            Message::LabRunCompleted(Ok(summary)) => Some(summary.clone()),
-            _ => None,
-        };
         // T-D3.1 — detect any LabRunCompleted (Ok or Err) so we can clear the
         // cancel handle + progress receiver unconditionally on run completion.
         let lab_run_completed_any = matches!(&msg, Message::LabRunCompleted(_));
@@ -1607,24 +1608,6 @@ impl AppState {
             _ => None,
         };
 
-        let lab_run_completed_pre_tuple = if lab_run_completed_summary.is_some() {
-            let ls = &self.cockpit.lab_state;
-            match (ls.strategy.as_ref(), ls.pair.as_ref()) {
-                (Some(strategy), Some((venue, symbol))) => {
-                    Some(ui::lab::equity_loader::LabTuple::new(
-                        strategy,
-                        *venue,
-                        symbol,
-                        ls.range.clone(),
-                        ls.data_source,
-                    ))
-                }
-                _ => None,
-            }
-        } else {
-            None
-        };
-
         // ── cockpit-training-pressed-wiring v0.1.0 T-D-N1 — TrainingPressed intercept ──
         // Intercept BEFORE ui::state::update so the binary-side I/O wiring (spawn,
         // channel setup, handle storage) runs before the pure-state no-op arm.
@@ -1700,6 +1683,16 @@ impl AppState {
             self.training_log_rx = None;
             self.cockpit.lab_state.training_cancel = None;
         }
+
+        // bug-log #246: a Lab run's result is stored under the tuple the run was REQUESTED for
+        // (captured at LabRunRequested), not the one on screen when it completes, and its fills
+        // become the chart's markers only while that tuple is on screen (ui::lab::run_mirror).
+        // Here, before `msg` moves into `update`; the markers message is returned below.
+        let lab_run_markers = self.lab_run_mirror.observe(
+            &mut self.cockpit.lab_state,
+            &msg,
+            ::time::OffsetDateTime::now_utc,
+        );
 
         // cockpit-activity-status-bar T-D-N8 / bug-log #224: the LabRun activity's tick, Stop
         // and end, by the run's classified outcome (ui::lab::run_activity). Here, before `msg`
@@ -1861,34 +1854,10 @@ impl AppState {
             }
         }
 
-        // T-D1.3 (lab-end-to-end-v2 T-AR-1) — rotate RunReportMirror:
-        // prev ← last, last ← Some(new_mirror).
-        // On Err / no captured tuple, do not rotate (R2.3: failure does NOT
-        // mutate last_run_report).
-        if let (Some(summary), Some(tuple)) =
-            (lab_run_completed_summary, lab_run_completed_pre_tuple)
-        {
-            let mirror = ui::lab::runner::RunReportMirror {
-                tuple,
-                equity_series: std::sync::Arc::new(summary.equity_series.clone()),
-                kpis: summary.kpis.clone(),
-                generated_at: ::time::OffsetDateTime::now_utc(),
-                bars: summary.bars.clone(),
-                // lab-polish-round-2 R1 — position-curve (already symbol-filtered
-                // by the runner before being placed in RunSummary).
-                position_curve: std::sync::Arc::new(summary.position_curve.clone()),
-            };
-            let prev = self.cockpit.lab_state.last_run_report.take();
-            self.cockpit.lab_state.prev_run_report = prev;
-            self.cockpit.lab_state.last_run_report = Some(mirror);
-
-            // T-D1.5 / R2.5 — when the engine surfaced fills (Phase C work
-            // landing in Wave D-2 alongside the single-symbol extraction),
-            // dispatch ChartMarkersLoaded so the chart's triangle markers
-            // update. Empty fills → no dispatch (chart shows equity-only).
-            if !summary.fills.is_empty() {
-                return iced::Task::done(Message::ChartMarkersLoaded(Ok(summary.fills.clone())));
-            }
+        // T-D1.3 / T-D1.5 (lab-end-to-end-v2) / bug-log #246: `lab_run_mirror.observe` above
+        // stored the run's result; its fills reach the chart only while its tuple is on screen.
+        if let Some(markers) = lab_run_markers {
+            return iced::Task::done(markers);
         }
 
         if let Some(ref id) = select_strategy_id {
@@ -2281,15 +2250,11 @@ mod tests {
         }
     }
 
-    /// T-D1.3 / T-AR-1 — `lab_run_completed_wrapper_rotates_mirror`:
-    /// after calling the binary-side wrapper logic with a `LabRunCompleted(Ok(_))`
-    /// message and a valid pre-update (strategy + pair) lab tuple, the wrapper
-    /// MUST populate `last_run_report` with a `RunReportMirror` whose
-    /// `equity_series` length matches the summary.
+    /// T-D1.3 / T-AR-1 — `lab_run_completed_wrapper_rotates_mirror`.
     ///
-    /// This is the K7 mitigation test.  The wrapper is tested directly by
-    /// constructing a synthetic `Cockpit` state, pre-populating the `lab_state`
-    /// fields, and invoking the capture + rotate logic.
+    /// A copy of the pre-bug-log-`#246` block (capture at completion), which the binary no
+    /// longer holds: it calls `ui::lab::run_mirror::LabRunMirror::observe`. Pins nothing of
+    /// the binary (bug-log `#264`).
     #[test]
     fn lab_run_completed_wrapper_rotates_mirror() {
         use trading_core::{StrategyId, Symbol, Venue};
@@ -2297,14 +2262,15 @@ mod tests {
         use ui::lab::state::DateRange;
 
         let mut cockpit = Cockpit::new();
-        // Pre-populate the cockpit lab_state so the pre-forward tuple snapshot
-        // resolves (mimics the state just before LabRunCompleted arrives).
+        // A copy of the pre-bug-log-#246 block (capture at completion), which the binary no
+        // longer holds: it calls ui::lab::run_mirror::LabRunMirror::observe. Pins nothing of
+        // the binary (bug-log #264).
         cockpit.lab_state.strategy = Some(StrategyId::new("v1.momentum"));
         cockpit.lab_state.pair = Some((Venue::Binance, Symbol::new("XRPUSDT")));
         cockpit.lab_state.range = DateRange::default();
         assert!(cockpit.lab_state.last_run_report.is_none());
 
-        // Reproduce the capture logic from cockpit_live::update's pre-forward block.
+        // A copy of the pre-bug-log-#246 capture at completion (bug-log #264).
         let summary = make_summary(5);
         let pre_tuple = {
             let ls = &cockpit.lab_state;
@@ -2324,7 +2290,7 @@ mod tests {
             "pre_tuple must resolve when strategy+pair set"
         );
 
-        // Reproduce the post-forward rotate block.
+        // A copy of the pre-bug-log-#246 rotation, which the binary no longer holds (#264).
         if let Some(tuple) = pre_tuple {
             let mirror = RunReportMirror {
                 tuple,
@@ -2357,6 +2323,10 @@ mod tests {
     }
 
     /// T-D1.3 extension — on a second run, prev ← last and last ← new.
+    ///
+    /// A copy of the pre-bug-log-`#246` block (capture at completion), which the binary no
+    /// longer holds: it calls `ui::lab::run_mirror::LabRunMirror::observe`. Pins nothing of
+    /// the binary (bug-log `#264`).
     #[test]
     fn lab_run_completed_wrapper_rotates_prev_on_second_run() {
         use trading_core::{StrategyId, Symbol, Venue};

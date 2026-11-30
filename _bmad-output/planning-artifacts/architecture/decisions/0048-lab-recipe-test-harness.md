@@ -376,7 +376,12 @@ SHA assertion.
   its lifecycle moved into `ui::lab::run_activity::LabRunActivity` —
   `activity_tape_lab_run.rs` A1-A9 at the event layer, W1 at the source level,
   `lab_run_activity_render.rs` at the pixel layer (AD-10, macOS); the Training
-  producer stays unpinned)*; a cancelled Yahoo preload ends `Failed("operator cancelled")`,
+  producer stays unpinned)* *(2026-11-30, bug-log `#246`: the Lab run-mirror store moved
+  into `ui::lab::run_mirror::LabRunMirror`, pinned at the event layer
+  (`lab_run_mirror_keying.rs` M1-M11), the source level (W1, by position) and the pixel
+  layer (`lab_run_mirror_render.rs` L1-L7, AD-10, macOS). The binary's two unit tests and
+  three integration `apply_wrapper`s still copy the pre-`#246` block (bug-log `#264`))*;
+  a cancelled Yahoo preload ends `Failed("operator cancelled")`,
   not `Cancelled`, and `lab_runner_cancel_e2e.rs` pins it as it is
   *(fixed 2026-11-24, bug-log `#215`: it ends `Cancelled` and the Lab state
   records the Stop (`last_run_cancelled`), both pinned by

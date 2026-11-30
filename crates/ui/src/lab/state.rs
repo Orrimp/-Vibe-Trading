@@ -241,14 +241,20 @@ pub struct LabState {
     pub training_events: std::collections::VecDeque<trading_core::views::TrainingEventRow>,
 
     // ── Phase B — Lab run results (ui-rethink-phase-b-lab-run T-D-N10) ──────
-    /// Most-recent completed run result mirror. `None` on cold start and after
-    /// a tuple change (`LabSelectStrategy` / `LabSelectPair` / `LabSelectRange`).
+    /// Most-recent completed run result mirror, keyed to the tuple its run was REQUESTED for
+    /// (bug-log `#246`). `None` on cold start. A tuple change (`LabSelect*`, a committing Custom
+    /// edit, Open in Lab, Inspect, Open from Compare) clears it, and a run that completes after
+    /// such a change sets it again under its requested tuple, where it is not drawn: the Lab's
+    /// readers draw through [`LabState::last_run_on_screen`], except the equity overlay's hot
+    /// path (`lab::equity_loader::route_equity_overlay`), which reads this field and draws it only
+    /// when its tuple equals the `current_tuple` the view passes, [`LabState::tuple`] (ADR-0055
+    /// D10.3).
     /// NOT cloned (set to `None` in `LabState::clone`) and NOT serialized
     /// (schema stays `version: 1`).
     pub last_run_report: Option<crate::lab::runner::RunReportMirror>,
-    /// Previous completed run result for the same tuple (enables `run_delta_badge`).
-    /// Rotated from `last_run_report` when a second run on the same tuple completes.
-    /// Same carve-out rules as `last_run_report`.
+    /// The previous completed run result (enables `run_delta_badge`). Rotated from
+    /// `last_run_report` by every stored result; the delta badge pairs the two only when they
+    /// share a tuple. Same carve-out rules as `last_run_report`.
     pub prev_run_report: Option<crate::lab::runner::RunReportMirror>,
 
     /// Error message from the most-recent `LabRunCompleted(Err(_))`, or `None`
@@ -524,6 +530,36 @@ impl LabState {
     pub fn set_range(&mut self, range: DateRange) {
         self.range = range;
         self.custom_draft = None;
+    }
+
+    /// The tuple on screen (bug-log `#246`): the selected strategy, the pair's symbol, the
+    /// committed `range` (never the Custom editor's draft, ADR-0105 D3) and `data_source`. `None`
+    /// until a strategy and a pair are selected. The one definition a Lab run's result is keyed to
+    /// (`lab::run_mirror::LabRunMirror` captures it at `LabRunRequested`) and drawn under
+    /// ([`LabState::last_run_on_screen`], and the equity overlay's hot path).
+    #[must_use]
+    pub fn tuple(&self) -> Option<crate::lab::equity_loader::LabTuple> {
+        let (strategy, (venue, symbol)) = (self.strategy.as_ref()?, self.pair.as_ref()?);
+        Some(crate::lab::equity_loader::LabTuple::new(
+            strategy,
+            *venue,
+            symbol,
+            self.range.clone(),
+            self.data_source,
+        ))
+    }
+
+    /// The last completed run's result while the tuple it was REQUESTED for is the one on screen,
+    /// else `None` (bug-log `#246`, ADR-0055 D10). The Lab's readers of the result draw from here:
+    /// the KPI strip, the Run button's "Re-run", the delta badge's `last`, the chart's bars and
+    /// the position curve (`screens::lab::view`); the equity overlay's hot path reads the field
+    /// and compares its tuple with [`LabState::tuple`], the same definition. A result of another
+    /// tuple stays stored and is not drawn.
+    #[must_use]
+    pub fn last_run_on_screen(&self) -> Option<&crate::lab::runner::RunReportMirror> {
+        self.last_run_report
+            .as_ref()
+            .filter(|last| self.tuple().as_ref() == Some(&last.tuple))
     }
 
     /// Classify one keystroke against the LIVE `range` (bug-log `#230`, ADR-0105 D3). iced

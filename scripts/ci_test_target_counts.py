@@ -38,11 +38,12 @@ THE COUNTS ARE DECLARED, NOT MEASURED OFF THE SUBJECT. Each one was read off
 the source at the stage that ships it: the `#[test]` / `#[tokio::test]` items
 that survive the leg's cfg set. Both legs build ui's default features (`live`,
 `yahoo`, `binance`, `live-fx`); Windows adds `fixtures`, which no declared file
-has a cfg on. Six declared files are OS-gated at file level (ADR-0057 D2, pixels
+has a cfg on. Seven declared files are OS-gated at file level (ADR-0057 D2, pixels
 are macOS-canonical), so each declares its count on macOS and 0 on Windows:
 `activity_tape_failed_hold_render` (bug-log `#217`),
 `plan_export_button_render` and `forward_plan_populated_render` (bug-log `#223`
-and `#222`) and `lab_custom_range_render` (bug-log `#230`) are
+and `#222`), `lab_custom_range_render` (bug-log `#230`) and
+`lab_run_mirror_render` (bug-log `#246`) are
 `#![cfg(target_os = "macos")]`; `lab_stop_render` (bug-log `#215`) is
 `#![cfg(all(target_os = "macos", feature = "live"))]`; and `lab_run_activity_render`
 (bug-log `#224`) is `#![cfg(all(target_os = "macos", feature = "yahoo", feature =
@@ -374,11 +375,32 @@ DECLARED: dict[str, dict] = {
                "reads back. U2, its twin on a writable path, clears the mark on the first due "
                "tick. No cfg on any item, so both legs list the same.",
     },
+    # ── bug-log #246 (a Lab run's result is keyed to its requested tuple; ADR-0055 D10) ──
+    "lab_run_mirror_keying": {
+        "macos": 13,
+        "windows": 13,
+        "why": "M1-M11 + W1, W2: the production `ui::lab::run_mirror::LabRunMirror` in the "
+               "binary's order on a `Cockpit`; a run is keyed to the tuple it was requested "
+               "for and drawn only under it, for each of strategy, pair, range and source "
+               "changed mid-run; an Err, a released tuple or no request stores nothing; the "
+               "rotation and the delta pairing; and the binary's and the Lab view's wiring at "
+               "the source level, the binary's call and markers return by position. No cfg on "
+               "any item, so both legs list the same.",
+    },
+    "lab_run_mirror_render": {
+        "macos": 8,
+        "windows": 0,
+        "why": "L1-L7, the AD-10 pixel proof that a run completed under its own tuple draws "
+               "its KPI strip, curve, Re-run and fills, and that the same run after a mid-run "
+               "strategy or pair change draws none of it, + the `#[ignore]` `measure`, which "
+               "`--list` includes. `#![cfg(target_os = \"macos\")]` (ADR-0057 D2), so "
+               "Windows lists 0 by design.",
+    },
 }
 
 # Non-vacuity floor for the declaration itself: deleting rows must be deliberate.
 # Raise it when a row is added; lowering it is a decision, not a fix.
-MIN_DECLARED = 29
+MIN_DECLARED = 31
 
 # ── Parsing ───────────────────────────────────────────────────────────────────
 

@@ -3664,11 +3664,10 @@ fn update_state_machine(model: &mut Cockpit, msg: Message) {
                 std::time::SystemTime::now(),
             ));
             // T-D-N10: the equity cache is cleared above, in pure state (bug-log #208).
-            // NOTE: RunReportMirror rotation (last→prev, set last=new) is done
-            // by the binary-side update wrapper which has access to the full
-            // RunSummary + equity series. The pure update cannot build a
-            // RunReportMirror because it has no equity data or BacktestKpis
-            // (those come from the async run result stored in the binary layer).
+            // `update` builds no `RunReportMirror`: the tuple a result is keyed to is the one
+            // its run was REQUESTED for, which `lab::run_mirror::LabRunMirror` holds, and the
+            // live binary calls it once per message (bug-log #246). So the fixtures binary and
+            // the tests that replay `LabRunCompleted` through `update` see no mirror.
         }
         // T-D3.4 / R6.3 — Stop button: pure state is unchanged (inflight stays
         // true until LabRunCompleted arrives). The binary-side wrapper drops

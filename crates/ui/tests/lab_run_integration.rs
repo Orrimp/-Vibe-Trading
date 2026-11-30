@@ -7,8 +7,10 @@
 //! 2. Dispatch `Message::LabRunRequested` → assert `lab_run_inflight = true`.
 //! 3. Build a synthetic `RunSummary` (as `spawn_lab_run` would return for the
 //!    fixtures / no-live path) and dispatch `Message::LabRunCompleted(Ok(_))`.
-//! 4. Apply the binary-side wrapper logic (pre-forward capture + post-forward
-//!    rotation) — the same block that lives in `cockpit_live::update`.
+//! 4. Apply `apply_wrapper`: a copy of the pre-bug-log-`#246` block (capture at
+//!    completion), which the binary no longer holds: it calls
+//!    `ui::lab::run_mirror::LabRunMirror::observe`. Pins nothing of the binary
+//!    (bug-log `#264`).
 //! 5. Assert:
 //!    - `lab_run_inflight = false` (state::update clears it).
 //!    - `last_run_report.is_some()` and `equity_series.len() > 0`.
@@ -43,12 +45,9 @@ fn synthetic_summary(n: usize) -> RunSummary {
     }
 }
 
-/// Apply the binary-side wrapper rotation logic (T-AR-1) to a `Cockpit`.
-///
-/// This mirrors the code in `cockpit_live::update` between the pre-forward
-/// capture block and the post-forward rotate block.  In integration tests we
-/// call it directly so we can check post-conditions without spinning up an
-/// iced runtime.
+/// A copy of the pre-bug-log-`#246` block (capture at completion), which the binary no longer
+/// holds: it calls `ui::lab::run_mirror::LabRunMirror::observe`. Pins nothing of the binary
+/// (bug-log `#264`).
 fn apply_wrapper(cockpit: &mut Cockpit, summary: &RunSummary) {
     let pre_tuple = {
         let ls = &cockpit.lab_state;

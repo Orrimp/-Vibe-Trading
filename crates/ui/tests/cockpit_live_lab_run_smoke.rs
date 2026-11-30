@@ -25,11 +25,11 @@
 //! Three pieces are TEST-LOCAL COPIES of binary-side or private code, so an
 //! edit to the original is invisible here (the story 2-63 K3 #6 residual):
 //!
-//! - `apply_wrapper` copies the `RunReportMirror` rotation of the binary's
-//!   `AppState::update` (`crates/ui/src/bin/cockpit_live.rs`, the block under
-//!   `// T-D1.3 (lab-end-to-end-v2 T-AR-1) — rotate RunReportMirror:`). The same
-//!   copy is the `fn apply_wrapper` of `lab_run_integration.rs` and of
-//!   `lab_run_real_engine.rs`.
+//! - `apply_wrapper` is a copy of the pre-bug-log-`#246` block (capture at
+//!   completion), which the binary no longer holds: it calls
+//!   `ui::lab::run_mirror::LabRunMirror::observe`. Pins nothing of the binary
+//!   (bug-log `#264`). The same copy is the `fn apply_wrapper` of
+//!   `lab_run_integration.rs` and of `lab_run_real_engine.rs`.
 //! - `run_with_progress` mirrors the `RunSummary` assembly of `spawn_lab_run`'s
 //!   non-Yahoo arm.
 //! - `run_yahoo_smoke` (the body of `smoke_yahoo_cache_hit`) re-composes the
@@ -286,14 +286,11 @@ async fn run_with_progress(
     (summary, progress_events)
 }
 
-/// A TEST-LOCAL COPY of the binary-side `RunReportMirror` rotation, so that
-/// `last_run_report` is populated after `LabRunCompleted`.
+/// A TEST-LOCAL COPY, so that `last_run_report` is populated after `LabRunCompleted`.
 ///
-/// The original is the block under
-/// `// T-D1.3 (lab-end-to-end-v2 T-AR-1) — rotate RunReportMirror:`
-/// in `AppState::update` (`crates/ui/src/bin/cockpit_live.rs`), a bin target an
-/// integration test cannot link. An edit there is invisible here (story 2-63 K3 #6 residual);
-/// `lab_run_integration.rs` and `lab_run_real_engine.rs` carry the same copy.
+/// A copy of the pre-bug-log-`#246` block (capture at completion), which the binary no longer
+/// holds: it calls `ui::lab::run_mirror::LabRunMirror::observe`. Pins nothing of the binary
+/// (bug-log `#264`); `lab_run_integration.rs` and `lab_run_real_engine.rs` carry the same copy.
 fn apply_wrapper(cockpit: &mut Cockpit, summary: &RunSummary) {
     let pre_tuple = {
         let ls = &cockpit.lab_state;

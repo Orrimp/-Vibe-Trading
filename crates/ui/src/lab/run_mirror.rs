@@ -1,0 +1,87 @@
+//! A Lab run's in-memory result (`RunReportMirror`), keyed to the tuple the run was REQUESTED for
+//! (bug-log `#246`, ADR-0055 D10). Moved out of `bin/cockpit_live.rs`, which keyed it to the tuple
+//! on screen when the run COMPLETED, so that a test drives the code the binary runs (`AppState`
+//! cannot be built in a test, ADR-0048 K3 #6; the bug-log `#224` `run_activity` shape). The
+//! binary calls [`LabRunMirror::observe`] once per message, before `state::update`, and
+//! dispatches the message it returns.
+use std::sync::Arc;
+
+use time::OffsetDateTime;
+
+use crate::lab::equity_loader::LabTuple;
+use crate::lab::runner::{RunReportMirror, RunSummary};
+use crate::lab::state::LabState;
+use crate::state::Message;
+
+/// The tuple of the Lab run in flight: captured at `LabRunRequested`, released at its
+/// `LabRunCompleted`. `None` when no run is held.
+#[derive(Debug, Default)]
+pub struct LabRunMirror {
+    requested: Option<LabTuple>,
+}
+
+impl LabRunMirror {
+    /// `LabRunRequested` captures the tuple on screen ([`LabState::tuple`]) from the `LabState`
+    /// `runner::lab_run_config` builds the run from. `LabRunCompleted(Ok)` stores the run's result
+    /// under that tuple, whatever is on screen now: the last result becomes the previous one
+    /// (lab-end-to-end-v2 T-AR-1), and the Lab draws the new one only while its tuple is on
+    /// screen ([`LabState::last_run_on_screen`]). It returns `ChartMarkersLoaded(<the fills>)`
+    /// for the caller to dispatch (T-D1.5) when the run has fills and its tuple is on screen:
+    /// the chart's markers are keyed to no tuple. `LabRunCompleted(Err)` stores nothing (R2.3).
+    /// Both completions release the tuple; a completion with none stores nothing. Every other
+    /// message is ignored. `now` is called only when a result is stored.
+    ///
+    /// One tuple is held. A second `LabRunRequested` before a completion overwrites it with the
+    /// tuple on screen at that message (in a batched double-click, the same one), and the first
+    /// completion to arrive takes it; the other run's completion then finds none and stores
+    /// nothing. The live binary does not guard `LabRunRequested` while a run is in flight
+    /// (bug-log `#279`): a batched double-click on Run spawns two runs, the second's cancel handle
+    /// replaces the first's, so the first normally ends cancelled and takes the tuple, and its
+    /// completion clears the second's handle; a second run that ends `Ok` after that is not
+    /// stored.
+    #[must_use]
+    pub fn observe(
+        &mut self,
+        lab: &mut LabState,
+        msg: &Message,
+        now: impl FnOnce() -> OffsetDateTime,
+    ) -> Option<Message> {
+        match msg {
+            Message::LabRunRequested => {
+                self.requested = lab.tuple();
+                None
+            }
+            Message::LabRunCompleted(outcome) => {
+                let requested = self.requested.take();
+                match (outcome, requested) {
+                    (Ok(summary), Some(tuple)) => store_result(lab, summary, tuple, now()),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+}
+
+/// Store `summary` under `tuple` (prev ← last, last ← the new mirror); return its fills as
+/// `ChartMarkersLoaded` when it has some and `tuple` is on screen.
+fn store_result(
+    lab: &mut LabState,
+    summary: &RunSummary,
+    tuple: LabTuple,
+    generated_at: OffsetDateTime,
+) -> Option<Message> {
+    let on_screen = lab.tuple().as_ref() == Some(&tuple);
+    let mirror = RunReportMirror {
+        tuple,
+        equity_series: Arc::new(summary.equity_series.clone()),
+        kpis: summary.kpis.clone(),
+        generated_at,
+        bars: Arc::clone(&summary.bars),
+        // lab-polish-round-2 R1: already filtered to the run's symbol by the runner.
+        position_curve: Arc::new(summary.position_curve.clone()),
+    };
+    lab.prev_run_report = lab.last_run_report.replace(mirror);
+    (on_screen && !summary.fills.is_empty())
+        .then(|| Message::ChartMarkersLoaded(Ok(summary.fills.clone())))
+}

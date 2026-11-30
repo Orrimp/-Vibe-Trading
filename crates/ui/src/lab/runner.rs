@@ -54,12 +54,13 @@ use crate::lab::equity_loader::LabTuple;
 
 /// In-memory mirror of a completed backtest run result.
 ///
-/// Held in `LabState.last_run_report` / `prev_run_report` (T-D-N10 / D3).
+/// Held in `LabState.last_run_report` / `prev_run_report` (T-D-N10 / D3). Stored by
+/// `lab::run_mirror::LabRunMirror` under the tuple its run was requested for (bug-log `#246`).
 /// `Arc<Vec<...>>` for cheap clone — the equity series may be large.
 /// NOT serialized (persistence schema `version: 1` is unchanged).
 #[derive(Debug, Clone)]
 pub struct RunReportMirror {
-    /// Tuple that produced this result (identifies the run).
+    /// The tuple the run was requested for (captured at `LabRunRequested`; identifies the run).
     pub tuple: LabTuple,
     /// Per-bar equity series ordered oldest-first `(timestamp_millis, equity_usdt)`.
     pub equity_series: Arc<Vec<(i64, Decimal)>>,

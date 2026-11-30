@@ -29,7 +29,7 @@ use iced::{Border, Length};
 use rust_decimal::Decimal;
 use trading_core::{FillView, PositionView, Side, Symbol};
 
-use crate::lab::equity_loader::{LabTuple, route_equity_overlay};
+use crate::lab::equity_loader::route_equity_overlay;
 use crate::lab::state::{LabDataSource, StrategyFamily};
 use crate::state::{Cockpit, Message, PanelState};
 use crate::strings::{
@@ -437,17 +437,17 @@ pub fn view(model: &Cockpit, mode: ThemeMode) -> crate::Element<'_> {
         target: "lab.view",
         strategy = ?model.lab_state.strategy,
         pair = ?model.lab_state.pair,
-        last_run_report_present = model.lab_state.last_run_report.is_some(),
+        last_run_on_screen = model.lab_state.last_run_on_screen().is_some(),
         "lab::view selection gate"
     );
     // Bug #54 — derive last_run_ok from `last_run_error` (Err) or
-    // `last_run_report` presence (Ok). Previously hardcoded to None, so
+    // a last run on screen (bug-log `#246`) (Ok). Previously hardcoded to None, so
     // the Run button never showed Failed and engine errors disappeared
     // silently into the SmolStr message. Now Run → Running → Failed
     // (with error message rendered below) → Idle (after re-Run).
     let last_run_ok: Option<bool> = if model.lab_state.last_run_error.is_some() {
         Some(false)
-    } else if model.lab_state.last_run_report.is_some() {
+    } else if model.lab_state.last_run_on_screen().is_some() {
         Some(true)
     } else {
         None
@@ -463,9 +463,10 @@ pub fn view(model: &Cockpit, mode: ThemeMode) -> crate::Element<'_> {
     )
     .with_cancelled(model.lab_state.last_run_cancelled);
     // T-D-N13: show delta badge when both last + prev reports are present
-    // and share the same tuple (same (strategy, pair, range) selection).
+    // and share the same tuple (same (strategy, pair, range) selection),
+    // and the last is the run on screen (bug-log `#246`).
     let delta_badge = if let (Some(last), Some(prev)) = (
-        model.lab_state.last_run_report.as_ref(),
+        model.lab_state.last_run_on_screen(),
         model.lab_state.prev_run_report.as_ref(),
     ) {
         if last.tuple == prev.tuple {
@@ -595,14 +596,14 @@ pub fn view(model: &Cockpit, mode: ThemeMode) -> crate::Element<'_> {
     let active_position = active
         .as_ref()
         .and_then(|(_, sym)| position_for_symbol(model, sym));
-    // Prefer the run's own bars (surfaced from `last_run_report.bars`) so fill
+    // Prefer the last run's bars, while its tuple is on screen (bug-log `#246`), so fill
     // triangle markers anchor correctly even when the live chart_buffer is empty
     // (e.g. Yahoo or synthetic-2023 runs whose timestamps don't overlap with
     // the current live-feed window). Fall back to chart_buffer for live-mode
     // streams that arrive before any Lab run has completed.
     let bars: Vec<trading_core::Bar> = {
         let raw_bars: Vec<trading_core::Bar> =
-            if let Some(mirror) = model.lab_state.last_run_report.as_ref() {
+            if let Some(mirror) = model.lab_state.last_run_on_screen() {
                 if mirror.bars.is_empty() {
                     active
                         .as_ref()
@@ -650,12 +651,10 @@ pub fn view(model: &Cockpit, mode: ThemeMode) -> crate::Element<'_> {
 
     // Lab single-run KPI strip (lab-end-to-end-v2 Wave D-1.1 F8).
     // Renders absolute KPIs from the most-recent completed run.
-    // When `last_run_report` is None (no run yet), renders placeholder
-    // em-dashes so the visual structure is stable.
-    let lab_kpi_strip = kpi_strip::view_for_lab(
-        model.lab_state.last_run_report.as_ref().map(|m| &m.kpis),
-        mode,
-    );
+    // When there is no last run on screen (no run yet, or one of another tuple, bug-log
+    // `#246`), renders placeholder em-dashes so the visual structure is stable.
+    let lab_kpi_strip =
+        kpi_strip::view_for_lab(model.lab_state.last_run_on_screen().map(|m| &m.kpis), mode);
 
     // Chart canvas — full width, fills remaining vertical space.
     // T-D-N11: route equity overlay from in-memory last_run_report first,
@@ -663,17 +662,9 @@ pub fn view(model: &Cockpit, mode: ThemeMode) -> crate::Element<'_> {
     // mutability (RefCell) so `view` can stay `&Cockpit` (immutable).
     // F9 tracing (lab-end-to-end-v2 Wave D-1.1): trace! level so these only
     // appear when RUST_LOG=trace — kept opt-in per the brief.
-    let equity_overlay = if let (Some(strategy), Some((venue, symbol))) = (
-        model.lab_state.strategy.as_ref(),
-        model.lab_state.pair.as_ref(),
-    ) {
-        let current_tuple = LabTuple::new(
-            strategy,
-            *venue,
-            symbol,
-            model.lab_state.range.clone(),
-            model.lab_state.data_source,
-        );
+    // bug-log #246 (ADR-0055 D10.3): the tuple on screen has one definition,
+    // `LabState::tuple`, which the last run's gate reads too.
+    let equity_overlay = if let Some(current_tuple) = model.lab_state.tuple() {
         // lab-run-save-compare T4 / R4 / Q4 — read the two-root union
         // (`lab-runs/` FIRST, then `evidence/`) so a persisted Lab run repaints the
         // curve from disk on the next boot / tuple-select (the cold path), not
@@ -684,8 +675,8 @@ pub fn view(model: &Cockpit, mode: ThemeMode) -> crate::Element<'_> {
         let overlay = route_equity_overlay(&model.lab_state, &mut cache, &current_tuple, roots);
         tracing::trace!(
             target: "lab.equity_overlay",
-            strategy = %strategy.0,
-            symbol = %symbol.0,
+            strategy = %current_tuple.strategy,
+            symbol = %current_tuple.symbol,
             overlay_present = overlay.is_some(),
             samples_count = overlay.as_ref().map_or(0, |o| o.samples.len()),
             bars_in_chart = bars.len(),
@@ -733,7 +724,7 @@ pub fn view(model: &Cockpit, mode: ThemeMode) -> crate::Element<'_> {
         first_bar_ts = bars.first().map(|b| b.open_ts.unix_millis()),
         last_bar_ts = bars.last().map(|b| b.close_ts.unix_millis()),
         first_marker_ts = active_markers.first().map(|m| m.venue_ts.unix_millis()),
-        last_run_report_present = model.lab_state.last_run_report.is_some(),
+        last_run_on_screen = model.lab_state.last_run_on_screen().is_some(),
         "lab::view chart inputs"
     );
     let chart_body = if let Some((_, _)) = active {
@@ -772,8 +763,7 @@ pub fn view(model: &Cockpit, mode: ThemeMode) -> crate::Element<'_> {
     // runner.rs before building RunSummary → RunReportMirror.
     let position_curve_points: Vec<(i64, Decimal)> = model
         .lab_state
-        .last_run_report
-        .as_ref()
+        .last_run_on_screen()
         .map(|m| m.position_curve.as_ref().clone())
         .unwrap_or_default();
     let position_curve_label = Text::new(LAB_POSITION_CURVE_LABEL)

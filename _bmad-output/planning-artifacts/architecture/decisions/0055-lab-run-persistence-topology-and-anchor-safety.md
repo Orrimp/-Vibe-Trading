@@ -5,7 +5,7 @@ status: accepted
 date: 2026-06-12
 supersedes: none
 superseded-by: none
-updated: 2026-11-28
+updated: 2026-11-30
 ---
 
 # ADR-0055: Lab run persistence topology & anchor-safety
@@ -671,8 +671,74 @@ pair: with no tagged report the untagged one resolves). Pixels (AD-10): LR-209
   `bash scripts/verify_anchors.sh` `ANCHORS PASS  (119 / 119)`, `--explain` byte-identical;
   `git status --porcelain -- evidence` empty.
 
+## Amendment 2026-11-30 (bug-log `#246`: a Lab run's result belongs to the tuple it was requested for)
+
+**What it found.** The hot path ("the in-memory mirror of the last run wins while its tuple is on
+screen", in the 2026-11-15 amendment's "The Lab's precedence") held only for the equity overlay,
+and the mirror's tuple was not the run's. The live binary keyed a completed run's
+`RunReportMirror` to the tuple on screen when the run COMPLETED: lab-end-to-end-v2 K3's
+pre-forward snapshot took "before this message" for "before the operator's clicks". The
+selectors stay live during a run and every tuple writer clears both mirrors, so a strategy, pair,
+range or source changed mid-run was followed by the old run stored under the NEW tuple. Five
+readers did not check the tuple at all (the KPI strip, the Run button's "Re-run", the delta
+badge's `last`, the chart's bars and the position curve), and the run's fills were dispatched as
+the chart's markers for any stored run.
+
+**D10.** A Lab run's result belongs to the tuple it was requested for.
+
+- **D10.1** The tuple is captured at `LabRunRequested` as `LabState::tuple()`: the strategy, the
+  pair's symbol, the committed `range` (ADR-0105 D3, never the Custom editor's draft) and
+  `data_source`. It is taken from the state `runner::lab_run_config` builds the run from, and held
+  by `ui::lab::run_mirror::LabRunMirror`, which the live binary calls once per message, as one
+  unconditional statement before `update`.
+- **D10.2** `LabRunCompleted(Ok)` stores the result under that tuple, whatever is on screen, with
+  prev ← last. `Err` stores nothing (R2.3). Both release the tuple, and a completion with no
+  captured tuple stores nothing.
+- **D10.3** Every Lab reader draws through `LabState::last_run_on_screen()`: the KPI strip,
+  "Re-run", the badge's `last`, the bars and the position curve. The overlay's hot path compares
+  against `LabState::tuple()`, the same definition.
+- **D10.4** The run's fills become the chart's markers only when its tuple is on screen at
+  completion.
+- **D10.5** After a completion under another tuple, the Lab draws the selection on screen exactly
+  as it drew it before that completion: no KPIs (dashes), "Run", no badge, no stale bars, curve,
+  position or markers. A later run on that selection does not pair with it. Residuals: the run's
+  outcome lines (an error with "Retry", a no-data note, "Cancelled — Run again") are not keyed
+  (bug-log `#274`); the chart's markers are keyed to no tuple (`#275`); a run's SMA windows are
+  not part of its tuple (`#276`). The in-flight frame and the cold path are unchanged by D10 and
+  are not pinned by its tests.
+- **One run at a time is a premise, not a guard.** `LabRunMirror` holds one tuple, and a second
+  `LabRunRequested` before a completion overwrites it. The binary builds a run for every
+  `LabRunRequested` with no in-flight check (the bake-off has one), and iced applies a whole batch
+  of messages built from one view before it redraws, so a batched double-click on the
+  still-enabled Run button spawns two runs: the second's cancel handle replaces (drops) the
+  first's, the first normally ends cancelled and takes the held tuple, and its completion clears
+  the second's handle, cancelling the second unless it already finished; a second run that ends
+  `Ok` after that is not stored (before D10 it was stored under the tuple on screen). Filed as
+  bug-log `#279`, whose fix is an in-flight guard in the binary, not a change to D10.
+
+**Enforced by.**
+
+- `cargo test -p ui --test lab_run_mirror_keying`: D10.1-D10.4 at the event layer (M1-M11);
+  D10.1's wiring (W1: the call's position, the markers return's position, nothing of the old store
+  left) and D10.3's readers and one definition (W2) at the source level.
+- `cargo test -p ui --test lab_run_mirror_render` (macOS, AD-10): D10.3-D10.5 at the pixel layer
+  (L1-L7).
+- D10.1's committed range: `lab_custom_range_render` F6 (probe T246-P14).
+
+The probes and their measured red sets are in bug-log `#246`. D1-D9 unchanged; anchor-neutral,
+119/119; no report, engine or session-schema change.
+
 ## Changelog
 
+- 2026-11-30 (orchestrator, bug-log `#246` fix): **D10, a Lab run's result belongs to the tuple
+  it was requested for.** The amendment "2026-11-30 (bug-log `#246`)" above: the tuple is
+  captured at `LabRunRequested` (`LabState::tuple()`, held by `ui::lab::run_mirror::LabRunMirror`,
+  which the live binary calls once per message before `update`); a completed run is stored under
+  it, whatever is on screen; every Lab reader draws through `LabState::last_run_on_screen()`, and
+  the overlay's hot path compares against the same tuple; the fills become markers only while it
+  is on screen. A second `LabRunRequested` during a run overwrites the held tuple (a batched
+  double-click spawns two runs; bug-log `#279`). No other decision changes; no ADR added.
+  Anchor-neutral, 119/119.
 - 2026-11-28 (orchestrator, bug-log `#230` fix): **D9 item 3 gains a dated note.** The Custom
   range reaches the mapper as two typed bounds (`LabRunConfig.range`, ADR-0105 D1), and one
   per-bound parse, `lab::runner::custom_bound_ms`, serves the mapper, the report lookup, the

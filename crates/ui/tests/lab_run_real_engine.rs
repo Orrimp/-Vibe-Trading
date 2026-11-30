@@ -7,7 +7,10 @@
 //!   - BTCUSDT + v0.sma + Last 90d   (Synthetic) — operator's known-good case
 //!
 //! For each, exercises the full pipeline: spawn_lab_run → real backtest run →
-//! RunSummary → cockpit_live wrapper → state mutation → asserts that
+//! RunSummary → `apply_wrapper` (a copy of the pre-bug-log-`#246` block, capture at
+//! completion, which the binary no longer holds: it calls
+//! `ui::lab::run_mirror::LabRunMirror::observe`; pins nothing of the binary, bug-log
+//! `#264`) → state mutation → asserts that
 //! last_run_report.bars + chart_markers contain a non-empty payload.
 //!
 //! If the operator's "no triangles / no chart" bug is real on main, ONE of
@@ -36,7 +39,9 @@ fn lab_config(strategy: &str, symbol: &str, range: DateRange) -> LabRunConfig {
     }
 }
 
-/// Mirrors cockpit_live::update wrapper rotation block at lines 977-997.
+/// A copy of the pre-bug-log-`#246` block (capture at completion), which the binary no longer
+/// holds: it calls `ui::lab::run_mirror::LabRunMirror::observe`. Pins nothing of the binary
+/// (bug-log `#264`).
 fn apply_wrapper(cockpit: &mut Cockpit, summary: &RunSummary) {
     let pre_tuple = {
         let ls = &cockpit.lab_state;

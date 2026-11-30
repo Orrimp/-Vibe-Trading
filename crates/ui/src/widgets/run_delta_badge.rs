@@ -2,8 +2,8 @@
 //!
 //! Shows the **delta between two consecutive backtest runs** on the same
 //! (strategy, pair, range) tuple. Appears to the right of the Run button
-//! in `screens/lab.rs::run_button_row` when both `lab_state.last_run_report`
-//! **and** `lab_state.prev_run_report` are `Some` and share the same tuple.
+//! in `screens/lab.rs::run_button_row` when the last run is on screen
+//! (`LabState::last_run_on_screen`) and the previous one shares its tuple.
 //!
 //! ## Layout (Design § D5)
 //!
