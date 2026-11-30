@@ -5,7 +5,7 @@ status: accepted
 date: 2026-09-24
 supersedes: none
 superseded-by: none
-updated: 2026-11-28
+updated: 2026-11-30
 ---
 
 # ADR-0094: The Lab session persists, and the cockpit says whether it came back
@@ -56,6 +56,10 @@ the flush.
 `None` means persistence is off, and every fixture, gallery and test constructor sets it
 so. Only `boot` sets `Some`. A demo cockpit therefore cannot write over the operator's
 real session file, and that property is visible at each constructor rather than inferred.
+*(2026-11-30, bug-log `#259`: a test that calls `boot(None)` in its own process reaches the
+operator's real file; ADR-0096 § D6 as amended declares that exposure for both files, and CI
+measures it through the session log. And D3's "every … test constructor sets it so" was false: a
+test's `boot(Some(path))` sets `Some(path)`, its own tempdir, never the operator's file.)*
 
 **D4 — A file the cockpit cannot use is renamed aside BEFORE the load returns.**
 `<name>.unreadable-<unix-seconds>`, best-effort. This is the whole point of the
@@ -207,6 +211,8 @@ mark (`flush_if_due`, unchanged here), so the change is not retried until the ne
   - N1-N15, the mark through `update`;
   - R1-R4, `persistence::restore` after `update`'s own flush (the Lab half of `boot`, modelled;
     `boot`'s own call to `restore` is pinned by `state::tests::boot_restores_persisted_state`).
+    *(2026-11-30, bug-log `#259`: R1-R4 now boot through `Cockpit::boot(Some(path))` itself,
+    which arms no session log; ADR-0096 § D6 as amended.)*
 - The `#230` pins D1, D2, D8, K1 and K2. D3, a test of `persists_lab_state`, is deleted with it.
 
 The 2026-11-28 `#230` amendment above keeps its dated text. Its statements that "`persists_lab_state`

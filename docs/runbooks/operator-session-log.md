@@ -84,13 +84,39 @@ TRADING_SESSION_LOG=0 cargo run -p ui --bin cockpit_live
 ```
 
 Off costs nothing structurally, not just by a branch: the sink is an `Option` on the
-`Cockpit` (the same switch shape as `lab_state_path`, ADR-0094 D3). Every fixture,
-gallery and test leaves it `None`, so they cannot write to your real log, and only
-`Cockpit::boot` arms it.
+`Cockpit` (the same switch shape as `lab_state_path`, ADR-0094 D3). Only
+`Cockpit::boot(None)`, the binaries' boot, arms it at your real directory. Every fixture and
+gallery leaves it `None`, and a test's boot (`Cockpit::boot(Some(path))`) arms none, so no
+test's boot writes to your real log (ADR-0096 § D6 as amended, bug-log `#259`). A test that
+called `boot(None)` in its own process still would; CI measures that: it points
+`XDG_STATE_HOME` at a temp dir for the ui tests and fails if anything is written there.
 
 If the file cannot be opened — read-only home, full disk, permissions — the cockpit logs
 one `warn!` and runs unlogged. A cockpit that refused to start because it could not open
 its own diary would be a worse bug than the one this exists to catch.
+
+## Files a test run left (before the bug-log `#259` fix)
+
+Until the `#259` fix, `Cockpit::boot` armed this log for every caller, and three ui lib tests
+boot. So every run that included the ui lib tests (`cargo test -p ui`, or
+`cargo test -p ui --lib`) without `TRADING_SESSION_LOG=0` added a file here for each distinct
+second its boots fell in (usually one: the three boots run in parallel) and pruned the
+directory to 30. A filtered `cargo test -p ui --test <target>` run booted nothing.
+
+- Such a file holds only `session_started` records, usually three (one per lib test that
+  boots). A binary boots once per process, so two or more `session_started` records and
+  nothing else is the shape a test run leaves, but also the shape of two real launches started
+  in the same second and closed before any screen switch; a file with one record and nothing
+  else is ambiguous. The tests run in parallel, so the records can share one line (`{…}{…}{…}`
+  and then the newlines): count records, not lines.
+- They are harmless. Nothing reads them back, and 30 real launches push them out.
+- A real session's older files that a test run pruned are gone (`remove_file`, not the
+  Trash); only a backup that covers `~/.local` holds them.
+- On any checkout older than the fix (a bisect, an old branch), run the ui tests with
+  `TRADING_SESSION_LOG=0`.
+
+Bug-log `#259` holds a read-only recipe that lists each file with its record counts. It
+deletes nothing and suggests no delete: which files to keep is your call.
 
 ## The gate
 

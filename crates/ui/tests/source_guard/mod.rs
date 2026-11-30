@@ -5,8 +5,8 @@
 //! NOT a cargo target: cargo auto-discovers `tests/*.rs` and `tests/*/main.rs` only, so this
 //! `mod.rs` is compiled into each test binary that includes it with
 //! `#[path = "source_guard/mod.rs"] mod source_guard;` (precedent:
-//! `tests/yahoo_arm_support/mod.rs`). Included by `forward_launch_config.rs` and
-//! `activity_tape_lab_run.rs`.
+//! `tests/yahoo_arm_support/mod.rs`). Included by `forward_launch_config.rs`,
+//! `activity_tape_lab_run.rs` and `session_log_replays_66_a4.rs` (bug-log `#259`, its W1).
 //!
 //! A guard that reads a source file with `include_str!` and matches needles in it must not
 //! match its needles inside comments or literals (bug-log `#238`: a source scan that matched its

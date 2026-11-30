@@ -5,6 +5,7 @@ status: accepted
 date: 2026-09-24
 supersedes: none
 superseded-by: none
+updated: 2026-11-30
 ---
 
 # ADR-0096: The cockpit records what it did, with a denominator
@@ -63,6 +64,9 @@ and test leaves it `None`, so none of them can write to the operator's real log,
 `Cockpit::boot` arms it. `TRADING_SESSION_LOG=0` disarms the binaries. A file that cannot be
 opened costs one `warn!` and nothing else: a cockpit that refused to start because it could
 not open its own diary would be a worse bug than the one this catches.
+*(2026-11-30, bug-log `#259`: "only `Cockpit::boot` arms it" was false for tests, whose
+`boot(Some(path))` armed the operator's real log; see "Amendment 2026-11-30" below for D6 as it
+now reads.)*
 
 **D7 — The acceptance test is a DISCRIMINATION test.**
 `session_log_replays_66_a4.rs` builds a corpus of valid reports the scanner admits none of
@@ -100,3 +104,67 @@ ordinary use at a few KB each. It is not a privacy control; nothing leaves the m
   invented to name things would have been a poor joke.
 - **Moral**: "is it tested?" and "can the program say what it did?" are different
   questions. A green suite answers the first; five defects in this log needed the second.
+
+## Amendment 2026-11-30 (bug-log `#259`)
+
+**To D6.** D6 said every test leaves the sink `None` and only `Cockpit::boot` arms it. `boot`
+armed it for every caller. Three lib tests call `boot(Some(tempdir path))`, whose override
+redirected the Lab file only. So every run of the ui lib tests appended a `session-<secs>.jsonl`
+to the operator's real directory and pruned it to 30 (D8). On the dev box, on 2026-11-28, the
+directory held exactly 30 session files, each 132 bytes: the size of three 44-byte
+`session_started` records, which is what the one file read held (bug-log `#259`).
+
+D6 now reads: **the sink is armed at the operator's directory by `Cockpit::boot(None)`, the
+binaries' boot, and by nothing else.**
+- `state::session_log_dir(override, off)` is pure. It returns `Some(session_dir(None))` only when
+  there is no override and the log is on. An override returns `None` before the operator's
+  directory is computed.
+- The private `Cockpit::boot_at(lab_state_file, log_dir)` arms exactly the directory it is given.
+  `open_session_log(dir)` never chooses one.
+- A test that wants a log arms its own sink: a capture, `boot_at` with a tempdir, or `boot` in a
+  child process whose XDG homes it redirects.
+- The binaries' code is unchanged. `bin/cockpit_live.rs` calls `boot(None)` and records what it
+  recorded. `bin/cockpit.rs`'s call sits in a branch its `required-features = ["fixtures"]` never
+  builds.
+
+**Rejected.**
+- `boot` never arms and the binary arms explicitly: the `#102` shape, and the call is testable
+  only at source level.
+- `boot` takes the log directory (threading `session_dir`'s unused `override_path` seam, the
+  `#259` entry's own proposal): every call site changes, a dead one included, and a test's boot
+  still arms a log.
+- A source-level pin of `boot`'s body: T5 pins the same edits by behaviour, and a byte-shape pin
+  reds on any reformatting of a correct body.
+
+**Residual, declared.**
+- A test calling `boot(None)` in its own process reaches the operator's real Lab file and real
+  log. ADR-0094 D3 leaves this exposure undeclared for the Lab file; it is declared here for both.
+  T5's child is the one sanctioned caller, and it refuses unless both XDG homes lie under its
+  parent's tempdir. CI measures the rest through the log such a boot arms: `XDG_STATE_HOME` is
+  redirected to `$RUNNER_TEMP/xdg-state` before the ui test steps, and
+  `scripts/check_no_session_log_from_ui_tests.sh` (a 15-probe self-test) fails on any entry under
+  it, on a `trading/` under either `session_dir` fallback (`$HOME/.local/state`,
+  `crates/ui/.local/state`), and as UNMEASURED when the ui test step's log holds no test result.
+  The Lab file such a boot might write is not checked in CI.
+- In-process checks are vacuous under a developer's `TRADING_SESSION_LOG=0` (the log is off
+  whatever `boot` does): T1 and the `#250` target's `launch` assert. T5's "a test's boot" row,
+  which sets or removes the variable on its child, is their env-independent twin.
+- T2-T4 are lib tests, and the lib's test count is not declared (the `#230` precedent); T5 is the
+  counted pin of the arming.
+
+**Pinned by.**
+- `session_log_replays_66_a4.rs` (declared 9/9): T1 `a_test_boot_arms_no_session_log`; W1
+  `cockpit_live_calls_boot_none_once_and_never_touches_session_log` (the binary's one boot is
+  `boot(None)`, plus no `Cockpit::new(` / `Cockpit::default(` / `Cockpit{` and no sink access; a
+  lower bound, with a HARNESS assert that the tests module is the file's last item); T5
+  `boot_arms_the_operators_session_log_only_for_the_binaries_boot_with_the_log_on`, with a 60 s
+  deadline per child on the monotonic clock, and its child `boot_child`.
+- `state::tests`: T2 `session_log_dir_names_the_operators_dir_for_no_override_with_the_log_on`, T3
+  `a_test_boot_or_the_off_switch_resolves_no_session_dir` (its row 2, both switches set, is a
+  consistency row, not a pin), T4 `boot_at_a_session_dir_records_and_prunes_there`.
+- `lab_session_saves_navigation.rs`: its `launch` is `boot(Some(path))` and asserts no sink, so
+  R1-R4 go red too if a test's boot arms one, unless the developer runs with
+  `TRADING_SESSION_LOG=0` (vacuous then; T5's "a test's boot" row is the twin).
+- Probes P259-1..17 are in bug-log `#259`.
+
+**Unchanged:** D1-D5, D7, D8, the vocabulary, the file format, the README, retention.

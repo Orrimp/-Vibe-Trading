@@ -323,8 +323,9 @@ DECLARED: dict[str, dict] = {
                "mark it when they change a saved field and not when they open what is shown; the "
                "pair, range, strategy, compare and training-panel controls mark it, a pair re-click "
                "and a compare toggle at the cap do not; a screen switch and a progress tick stay "
-               "clean. R1-R4, `persistence::restore` after `update`'s own flush (the Lab half of "
-               "`boot`, modelled) reads back what Inspect, a Compare cell and Open in Lab opened; a "
+               "clean. R1-R4, `persistence::restore` after `update`'s own flush "
+               "(`Cockpit::boot(Some(path))`, which arms no session log since bug-log #259) reads "
+               "back what Inspect, a Compare cell and Open in Lab opened; a "
                "screen switch writes no file. No cfg on any item, so both legs list the same.",
     },
     # ── bug-log #224 (a Lab run's activities end by its classified outcome) ──
@@ -349,11 +350,25 @@ DECLARED: dict[str, dict] = {
                "feature = \"yahoo\", feature = \"binance\"))]` (ADR-0057 D2; `binance` "
                "implies `live`), so Windows lists 0 by design.",
     },
+    # ── bug-log #259 (a test's boot arms no session log; ADR-0096 § D6 amended) ──
+    "session_log_replays_66_a4": {
+        "macos": 9,
+        "windows": 9,
+        "why": "Story 6-11's five (AC3's #66 A.4 discrimination pair, the round trip to disk, "
+               "AC4's fixture cockpit, AC5's retention) + bug-log #259's four: "
+               "`a_test_boot_arms_no_session_log` (`Cockpit::boot(Some(path))` arms no sink and "
+               "writes nothing beside its state path), W1 (`cockpit_live.rs` calls "
+               "`Cockpit::boot(None)` once and names `session_log` only as the module path, "
+               "source level), T5 (`Cockpit::boot` itself in a child process with both XDG homes "
+               "redirected: the binaries' boot arms the log, the log-off boot and a test's boot "
+               "arm none) and its `#[ignore]`d child `boot_child`, which `--list` includes. No "
+               "cfg on any item, so both legs list the same.",
+    },
 }
 
 # Non-vacuity floor for the declaration itself: deleting rows must be deliberate.
 # Raise it when a row is added; lowering it is a decision, not a fix.
-MIN_DECLARED = 27
+MIN_DECLARED = 28
 
 # ── Parsing ───────────────────────────────────────────────────────────────────
 

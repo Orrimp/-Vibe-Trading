@@ -24,10 +24,16 @@
 //!
 //! ## Off costs nothing
 //!
-//! The sink is an `Option` on the `Cockpit` (the same switch shape as
-//! `lab_state_path`, ADR-0094 D3). `None` — every fixture, gallery and test — means the
-//! calls compile to an `Option` check. Only the real binaries arm it, and
-//! `TRADING_SESSION_LOG=0` disarms them.
+//! The sink is an `Option` on the `Cockpit` (the same switch shape as `lab_state_path`,
+//! ADR-0094 D3), and `None` means the calls compile to an `Option` check. Only
+//! [`crate::state::Cockpit::boot`]`(None)`, the binaries' boot, arms it at the operator's
+//! directory ([`session_dir`](crate::session_log::session_dir)`(None)`), and
+//! `TRADING_SESSION_LOG=0` disarms that. Every fixture and gallery leaves it `None`, and a test's
+//! boot (`boot(Some(path))`) arms none, so no test reaches the operator's directory through a
+//! test's boot (bug-log `#259`: until the fix, the three lib tests that boot appended to it and
+//! pruned it to [`KEEP_SESSIONS`](crate::session_log::KEEP_SESSIONS)). A test that called
+//! `boot(None)` in its own process would: that residual is declared in ADR-0096 § D6, and CI
+//! measures it (`scripts/check_no_session_log_from_ui_tests.sh`).
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -201,7 +207,12 @@ impl SessionSink for JsonlSink {
 /// `$XDG_STATE_HOME/trading/sessions`, defaulting to `~/.local/state/trading/sessions`.
 ///
 /// State, not config: these are records of what happened, not settings, and XDG puts
-/// them in different places. The directory is git-ignored.
+/// them in different places. It lives outside the repository (ADR-0096 D5), unless neither
+/// `XDG_STATE_HOME` nor `HOME` is set, when it is relative to the working directory.
+///
+/// With `None` this is the operator's real directory. Only the binaries' boot asks for it
+/// (`state::session_log_dir`). A test passes a tempdir to `JsonlSink::create` / `prune`, or
+/// redirects `XDG_STATE_HOME` on a child process it spawns (bug-log `#259`).
 #[must_use]
 pub fn session_dir(override_path: Option<&Path>) -> PathBuf {
     if let Some(p) = override_path {

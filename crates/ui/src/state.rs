@@ -995,9 +995,11 @@ pub struct Cockpit {
     /// 3-21 / bug-log #102 — where the Lab session is persisted.
     ///
     /// `None` means persistence is NOT wired for this cockpit. The fixtures
-    /// demo, the gallery and every test construct one that way, so none of
-    /// them can write over the operator's real file. Only `Cockpit::boot`
-    /// sets it, and it is the single switch that makes the writer live.
+    /// demo and the gallery construct one that way. A test's boot
+    /// (`boot(Some(tempdir path))`) sets its own path, never the operator's
+    /// file. Only `boot(None)`, the binaries' boot, names the operator's file
+    /// (ADR-0094 D3, bug-log `#259`). It is the single switch that makes the
+    /// writer live.
     pub lab_state_path: Option<std::path::PathBuf>,
 
     /// What `Cockpit::boot` found on disk — restored, fresh, or a saved
@@ -1012,9 +1014,12 @@ pub struct Cockpit {
 
     /// 6-11 — where the operator session log goes, or `None` for "off".
     ///
-    /// Same switch shape as `lab_state_path` (ADR-0094 D3): every fixture, gallery and
-    /// test leaves it `None`, so the log costs an `Option` check there, and only the
-    /// real binaries arm it.
+    /// Same switch shape as `lab_state_path` (ADR-0094 D3). Only `Cockpit::boot(None)`, the
+    /// binaries' boot, arms it at the operator's directory (`session_log::session_dir(None)`).
+    /// Every fixture and gallery leaves it `None`, and a test's boot (`boot(Some(path))`) arms
+    /// none (bug-log `#259`). A test that wants a log arms its own sink: a capture
+    /// (`lab_runner_cancel_e2e`), or `boot_at` with a tempdir. Off, the log costs an `Option`
+    /// check.
     pub session_log: Option<std::sync::Arc<dyn crate::session_log::SessionSink>>,
 
     /// cockpit-activity-status-bar v0.1.0 Wave B (T-D-N4) — activity tape.
@@ -1587,39 +1592,56 @@ impl Cockpit {
 
     /// Record one operator-visible action, if the session log is armed (6-11).
     ///
-    /// See [`open_session_log`] for when that is.
-    ///
-    /// A no-op `Option` check when it is not, which is every fixture and test.
+    /// [`Cockpit::boot`] says when that is. A no-op `Option` check when it is not, which is
+    /// every fixture and every test that arms no sink of its own.
     pub fn log_session(&self, event: &crate::session_log::Event) {
         if let Some(sink) = &self.session_log {
             sink.record(event);
         }
     }
 
-    /// Boot cockpit with persistence restore (T-D-14c).
+    /// Boot the cockpit with its on-disk state (T-D-14c, bug-log #102, story 6-11, bug-log `#259`).
     ///
-    /// Identical to `new()` except that `lab_state` is populated from the
-    /// on-disk `cockpit-lab-state.json` (Design § 5). If the file is absent
-    /// or corrupt, falls back to the Q-A3 cold-start defaults
-    /// (`v1.momentum × XRPUSDT × Last 90d`).
+    /// Like `new()`, plus what lives on disk: the Lab session, restored from its file (the
+    /// cold-start defaults in `lab::defaults` when it is absent or unreadable, with the outcome in
+    /// `lab_restore`) and saved back to it by `update` (ADR-0094); and, for the binaries' boot
+    /// only, the operator session log (ADR-0096 § D6 as amended).
     ///
-    /// `state_path_override` redirects the state file to a caller-supplied
-    /// path (used by integration tests to point at a temp dir).
+    /// - `None` is the binaries' boot: the operator's real Lab file
+    ///   ([`crate::lab::persistence::lab_state_path`]) and the operator's real session-log
+    ///   directory ([`crate::session_log::session_dir`]), unless `TRADING_SESSION_LOG=0`.
+    /// - `Some(path)` is the test boot: the Lab file at `path` and NO session log. A test cannot
+    ///   name a session-log directory through `boot`, so no test's boot reaches the operator's
+    ///   (bug-log `#259`: until the fix this override redirected the Lab file only, and every
+    ///   run of the ui lib tests appended a session file to the operator's log and pruned it to
+    ///   30). A test that called `boot(None)` in its own process would reach both real files:
+    ///   the residual ADR-0096 § D6 declares, which CI measures through the log. A binary that
+    ///   ever needs a state path of its own must not use this override, or it boots unlogged.
     #[must_use]
     pub fn boot(state_path_override: Option<&std::path::Path>) -> Self {
-        use crate::lab::persistence;
-        let path = persistence::lab_state_path(state_path_override);
-        let (lab_state, lab_restore) = persistence::restore(&path);
+        let log_dir = session_log_dir(state_path_override, crate::session_log::disabled_by_env());
+        Self::boot_at(
+            &crate::lab::persistence::lab_state_path(state_path_override),
+            log_dir.as_deref(),
+        )
+    }
+
+    /// `boot` with both destinations explicit: the Lab session file, and the session-log
+    /// directory (`None`: no log). `boot` passes what it resolved; `state::tests` passes tempdirs,
+    /// which is how the arming is pinned without the operator's directory (bug-log `#259`).
+    #[must_use]
+    fn boot_at(lab_state_file: &std::path::Path, log_dir: Option<&std::path::Path>) -> Self {
+        let (lab_state, lab_restore) = crate::lab::persistence::restore(lab_state_file);
         Self {
             lab_state,
             lab_restore,
             // Arming the writer is what `boot` is FOR: a cockpit built with
             // `new()` restores nothing and saves nothing (bug-log #102).
-            lab_state_path: Some(path),
-            // 6-11 — the session log, armed here for the same reason and disarmed by
-            // `TRADING_SESSION_LOG=0`. A failure to open the file is not a reason to
-            // fail a boot: the cockpit runs, unlogged, and says so once.
-            session_log: open_session_log(),
+            lab_state_path: Some(lab_state_file.to_path_buf()),
+            // 6-11 — the session log, armed for the same reason, in exactly the directory
+            // given. A failure to open the file is not a reason to fail a boot: the cockpit
+            // runs, unlogged, and says so once (`open_session_log`).
+            session_log: log_dir.and_then(open_session_log),
             ..Self::default()
         }
     }
@@ -2836,34 +2858,45 @@ fn promote_swept_config(model: &mut Cockpit, params: crate::tune::PromoteParams)
     model.current_screen = Screen::ForwardPlan;
 }
 
-/// Pure state-transition function. Never spawns async work directly —
-/// that's the `Subscription`'s job in the binary.
+/// Where `Cockpit::boot` opens the session log, or `None` for no log (bug-log `#259`,
+/// ADR-0096 § D6 as amended).
 ///
-/// Exhaustiveness is enforced: every variant of `Message` has its own
-/// arm. Do **not** add a `_ =>` catch-all.
-///
-/// The function is long because every `Message` variant gets its own arm
-/// — splitting it into sub-functions would obscure the one-place view of
-/// the state machine. `clippy::too_many_lines` disagrees; we disagree.
-/// Open this process's session log, unless the operator turned it off (6-11 AC4).
-///
-/// Returns `None` — the log simply off — when `TRADING_SESSION_LOG=0`, or when the file
-/// cannot be opened. The second case matters: a read-only home directory, a full disk or
-/// a permissions problem must cost the operator a `warn!` and nothing else. A cockpit
-/// that refuses to start because it could not open its own diary would be a worse bug
-/// than the one this log exists to catch.
-fn open_session_log() -> Option<std::sync::Arc<dyn crate::session_log::SessionSink>> {
-    use crate::session_log::{Event, JsonlSink, SessionSink, disabled_by_env, prune, session_dir};
-    if disabled_by_env() {
+/// The operator's real directory only for the binaries' boot (no state-path override) with the
+/// log not switched off. An override is a test's boot, and a test's boot records nothing, so
+/// this returns `None` without ever computing `session_dir(None)`. `log_off` is passed in (`boot`
+/// passes `session_log::disabled_by_env()`), so `state::tests` pins every case without writing the
+/// environment or touching the disk; only the `(None, false)` case reads the environment, through
+/// `session_dir(None)` (`XDG_STATE_HOME`, then `HOME`).
+fn session_log_dir(
+    state_path_override: Option<&std::path::Path>,
+    log_off: bool,
+) -> Option<std::path::PathBuf> {
+    if state_path_override.is_some() || log_off {
         return None;
     }
-    let dir = session_dir(None);
+    Some(crate::session_log::session_dir(None))
+}
+
+/// Open a session log in `dir` (6-11): create it, write its README once, open
+/// `session-<unix secs>.jsonl`, prune `dir` to `KEEP_SESSIONS`, record `SessionStarted`.
+///
+/// It never chooses a directory: `Cockpit::boot_at` passes the one `session_log_dir` resolved,
+/// and `state::tests` a tempdir (bug-log `#259`). The off switch is `session_log_dir`'s.
+///
+/// Returns `None` when the file cannot be opened. A read-only home directory, a full disk or a
+/// permissions problem must cost the operator a `warn!` and nothing else: a cockpit that refuses
+/// to start because it could not open its own diary would be a worse bug than the one this log
+/// exists to catch.
+fn open_session_log(
+    dir: &std::path::Path,
+) -> Option<std::sync::Arc<dyn crate::session_log::SessionSink>> {
+    use crate::session_log::{Event, JsonlSink, SessionSink, prune};
     let started = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
-    match JsonlSink::create(&dir, started) {
+    match JsonlSink::create(dir, started) {
         Ok(sink) => {
-            prune(&dir);
+            prune(dir);
             sink.record(&Event::SessionStarted { app: "cockpit" });
             Some(std::sync::Arc::new(sink) as std::sync::Arc<dyn SessionSink>)
         }
@@ -2937,6 +2970,16 @@ pub fn update(model: &mut Cockpit, msg: Message) {
 
 /// The state machine itself. Split out only so the early `return`s in its arms
 /// cannot skip the dirty check or the flush above; call `update`, not this.
+///
+/// Pure state-transition function. Never spawns async work directly —
+/// that's the `Subscription`'s job in the binary.
+///
+/// Exhaustiveness is enforced: every variant of `Message` has its own
+/// arm. Do **not** add a `_ =>` catch-all.
+///
+/// The function is long because every `Message` variant gets its own arm
+/// — splitting it into sub-functions would obscure the one-place view of
+/// the state machine. `clippy::too_many_lines` disagrees; we disagree.
 #[allow(clippy::too_many_lines)]
 fn update_state_machine(model: &mut Cockpit, msg: Message) {
     match msg {
@@ -6210,6 +6253,113 @@ mod tests {
             DateRange::Preset(Preset::Last90d),
             "absent file must yield cold-start range Last90d"
         );
+    }
+
+    // ── bug-log #259 — only the binaries' boot opens the operator's session log ──
+
+    /// T2 (bug-log `#259`) — the resolver names the operator's directory for the binaries' boot
+    /// (no override) with the log on. It pins the resolver only; T5 in
+    /// `session_log_replays_66_a4.rs` pins that `boot(None)` uses it. Pure: it computes a path
+    /// and creates nothing, reads the environment and never writes it, and its result does not
+    /// depend on `TRADING_SESSION_LOG` (the switch is the second argument).
+    #[test]
+    fn session_log_dir_names_the_operators_dir_for_no_override_with_the_log_on() {
+        assert_eq!(
+            session_log_dir(None, false),
+            Some(crate::session_log::session_dir(None)),
+            "no override, log on: the resolver must name the operator's directory"
+        );
+    }
+
+    /// T3 (bug-log `#259`) — a test's boot (an override) and the off switch resolve no session
+    /// directory. Two-sided against T2 in each dimension (`#161`): the override `None` vs `Some`
+    /// at `log_off = false`, and `log_off` `false` vs `true` with no override. Row 2 (both set) is a
+    /// consistency row, not a pin: no single edit of the resolver turns it red.
+    #[test]
+    fn a_test_boot_or_the_off_switch_resolves_no_session_dir() {
+        let p = std::path::Path::new("lab_state.json");
+        let mut red = Vec::new();
+        for (row, state_path_override, log_off) in [
+            ("a test's boot", Some(p), false),
+            ("a test's boot, log off", Some(p), true),
+            ("the binaries' boot, log off", None, true),
+        ] {
+            let got = session_log_dir(state_path_override, log_off);
+            if got.is_some() {
+                red.push(format!("{row}: resolved {got:?}, want None"));
+            }
+        }
+        assert!(
+            red.is_empty(),
+            "T3 (bug-log #259): only the binaries' boot with the log on opens a log:\n  {}",
+            red.join("\n  ")
+        );
+    }
+
+    /// T4 (bug-log `#259`) — `boot_at` with a session directory arms a log THERE and does all of
+    /// `open_session_log`'s work there: one new `session-<secs>.jsonl`, the README, the prune to
+    /// `KEEP_SESSIONS` (the oldest of 30 seeded files is gone), and today's bytes, the 44-byte
+    /// `session_started` line, three of which make each 132-byte file bug-log `#259` measured.
+    /// Nothing beside the directory: the Lab file is restored, not written.
+    #[test]
+    fn boot_at_a_session_dir_records_and_prunes_there() {
+        use crate::session_log::{Event, KEEP_SESSIONS};
+        let names_in = |dir: &std::path::Path| -> Vec<String> {
+            let mut names: Vec<String> = std::fs::read_dir(dir)
+                .unwrap()
+                .flatten()
+                .map(|e| e.file_name().to_string_lossy().into_owned())
+                .collect();
+            names.sort();
+            names
+        };
+        let secs = |name: &str| -> Option<usize> {
+            name.strip_prefix("session-")
+                .and_then(|s| s.strip_suffix(".jsonl"))
+                .and_then(|s| s.parse::<usize>().ok())
+        };
+        let tmp = tempfile::tempdir().unwrap();
+        let sessions = tmp.path().join("sessions");
+        std::fs::create_dir(&sessions).unwrap();
+        for i in 1..=KEEP_SESSIONS {
+            std::fs::write(sessions.join(format!("session-{i}.jsonl")), "{}\n").unwrap();
+        }
+        // Declared after `tmp`, so the sink's file handle closes before the `TempDir` drop.
+        let c = Cockpit::boot_at(&tmp.path().join("cockpit-lab-state.json"), Some(&sessions));
+        assert!(c.session_log.is_some(), "the binaries' boot arms a log");
+        c.log_session(&Event::ScreenOpened {
+            screen: "Lab".to_owned(),
+        });
+        let names = names_in(&sessions);
+        let new: Vec<&String> = names
+            .iter()
+            .filter(|n| secs(n).is_some_and(|s| s > KEEP_SESSIONS))
+            .collect();
+        assert_eq!(
+            new.len(),
+            1,
+            "one new session file, in the directory given: {names:?}"
+        );
+        assert!(
+            !names.iter().any(|n| n == "session-1.jsonl"),
+            "prune ran there: the oldest is dropped: {names:?}"
+        );
+        assert!(
+            names.iter().any(|n| n == "README.md"),
+            "the README is written there: {names:?}"
+        );
+        assert_eq!(
+            names.len(),
+            KEEP_SESSIONS + 1,
+            "29 old + 1 new + the README: {names:?}"
+        );
+        assert_eq!(
+            std::fs::read_to_string(sessions.join(new[0])).unwrap(),
+            "{\"event\":\"session_started\",\"app\":\"cockpit\"}\n\
+             {\"event\":\"screen_opened\",\"screen\":\"Lab\"}\n",
+            "what the armed log records, byte for byte"
+        );
+        assert_eq!(names_in(tmp.path()), ["sessions"], "nothing beside it");
     }
 
     // ── Phase C — Settings rollup (ui-rethink-phase-c-sidebar-ia T-D-N03/04) ──

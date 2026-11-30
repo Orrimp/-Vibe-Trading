@@ -25,10 +25,9 @@
 //!   (`Cockpit::default` starts on `Screen::Lab`, which would make "screen = Lab" vacuous). No
 //!   witness reads the run mirrors: `#247`'s proposed fix changes when they are cleared.
 //! - **R1-R4**, the read-back after `update`'s OWN flush (the wiring, bug-log `#190`): the file
-//!   is the observable, read back with `persistence::restore` plus an armed path. That is the Lab
-//!   half of `Cockpit::boot`, modelled by [`launch`], NOT `boot` itself, which also opens the
-//!   operator's REAL session log and prunes it to 30 files (bug-log `#259`); `boot`'s own call to
-//!   `restore` is pinned by `state::tests::boot_restores_persisted_state`. R1 and R2 differ from
+//!   is the observable, read back with `Cockpit::boot(Some(path))` itself ([`launch`]). Until
+//!   bug-log `#259`, `boot` also opened the operator's real session log, so these tests modelled
+//!   its Lab half; `launch` now asserts that a test's boot arms no log. R1 and R2 differ from
 //!   the seeded session A and from the cold start in strategy, pair and range; R3 differs from A
 //!   in strategy only (`open_strategy_in_lab` keeps an existing pair and never writes the range),
 //!   and its pair and range tell A apart from a cold start. R4 is their control: the same chain,
@@ -137,16 +136,17 @@ fn inspect(strategy: &str, coin: &str) -> Message {
     }
 }
 
-/// The Lab half of `Cockpit::boot`, modelled (`boot`: `persistence::restore`, then the writer
-/// armed at that path). NOT `boot` itself: `boot` also opens the operator's REAL session log
-/// and prunes it to 30 files (bug-log `#259`). `boot`'s own call to `restore` is pinned by
-/// `state::tests::boot_restores_persisted_state`.
+/// `Cockpit::boot(Some(path))`, the boot every test makes: the Lab restored from `path` and the
+/// writer armed there. It arms no session log (bug-log `#259`), and `launch` checks that. The
+/// check runs in this process, so it is vacuous under a developer's `TRADING_SESSION_LOG=0`
+/// (the log is off whatever `boot` does); T5's "a test's boot" row in
+/// `session_log_replays_66_a4.rs` is its env-independent twin.
 fn launch(path: &Path) -> Cockpit {
-    let (lab_state, lab_restore) = persistence::restore(path);
-    let mut c = Cockpit::default();
-    c.lab_state = lab_state;
-    c.lab_restore = lab_restore;
-    c.lab_state_path = Some(path.to_path_buf());
+    let c = Cockpit::boot(Some(path));
+    assert!(
+        c.session_log.is_none(),
+        "a test's boot records nothing (bug-log #259)"
+    );
     c
 }
 
@@ -196,7 +196,7 @@ fn launched_on_a(path: &Path, screen: Screen) -> Cockpit {
 }
 
 /// Send `msg`, assert it marked the session dirty, let `update`'s own flush write it, and read
-/// the file back as the next launch's Lab half would.
+/// the file back with the next launch's boot ([`launch`]).
 fn saved_after(path: &Path, screen: Screen, msg: Message) -> Cockpit {
     let mut c = launched_on_a(path, screen);
     update(&mut c, msg);

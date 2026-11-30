@@ -945,6 +945,20 @@ jobs:
         shell: bash
         run: scripts/ci_run_annotated.sh "forecast-candle" cargo test -p forecast --features candle --no-fail-fast
 
+      # ── Both legs: no ui test may write a session log (bug-log #259) ────────
+      # `ui::session_log::session_dir(None)` is `$XDG_STATE_HOME/trading/sessions`,
+      # the operator's real session log on a dev box. Until #259, every run of the ui
+      # lib tests appended a file there and pruned it to 30. From here on every step
+      # gets this value, so a ui test that reaches `session_dir(None)` writes under
+      # `$RUNNER_TEMP/xdg-state`, and "No ui test wrote a session log" below fails on
+      # it. This step must stay before both ui test steps; if it moves after one, the
+      # check's fallback arguments (session_dir's `$HOME/.local/state` and
+      # working-directory fallbacks) catch what that step wrote.
+      - name: "Point XDG_STATE_HOME at the runner's temp dir (bug-log #259)"
+        if: always()
+        shell: bash
+        run: echo "XDG_STATE_HOME=$RUNNER_TEMP/xdg-state" >> "$GITHUB_ENV"
+
       # ── macOS: full ui test suite including the 56 visual baselines ────────
       # This is the canonical visual regression gate (ADR-0057 D1/D2, R-NR.1).
       # The #![cfg(target_os="macos")] source gate compiles the visual tests IN
@@ -966,7 +980,34 @@ jobs:
         shell: bash
         run: scripts/ci_run_annotated.sh "ui-windows" cargo test -p ui --features fixtures --no-fail-fast
 
-      # ── Both legs: how many tests the declared ui targets hold (story 2-63 Close; +2 OS-gated rows, bug-log #217 and #215; +1 row, bug-log #231; +1 row, bug-log #239; +3 rows, bug-log #222 and #223; +2 rows, one OS-gated, bug-log #230; +1 row, bug-log #250; +2 rows, one OS-gated, bug-log #224) ──
+      # ── Both legs: measure that no ui test wrote a session log (bug-log #259) ──
+      # After the ui test steps, before the counts steps (which run no test bodies).
+      # The script fails UNWIRED if this step does not see the redirect above (an
+      # absent directory would then prove nothing); WRITTEN on any entry under
+      # `$RUNNER_TEMP/xdg-state` (only `ui::session_log` reads XDG_STATE_HOME here);
+      # WRITTEN-FALLBACK on a `trading/` under either `session_dir` fallback,
+      # `$HOME/.local/state` and `crates/ui/.local/state` (no HOME: the working-
+      # directory fallback as the test binaries run, bug-log #268; a fresh runner
+      # has neither); and UNMEASURED when this leg's ui test log, which
+      # `ci_run_annotated.sh` tees to `$RUNNER_TEMP/ci-annotated-<label>.log`,
+      # holds no `test result:` line (no ui test ran, so an empty directory proves
+      # nothing, bug-log #187). Its self-test runs first; the exit codes are
+      # combined so neither red hides the other.
+      - name: "No ui test wrote a session log (bug-log #259)"
+        if: always()
+        shell: bash
+        run: |
+          rc=0
+          case "$RUNNER_OS" in
+            macOS)   ui_log="$RUNNER_TEMP/ci-annotated-ui-macos.log" ;;
+            Windows) ui_log="$RUNNER_TEMP/ci-annotated-ui-windows.log" ;;
+            *) echo "::error title=bug-log #259 UNWIRED::no ui test step for RUNNER_OS=$RUNNER_OS"; exit 1 ;;
+          esac
+          bash scripts/check_no_session_log_from_ui_tests.sh --self-test || rc=1
+          bash scripts/check_no_session_log_from_ui_tests.sh "$RUNNER_TEMP/xdg-state" "$ui_log" "$HOME/.local/state" "crates/ui/.local/state" || rc=1
+          exit $rc
+
+      # ── Both legs: how many tests the declared ui targets hold (story 2-63 Close; +2 OS-gated rows, bug-log #217 and #215; +1 row, bug-log #231; +1 row, bug-log #239; +3 rows, bug-log #222 and #223; +2 rows, one OS-gated, bug-log #230; +1 row, bug-log #250; +2 rows, one OS-gated, bug-log #224; +1 row, bug-log #259) ──
       #
       # A test that a cfg compiles out passes in silence: libtest prints
       # `running 0 tests`, exits 0, and the ui test step stays green. A green
@@ -977,7 +1018,7 @@ jobs:
       # recorded the Windows half of each `cfg(unix)` port as UNMEASURED.
       # These steps make the counts a measurement (bug-log #190, wiring form).
       #
-      # `scripts/ci_test_target_counts.py` declares, per leg, how many tests 27
+      # `scripts/ci_test_target_counts.py` declares, per leg, how many tests 28
       # targets hold, and fails unless each one LISTS exactly that many. The
       # listing is `-- --list` over the ui test step's own package and features,
       # so cargo should build nothing new (REASONED: `--tests` only narrows
