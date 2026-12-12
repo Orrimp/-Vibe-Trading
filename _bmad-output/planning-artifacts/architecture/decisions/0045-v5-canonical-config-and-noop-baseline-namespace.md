@@ -461,7 +461,9 @@ with the captured line `t229: every non-builder spawn takes <ws>/target/release/
   exactly the declared set, the two that take cargo's own build do so in the
   accessor form, and a `Command` alias (`Command as`), a `Command::new` not
   called where it is named, a `mod` declaration that pulls in a file and a
-  `#[path]` attribute are refused. It does not follow a `type` alias, a
+  `#[path]` attribute are refused, except one declared include,
+  `support/bin_deadline.rs` (bug-log `#258`), taken only as its exact consecutive
+  `#[path]`/`mod` pair, which the scan reads as a third file. It does not follow a `type` alias, a
   `<Command>::new(` call, a macro, a path handed to a declared site, a new
   computed-path spawn inside a declared builder or parameterised site, or a file
   it does not read; it self-checks the fn-declaration reader both scans use;
@@ -628,3 +630,7 @@ No pin and no `evidence/` byte moved; anchors 119/119 with
   an invocation with no `--features`; under a featured one the pins run the
   featured build while the builders re-link it (bug-log `#236`, open). Pins
   unchanged; no ADR added; anchor-neutral, 119/119.
+- 2026-12-12 (bug-log `#258` fix): § D7.2a's T3 admits and reads one include,
+  `support/bin_deadline.rs`, the deadline every `CARGO_BIN_EXE_` spawn of the two
+  determinism targets now waits under; no pin's command, count or SHA changes;
+  anchor-neutral, 119/119.

@@ -1,5 +1,5 @@
 //! Shared test helpers for the report-path pins of the `backtest` crate's CLI bins
-//! (bug-log #210, #227, #233; ADR-0104). Not a test target: cargo autodiscovers only
+//! (bug-log #210, #227, #233, #258; ADR-0104). Not a test target: cargo autodiscovers only
 //! `tests/*.rs` and `tests/*/main.rs`. A test file includes it with
 //! `#[path = "support/sandbox.rs"] mod sandbox;`.
 //!
@@ -14,6 +14,12 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::Mutex;
+
+// bug-log #258: the deadline the CARGO_BIN_EXE_ spawns that had none wait under, nested so a
+// file that includes this one reaches it as `sandbox::bin_deadline` (a `#[path]` in this file
+// resolves from `support/`).
+#[path = "bin_deadline.rs"]
+pub mod bin_deadline;
 
 /// The workspace root: `CARGO_MANIFEST_DIR/../..`, fixed at compile time, never a
 /// walk from the working directory.
@@ -185,13 +191,20 @@ static BIN_RUN: Mutex<()> = Mutex::new(());
 
 /// Run `cmd` to completion while holding one lock per test binary, so the bins
 /// these targets spawn (`monte_carlo` and the sweep saturate rayon) never overlap.
-/// The guard covers `output()` only and recovers from poison, so no assertion runs
-/// while it is held and one red test cannot turn its siblings red.
+/// The guard covers the run only and recovers from poison, so no assertion runs
+/// while it is held and one red test cannot turn its siblings red. The run waits at
+/// most [`bin_deadline::BIN_DEADLINE`] (bug-log #258): a bin still running then is
+/// killed and reaped, the guard is released, and only then does the panic name the
+/// command, at the caller's line.
+#[track_caller]
 pub fn run_serialised(cmd: &mut Command) -> Output {
     let guard = BIN_RUN
         .lock()
         .unwrap_or_else(std::sync::PoisonError::into_inner);
-    let out = cmd.output();
+    let out = bin_deadline::try_output_within(cmd, bin_deadline::BIN_DEADLINE);
     drop(guard);
-    out.unwrap_or_else(|e| panic!("spawn {cmd:?}: {e}"))
+    match out {
+        Ok(out) => out,
+        Err(e) => panic!("{e}"),
+    }
 }

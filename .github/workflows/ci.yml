@@ -136,6 +136,24 @@ jobs:
   build-and-test:
     name: ${{ matrix.os }}
     runs-on: ${{ matrix.os }}
+    # ── Ceilings (bug-log #258, ADR-0102 D8) ─────────────────────────────────
+    # GitHub's default is 360 minutes and nothing here set one, so a hung
+    # command held a leg for six hours and a non-admin saw a cancelled job with
+    # nothing named (logs are 403 here). Every step that runs cargo carries its
+    # own ceiling, so a hang there fails under that step's name and the always()
+    # steps after it still run. Each is 2x the step's slowest time on a cold
+    # cache, rounded up to 15 min, and never under 60, which is 2x the cold
+    # dependency build (Build ui, 23.9 min on windows-latest): any cargo step
+    # pays that when the cache misses and an earlier step was skipped, so a new
+    # cargo step takes 60 until it is measured. "Cold" is run 48976307988
+    # (2026-12-12, its cache cold after 12 days), read off its step
+    # timestamps; ADR-0102 D8 has every step's figure. The job's 240 is 2x the
+    # slowest leg, rounded up to 30: windows-latest, 114.4 min on that run
+    # (macOS 84.7). A ceiling measures no speed: when a leg or step is measured
+    # over half its ceiling, raise it in the commit that records the
+    # measurement. Deleting one is valid YAML that GitHub and actionlint
+    # accept: the "CI ceilings" governance step is what fails it.
+    timeout-minutes: 240
     strategy:
       fail-fast: false
       matrix:
@@ -445,6 +463,31 @@ jobs:
           python3 scripts/bug_log_schema_check.py
           python3 scripts/bug_log_schema_check.py --self-test
 
+      # ── CI ceilings (bug-log #258, ADR-0102 D8) ─────────────────────────────
+      # Fails when the job, or a step whose run: invokes cargo, has no
+      # timeout-minutes, or a step's is not below the job's: a deleted key is
+      # valid YAML that GitHub and actionlint both accept. It reads this file in
+      # its one shape and fails closed: a line under jobs: it cannot place is a
+      # violation, and so is finding fewer cargo steps than its floor of 16.
+      # Rules, tokens and the shapes it reads are in the script's docstring;
+      # --self-test pins them.
+      # Its PASS line becomes a notice and each violation an error annotation,
+      # because logs are 403 here. The exit codes are combined. bash 3.2-safe.
+      - name: "Governance — CI ceilings (bug-log #258)"
+        if: always() && matrix.os == 'macos-latest'
+        shell: bash
+        run: |
+          rc=0
+          out=$(python3 scripts/ci_ceilings_check.py) || rc=1
+          printf '%s\n' "$out"
+          if [ "$rc" -eq 0 ]; then
+            echo "::notice title=ci-ceilings::${out%%$'\n'*}"
+          else
+            while IFS= read -r l; do echo "::error title=ci-ceilings::$l"; done <<< "$out"
+          fi
+          python3 scripts/ci_ceilings_check.py --self-test || rc=1
+          exit "$rc"
+
       - name: Install Rust stable
         uses: dtolnay/rust-toolchain@stable
         with:
@@ -520,6 +563,9 @@ jobs:
       # than a note in a report.
       - name: Clippy (libs + bins, canonical leg only)
         if: always() && matrix.os == 'macos-latest'
+        # Ceiling (bug-log #258, ADR-0102 D8): 7.0 min cold on macOS; 2x is 14.0, so
+        # the 60 floor.
+        timeout-minutes: 60
         run: cargo clippy --workspace -- -D warnings
 
       # ── Clippy over ui's TEST targets — canonical leg (story 2-63 Close) ────
@@ -548,6 +594,9 @@ jobs:
       #   gh run view <id> --json jobs --jq '.jobs[].steps[] | "\(.name) \(.startedAt) \(.completedAt)"'
       - name: Clippy (ui test targets, canonical leg only)
         if: always() && matrix.os == 'macos-latest'
+        # Ceiling (bug-log #258, ADR-0102 D8): 1.7 min cold on macOS (the "NOT
+        # measured" above, now measured); 2x is 3.4, so the 60 floor.
+        timeout-minutes: 60
         run: cargo clippy -p ui --tests -- -D warnings
 
       # ── rustfmt — canonical leg (bug-log #257) ─────────────────────────────
@@ -564,10 +613,16 @@ jobs:
       # OS-specific. Measured on the dev box: under 2 s.
       - name: rustfmt (workspace, canonical leg only)
         if: always() && matrix.os == 'macos-latest'
+        # Ceiling (bug-log #258, ADR-0102 D8): 3 s cold on macOS, so the 60 floor.
+        timeout-minutes: 60
         run: cargo fmt --all -- --check
 
       # ── All legs: build the ui crate (fixtures binary) ────────────────────
       - name: Build ui (fixtures)
+        # Ceiling (bug-log #258, ADR-0102 D8): 23.9 min cold on Windows (macOS
+        # 16.1); 2x is 47.8, rounded up to 60. It is also the floor every other step
+        # takes: a cargo step pays this build when the cache misses.
+        timeout-minutes: 60
         run: cargo build -p ui --bin cockpit --features fixtures
 
       # ── The MINIMAL build (bug-log #92) — canonical leg ────────────────────
@@ -591,6 +646,9 @@ jobs:
       # every other gate on this leg: an earlier red must not silently cancel it.
       - name: Check ui minimal build (--no-default-features)
         if: always() && matrix.os == 'macos-latest'
+        # Ceiling (bug-log #258, ADR-0102 D8): 0.9 min cold on macOS, so the 60
+        # floor.
+        timeout-minutes: 60
         run: cargo check -p ui --no-default-features --features fixtures
 
       # ── Both legs: test the non-UI workspace crates ────────────────────────
@@ -631,6 +689,12 @@ jobs:
       # hidden that one fix was not the whole fix.
       - name: Test workspace (non-ui crates)
         shell: bash
+        # Ceiling (bug-log #258, ADR-0102 D8): 69.4 min cold on Windows (macOS
+        # 35.8); 2x is 138.8, rounded up to 150. One hung spawn of a CARGO_BIN_EXE_
+        # binary fails its own test after 30 min (its deadline is in
+        # crates/backtest/tests/support/bin_deadline.rs), annotated by name; any other
+        # hang, or a hang in every such spawn, fails this step by name only.
+        timeout-minutes: 150
         run: scripts/ci_run_annotated.sh "workspace" cargo test --workspace --exclude ui --no-fail-fast
 
       # ── Both legs: the annotator's own matchers (bug-log #256) ──────────────
@@ -680,6 +744,9 @@ jobs:
       - name: Reproduce the sample figure (story 6-12)
         if: always() && matrix.os == 'macos-latest'
         shell: bash
+        # Ceiling (bug-log #258, ADR-0102 D8): 6.7 min cold on macOS; 2x is 13.4,
+        # so the 60 floor.
+        timeout-minutes: 60
         run: scripts/ci_run_annotated.sh "repro-sample" cargo test -p backtest --features yahoo --test reproducibility_sample_figure
 
       # ── backtest's other yahoo-gated target (bug-log #184, #233) ──────────
@@ -760,6 +827,9 @@ jobs:
       - name: "backtest yahoo-gated ticker-flag tests (bug-log #184, #233)"
         if: always() && matrix.os == 'macos-latest'
         shell: bash
+        # Ceiling (bug-log #258, ADR-0102 D8): 4 s cold on macOS (it reuses the
+        # step above's build), so the 60 floor.
+        timeout-minutes: 60
         run: |
           rc=0
           scripts/ci_run_annotated.sh "yahoo-ticker-flag" cargo test -p backtest --features yahoo --test run_yahoo_sma_ticker_flag -- --show-output || rc=1
@@ -855,6 +925,9 @@ jobs:
       - name: "backtest realdata-gated p2 verdict rerun (bug-log #186)"
         if: always() && matrix.os == 'macos-latest'
         shell: bash
+        # Ceiling (bug-log #258, ADR-0102 D8): 0.9 min cold on macOS, so the 60
+        # floor.
+        timeout-minutes: 60
         run: |
           test -f data/binance/REVISION.toml
           n=$(find data/binance/BTCUSDT -name '*.parquet' | wc -l)
@@ -870,6 +943,9 @@ jobs:
       - name: "backtest realdata-gated threshold-sweep read-only guard (bug-log #186)"
         if: always() && matrix.os == 'macos-latest'
         shell: bash
+        # Ceiling (bug-log #258, ADR-0102 D8): 0.7 min cold on macOS, so the 60
+        # floor.
+        timeout-minutes: 60
         run: scripts/ci_run_annotated.sh "threshold-sweep-readonly" cargo test -p backtest --features realdata,candle,yahoo --test threshold_sweep_readonly
 
       # bug-log #238 — the sweep's axis guard, run as the shipped bin in the build the
@@ -899,6 +975,9 @@ jobs:
       - name: "backtest realdata-gated sweep axis guard (bug-log #238)"
         if: always() && matrix.os == 'macos-latest'
         shell: bash
+        # Ceiling (bug-log #258, ADR-0102 D8): 1.1 min cold on macOS, so the 60
+        # floor.
+        timeout-minutes: 60
         run: |
           want=4
           dir="${RUNNER_TEMP:-/tmp}"
@@ -968,6 +1047,9 @@ jobs:
       - name: "forecast candle-gated tests (bug-log #163)"
         if: always() && matrix.os == 'macos-latest'
         shell: bash
+        # Ceiling (bug-log #258, ADR-0102 D8): 2.8 min cold on macOS, so the 60
+        # floor.
+        timeout-minutes: 60
         run: scripts/ci_run_annotated.sh "forecast-candle" cargo test -p forecast --features candle --no-fail-fast
 
       # ── Both legs: no ui test may write a session log (bug-log #259) ────────
@@ -993,6 +1075,9 @@ jobs:
         # as a side effect of an unrelated step failing.
         if: always() && matrix.os == 'macos-latest'
         shell: bash
+        # Ceiling (bug-log #258, ADR-0102 D8): 7.9 min cold on macOS; 2x is 15.8,
+        # so the 60 floor.
+        timeout-minutes: 60
         run: scripts/ci_run_annotated.sh "ui-macos" cargo test -p ui --no-fail-fast
 
       # ── Windows: build + non-visual cargo test -p ui (D5 scope) ───────────
@@ -1003,6 +1088,9 @@ jobs:
       - name: Test ui (non-visual, Windows)
         if: always() && matrix.os == 'windows-latest'
         shell: bash
+        # Ceiling (bug-log #258, ADR-0102 D8): 16.2 min cold on Windows; 2x is
+        # 32.4, so the 60 floor.
+        timeout-minutes: 60
         run: scripts/ci_run_annotated.sh "ui-windows" cargo test -p ui --features fixtures --no-fail-fast
 
       # ── Both legs: measure that no ui test wrote a session log (bug-log #259) ──
@@ -1066,6 +1154,8 @@ jobs:
       - name: "ui test-target counts, macOS (story 2-63)"
         if: always() && matrix.os == 'macos-latest'
         shell: bash
+        # Ceiling (bug-log #258, ADR-0102 D8): 3 s cold on macOS, so the 60 floor.
+        timeout-minutes: 60
         run: |
           rc=0
           scripts/ci_run_annotated.sh "ui-list-macos" cargo test -p ui --tests --no-fail-fast -- --list || rc=1
@@ -1087,6 +1177,8 @@ jobs:
       - name: "ui test-target counts, Windows (story 2-63)"
         if: always() && matrix.os == 'windows-latest'
         shell: bash
+        # Ceiling (bug-log #258, ADR-0102 D8): 5 s cold on Windows, so the 60 floor.
+        timeout-minutes: 60
         run: |
           rc=0
           scripts/ci_run_annotated.sh "ui-list-windows" cargo test -p ui --tests --features fixtures --no-fail-fast -- --list || rc=1

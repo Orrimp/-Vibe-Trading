@@ -26,6 +26,14 @@ use std::path::Path;
 #[cfg(feature = "yahoo")]
 use std::process::Command;
 
+// bug-log #258: the two spawns of the bin below wait under the deadline the backtest test
+// targets share.
+#[cfg(feature = "yahoo")]
+#[path = "support/bin_deadline.rs"]
+mod bin_deadline;
+#[cfg(feature = "yahoo")]
+use bin_deadline::{BIN_DEADLINE, output_within};
+
 // ── Helpers ────────────────────────────────────────────────────────────────────
 //
 // The three helpers below (`binary_path`, `split_frontmatter`, `read_report`)
@@ -159,13 +167,14 @@ fn emitted_btc_report_body_has_no_rev_substring() {
 
     let reports_dir = tempfile::tempdir().expect("tempdir");
 
-    let output = Command::new(&bin)
-        .arg("--cache-root")
-        .arg(&cache_root)
-        .arg("--reports-dir")
-        .arg(reports_dir.path())
-        .output()
-        .expect("failed to run run_yahoo_sma");
+    let output = output_within(
+        Command::new(&bin)
+            .arg("--cache-root")
+            .arg(&cache_root)
+            .arg("--reports-dir")
+            .arg(reports_dir.path()),
+        BIN_DEADLINE,
+    );
 
     assert!(
         output.status.success(),
@@ -212,13 +221,14 @@ fn emitted_btc_report_frontmatter_has_revision_sha() {
 
     let reports_dir = tempfile::tempdir().expect("tempdir");
 
-    let output = Command::new(&bin)
-        .arg("--cache-root")
-        .arg(&cache_root)
-        .arg("--reports-dir")
-        .arg(reports_dir.path())
-        .output()
-        .expect("failed to run run_yahoo_sma");
+    let output = output_within(
+        Command::new(&bin)
+            .arg("--cache-root")
+            .arg(&cache_root)
+            .arg("--reports-dir")
+            .arg(reports_dir.path()),
+        BIN_DEADLINE,
+    );
 
     assert!(
         output.status.success(),

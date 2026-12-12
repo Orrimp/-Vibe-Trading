@@ -450,11 +450,12 @@ fn anchor_witness_on_ci_shaped_cache_fails_and_writes_nothing() {
 fn unknown_ticker_exits_nonzero() {
     // R4.3: unknown ticker --ticker FOO-USD must exit non-zero (code 2).
 
-    let output = Command::new(env!("CARGO_BIN_EXE_run_yahoo_sma"))
-        .arg("--ticker")
-        .arg("FOO-USD")
-        .output()
-        .expect("failed to run run_yahoo_sma --ticker FOO-USD");
+    let output = sandbox::bin_deadline::output_within(
+        Command::new(env!("CARGO_BIN_EXE_run_yahoo_sma"))
+            .arg("--ticker")
+            .arg("FOO-USD"),
+        sandbox::bin_deadline::BIN_DEADLINE,
+    );
 
     assert!(
         !output.status.success(),

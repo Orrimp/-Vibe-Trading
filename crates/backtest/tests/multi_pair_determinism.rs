@@ -9,6 +9,12 @@
 
 #![allow(clippy::unwrap_used)]
 
+// bug-log #258: the spawn below waits under one deadline; determinism.rs's T3 admits exactly
+// the next two lines and reads the file.
+#[path = "support/bin_deadline.rs"]
+mod bin_deadline;
+use bin_deadline::{BIN_DEADLINE, output_within};
+
 /// Helper: run the `pairs-2023-zscore-mr` scenario once and return the report body.
 fn run_pairs_scenario_once(scenario: &str) -> String {
     let manifest_dir = env!("CARGO_MANIFEST_DIR");
@@ -35,16 +41,12 @@ fn run_pairs_scenario_once(scenario: &str) -> String {
 
     // bug-log #229: cargo's own build for this invocation (its profile, features and target
     // dir), never a fixed profile path; determinism.rs's `t229_*` scans pin this spawn.
-    let output = std::process::Command::new(env!("CARGO_BIN_EXE_backtest"))
-        .args(["--scenario", scenario, "--seed", "0xC0FFEE"])
-        .current_dir(tmp.path())
-        .output()
-        .unwrap_or_else(|e| {
-            panic!(
-                "bug-log #229: spawn {}: {e}",
-                env!("CARGO_BIN_EXE_backtest")
-            )
-        });
+    let output = output_within(
+        std::process::Command::new(env!("CARGO_BIN_EXE_backtest"))
+            .args(["--scenario", scenario, "--seed", "0xC0FFEE"])
+            .current_dir(tmp.path()),
+        BIN_DEADLINE,
+    );
 
     assert!(
         output.status.success(),

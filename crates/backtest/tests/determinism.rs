@@ -23,6 +23,12 @@ use trading_core::{
     Timeframe, Timestamp, Usdt, Venue,
 };
 
+// bug-log #258: every spawn of `backtest_cmd()` waits under one deadline. T3 admits exactly
+// the next two lines and reads the file.
+#[path = "support/bin_deadline.rs"]
+mod bin_deadline;
+use bin_deadline::{BIN_DEADLINE, output_within};
+
 const SEED: u64 = 0xC0_FFEE;
 
 // ── Inline mini-backtest (same logic as binary, extracted to a function) ──────
@@ -304,11 +310,12 @@ fn t33_report_sha256_deterministic() {
     std::fs::create_dir_all(&reports_dir).expect("create temp reports dir");
 
     let run_backtest = || -> String {
-        let output = backtest_cmd()
-            .args(["--scenario", "btc-2023-1m-sma-cross", "--seed", "0xC0FFEE"])
-            .current_dir(tmp.path())
-            .output()
-            .expect("spawn backtest binary");
+        let output = output_within(
+            backtest_cmd()
+                .args(["--scenario", "btc-2023-1m-sma-cross", "--seed", "0xC0FFEE"])
+                .current_dir(tmp.path()),
+            BIN_DEADLINE,
+        );
         assert!(
             output.status.success(),
             "backtest binary exited non-zero: {}",
@@ -411,6 +418,16 @@ const BINARY_SPAWN_SITES: &[&str] = &[
     "determinism.rs run_realdata_scenario_try",
     "determinism.rs run_scenario_realdata_cwd",
     "multi_pair_determinism.rs run_pairs_scenario_once",
+];
+
+/// bug-log #258: the one file the two determinism targets may pull in, and how: its path under
+/// `tests/`, then its `#[path]` line and its `mod` line, which must be consecutive. T3 reads it
+/// as a third file, so a computed-path spawn in it is a site like any other (it has none: it
+/// runs the `Command` it is handed). Spelled with `concat!` so these lines are not the include.
+const SCANNED_INCLUDE: [&str; 3] = [
+    "support/bin_deadline.rs",
+    concat!("#[", "path = \"support/bin_deadline.rs\"]"),
+    concat!("mod ", "bin_deadline;"),
 ];
 
 /// bug-log #229: the name a line declares as a `fn`, through any visibility (`pub`,
@@ -618,7 +635,9 @@ fn t229_only_build_then_run_helpers_name_a_fixed_profile_path() {
 /// program path in a fn outside `BINARY_SPAWN_SITES` (any spelling of the path, a `join`
 /// chain included); an accessor site not in its exact accessor form; a `Command` alias
 /// (`Command as`); a `Command::new` that is not called where it is named; and a `mod`
-/// declaration or `#[path]` attribute that pulls another file into a target. They do not
+/// declaration or `#[path]` attribute that pulls another file into a target, except
+/// `SCANNED_INCLUDE` as its exact consecutive pair, which the scan reads as a third file
+/// (bug-log #258). They do not
 /// follow a `type` alias, a `<Command>::new(` call, a macro, a path handed to a declared
 /// site, a new computed-path spawn inside a declared builder or parameterised site, or a
 /// spawn in a file they do not read. The dynamic guard is the per-spawn check in
@@ -665,7 +684,12 @@ fn t229_every_spawn_takes_cargos_binary_or_a_builders() {
     let mut seen: std::collections::BTreeSet<String> = std::collections::BTreeSet::new();
     let mut wrong: Vec<String> = Vec::new();
     let mut evasions: Vec<String> = Vec::new();
-    for file in ["determinism.rs", "multi_pair_determinism.rs"] {
+    for file in [
+        "determinism.rs",
+        "multi_pair_determinism.rs",
+        SCANNED_INCLUDE[0],
+    ] {
+        let mut prev = String::new();
         for (f, n, line) in lines_by_fn(&tests_dir.join(file)) {
             let t = line.trim();
             let mut why: Vec<&str> = Vec::new();
@@ -677,13 +701,17 @@ fn t229_every_spawn_takes_cargos_binary_or_a_builders() {
             {
                 why.push("a Command constructor named but not called");
             }
-            if t.contains(path_attr) {
+            if t.contains(path_attr) && t != SCANNED_INCLUDE[1] {
                 why.push("a `path` attribute");
             }
             let code = t.find("//").map_or(t, |at| t[..at].trim_end());
-            if code.ends_with(';') && code.split_whitespace().rev().nth(1) == Some("mod") {
+            if code.ends_with(';')
+                && code.split_whitespace().rev().nth(1) == Some("mod")
+                && !(code == SCANNED_INCLUDE[2] && prev == SCANNED_INCLUDE[1])
+            {
                 why.push("a mod declaration that pulls in another file");
             }
+            prev = t.to_string();
             for reason in why {
                 evasions.push(format!("{file}:{n} fn {f}: {reason}: {t}"));
             }
@@ -830,11 +858,12 @@ fn assert_scenario_deterministic(scenario: &str) {
     seed_baseline_stubs(tmp.path());
 
     let run = || -> String {
-        let output = backtest_cmd()
-            .args(["--scenario", scenario, "--seed", "0xC0FFEE"])
-            .current_dir(tmp.path())
-            .output()
-            .expect("spawn backtest binary");
+        let output = output_within(
+            backtest_cmd()
+                .args(["--scenario", scenario, "--seed", "0xC0FFEE"])
+                .current_dir(tmp.path()),
+            BIN_DEADLINE,
+        );
         assert!(
             output.status.success(),
             "backtest binary exited non-zero for scenario {scenario}: {}",
@@ -934,11 +963,12 @@ fn run_scenario_once(scenario: &str) -> String {
     }
     seed_baseline_stubs(tmp.path());
 
-    let output = backtest_cmd()
-        .args(["--scenario", scenario, "--seed", "0xC0FFEE"])
-        .current_dir(tmp.path())
-        .output()
-        .expect("spawn backtest binary");
+    let output = output_within(
+        backtest_cmd()
+            .args(["--scenario", scenario, "--seed", "0xC0FFEE"])
+            .current_dir(tmp.path()),
+        BIN_DEADLINE,
+    );
 
     assert!(
         output.status.success(),
@@ -2292,13 +2322,13 @@ fn run_scenario_realdata_cwd(scenario: &str) -> String {
     };
 
     let reports = tempfile::tempdir().expect("create reports tempdir");
-    let output = cmd
-        .args(["--scenario", scenario, "--seed", "0xC0FFEE"])
-        .arg("--reports-dir")
-        .arg(reports.path())
-        .current_dir(ws)
-        .output()
-        .expect("spawn backtest binary");
+    let output = output_within(
+        cmd.args(["--scenario", scenario, "--seed", "0xC0FFEE"])
+            .arg("--reports-dir")
+            .arg(reports.path())
+            .current_dir(ws),
+        BIN_DEADLINE,
+    );
 
     let out = String::from_utf8_lossy(&output.stdout).to_string();
     let err = String::from_utf8_lossy(&output.stderr).to_string();

@@ -104,6 +104,68 @@ reproducibility is a property of the data and the engine rather than of the oper
 system — that ground is unchanged and the step simply moved to the canonical leg, but see
 Consequences for what is still **pending** rather than verified.
 
+**D8 — Every leg, and every step that runs cargo, has a ceiling derived from measured times
+(2026-12-12, bug-log `#258`).** Until then nothing in `ci.yml` set `timeout-minutes`, so
+GitHub's default of 360 minutes applied. A hung command held a leg for six hours, and because
+`ci_run_annotated.sh` annotates only after its command returns, a non-admin (logs are 403)
+saw a cancelled job with nothing named.
+
+- *The inputs are measured*: the step timestamps of run `48976307988` (`b01b0536`,
+  2026-12-12, its cache cold after 12 days), read by the orchestrator. Its legs took 114.4 min
+  (windows-latest) and 84.7 (macos-latest); a warm run the same day (`48998533985`,
+  `b2d2f38f`) took 34.8 and 23.3. A ceiling must hold the cold run, so the cold figures are
+  the inputs.
+- *The job*, `build-and-test`: **240**, twice the slowest cold leg (windows-latest, 114.4)
+  rounded up to 30.
+- *Each step whose `run:` invokes cargo* (16 on adoption): twice its slowest cold time on
+  either leg, rounded up to 15. The floor is **60**: twice the cold dependency build
+  (`Build ui (fixtures)`, 23.9 min on windows-latest) rounded up to 15, which any cargo step
+  pays when the cache misses and an earlier step was skipped. A new cargo step takes the
+  floor until it is measured.
+  - On adoption: `Test workspace (non-ui crates)` **150** (69.4 min on windows-latest, 35.8
+    on macos-latest). The other fifteen take the floor, **60**: `Build ui (fixtures)` 23.9
+    (macOS 16.1), `Test ui (non-visual, Windows)` 16.2, `Test ui (full suite, macOS
+    canonical gate)` 7.9, `Clippy (libs + bins)` 7.0, the figure reproduction 6.7, `forecast
+    candle-gated tests` 2.8, `Clippy (ui test targets)` 1.7, the three realdata-gated steps
+    0.9, 0.7 and 1.1, the minimal build 0.9, the yahoo ticker-flag step 4 s, rustfmt 3 s,
+    and the two ui test-target count steps 3 s (macOS) and 5 s (Windows).
+- *The rule*: a ceiling measures no speed. When a leg or step is measured over half its
+  ceiling, raise it, by this derivation, in the commit that records the measurement. On
+  adoption the nearest are the Windows leg (114.4 of 240) and the workspace step (69.4 of
+  150).
+- *Headroom* (REASONED arithmetic): with one step at its ceiling and the others at their cold
+  times, windows-latest ends at about 150 + 45.0 = 195 min and macos-latest at about 150 +
+  48.9 = 199, each under 240.
+- *What it bounds*:
+  - One hang per leg fails its step under the step's name, and the `always()` steps after
+    it still run (REASONED from GitHub's semantics).
+  - Hangs in several steps can sum past 240. GitHub then cancels the job, and whether
+    `always()` steps run after that is unmeasured.
+  - The steps that run no cargo (the governance block, the annotator self-test, the
+    session-log check) have no ceiling; a hang there reaches 240.
+- *At test level*: the 11 spawns of a `CARGO_BIN_EXE_` binary in the `backtest` and
+  `reports` test targets that had no deadline wait at most 1800 s
+  (`crates/backtest/tests/support/bin_deadline.rs`); the one other,
+  `param_sweep_bin_axis_guard.rs:228`, keeps `#238`'s own 300 s `RUN_DEADLINE`. So one hang
+  there is named at its own test. A hang in every spawn under the 1800 s deadline outlasts
+  the workspace step's 150 first, and is named at the step only.
+- *The design's numbers were replaced before adoption.* The `#258` design derived 210 for the
+  job, 105 for the workspace step and a 45 floor from the pre-cache figures written in
+  `ci.yml` (run `42575316185`) and estimates. Run `48976307988` put three of them over their
+  own half rule (the Windows leg 114.4 against 105, the workspace step 69.4 against 52.5,
+  `Build ui` 23.9 against 22.5), so this derivation was re-applied to the measurement.
+- **Enforced by:** `python3 scripts/ci_ceilings_check.py` and `python3
+  scripts/ci_ceilings_check.py --self-test`, in `ci.yml`'s step "Governance — CI ceilings
+  (bug-log #258)" on `macos-latest`. It requires every job to have a ceiling, and every step
+  whose `run:` invokes cargo to have one below its job's. A cargo word in command position
+  counts (`cargo`, `cargo.exe`, `$CARGO`, `${CARGO}`, through a path or a wrapper, whatever
+  follows it). It reads `ci.yml` in its one shape and fails closed: a line under `jobs:` it
+  cannot place is a violation, and so is finding fewer cargo steps than its floor, 16 (the
+  `#258` review round). The values are enforced by the GitHub Actions runner reading
+  `timeout-minutes`; nothing checks the numbers against this derivation. Not in
+  `.githooks/pre-commit`: a deleted ceiling can still be saved after a push, because the run
+  that carries the deletion is red (bug-log `#190`'s split).
+
 ## Alternatives considered
 
 - **Keep three legs** — rejected: the operator asked for the leg gone, and runner-minutes
@@ -163,3 +225,7 @@ Consequences for what is still **pending** rather than verified.
 - 2026-12-12 — amended by the bug-log `#256` fix (no new ADR): D1's dated note puts a step
   whose subject is each leg's own tools on both legs (the annotator self-test) and records
   the Windows steps D1's sentence predates (`#259`'s two, story 2-63's counts).
+- 2026-12-12 — D8 added (bug-log `#258`, no new ADR): ceilings for the leg (240) and the 16
+  steps that run cargo (150 on the workspace tests, 60 on the rest), derived from run
+  `48976307988`'s cold step times, plus the governance step that fails a missing one, reads
+  the file fail-closed and holds a floor of 16 cargo steps. No other step's commands change.

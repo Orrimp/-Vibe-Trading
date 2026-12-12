@@ -20,6 +20,12 @@
 
 use std::process::Command;
 
+// bug-log #258: the spawn below waits under the deadline the backtest test targets share
+// (the cross-crate mount crates/audit/tests/open_positions_at.rs uses).
+#[path = "../../backtest/tests/support/bin_deadline.rs"]
+mod bin_deadline;
+use bin_deadline::{BIN_DEADLINE, output_within};
+
 use audit::{Ledger, bootstrap, journal};
 use reports::{FrozenMarkSource, ReportError, ReportWindow};
 use rust_decimal_macros::dec;
@@ -178,23 +184,26 @@ async fn t814_reconciliation_fail_bin_exits_one() {
     // of crates that build a binary.
     let bin_path = env!("CARGO_BIN_EXE_report");
 
-    let status = Command::new(bin_path)
-        .arg("--period")
-        .arg("7d")
-        .arg("--ledger")
-        .arg(&db_path)
-        .arg("--output")
-        .arg(&out)
-        .arg("--seed")
-        .arg("0xC0FFEE")
-        .status()
-        .expect("spawn report bin");
+    let run = output_within(
+        Command::new(bin_path)
+            .arg("--period")
+            .arg("7d")
+            .arg("--ledger")
+            .arg(&db_path)
+            .arg("--output")
+            .arg(&out)
+            .arg("--seed")
+            .arg("0xC0FFEE"),
+        BIN_DEADLINE,
+    );
+    let status = run.status;
 
     // (d) bin exits 1 per R11.4 / R1.6.
     assert_eq!(
         status.code(),
         Some(1),
-        "bin should exit 1 on reconciliation failure, got {status:?}"
+        "bin should exit 1 on reconciliation failure, got {status:?}\nstderr:\n{}",
+        String::from_utf8_lossy(&run.stderr)
     );
 
     // The bin still wrote the markdown and the sibling JSON before

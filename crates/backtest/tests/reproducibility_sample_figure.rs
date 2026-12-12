@@ -37,6 +37,12 @@
 use std::path::PathBuf;
 use std::process::Command;
 
+// bug-log #258: the spawn of the bin below waits under the deadline the backtest test targets
+// share.
+#[path = "support/bin_deadline.rs"]
+mod bin_deadline;
+use bin_deadline::{BIN_DEADLINE, output_within};
+
 /// The body-SHA `evidence/anchors.toml` pins for `btc-yahoo-2024-1d-sma-cross`
 /// (version `lab-yahoo-realdata-v0.1.1`, locked 2026-05-28).
 ///
@@ -61,18 +67,27 @@ fn the_sample_corpus_reproduces_the_anchored_figure() {
     let root = repo_root();
     let out = tempfile::tempdir().expect("temp report dir");
 
-    let status = Command::new(env!("CARGO_BIN_EXE_run_yahoo_sma"))
-        .current_dir(&root)
-        .args([
-            "--cache-root",
-            "data/yahoo-sample",
-            "--ticker",
-            "BTC-USD",
-            "--reports-dir",
-        ])
-        .arg(out.path())
-        .status()
-        .expect("run_yahoo_sma must be runnable");
+    let run = output_within(
+        Command::new(env!("CARGO_BIN_EXE_run_yahoo_sma"))
+            .current_dir(&root)
+            .args([
+                "--cache-root",
+                "data/yahoo-sample",
+                "--ticker",
+                "BTC-USD",
+                "--reports-dir",
+            ])
+            .arg(out.path()),
+        BIN_DEADLINE,
+    );
+    // bug-log #258: the bin's output, inherited before the deadline, is captured now; it is
+    // replayed here so a red run still shows it (libtest prints it with the failure).
+    eprint!(
+        "{}{}",
+        String::from_utf8_lossy(&run.stdout),
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let status = run.status;
     assert!(status.success(), "run_yahoo_sma exited with {status}");
 
     let report = std::fs::read_dir(out.path())

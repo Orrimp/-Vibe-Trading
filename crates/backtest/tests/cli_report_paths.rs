@@ -36,6 +36,7 @@ use backtest::cli_paths::{
 // bug-log #227: the snapshot walker and the workspace root live in one shared copy.
 #[path = "support/sandbox.rs"]
 mod sandbox;
+use sandbox::bin_deadline::{BIN_DEADLINE, output_within};
 use sandbox::{snapshot, workspace_root};
 
 /// Rows in `BASELINE_DECLARATIONS` at the fix (2026-11-24): btc-2024-h1-sma-cross,
@@ -278,11 +279,12 @@ fn sandbox(with_stub: bool) -> tempfile::TempDir {
 }
 
 fn run_bin(cwd: &Path) -> std::process::Output {
-    Command::new(env!("CARGO_BIN_EXE_backtest"))
-        .args(["--scenario", H1_SCENARIO, "--seed", "0xC0FFEE"])
-        .current_dir(cwd)
-        .output()
-        .expect("spawn backtest")
+    output_within(
+        Command::new(env!("CARGO_BIN_EXE_backtest"))
+            .args(["--scenario", H1_SCENARIO, "--seed", "0xC0FFEE"])
+            .current_dir(cwd),
+        BIN_DEADLINE,
+    )
 }
 
 /// W1 — with no `--reports-dir`, the bin writes under `backtest-runs/`, names
