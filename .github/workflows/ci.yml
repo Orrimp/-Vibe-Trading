@@ -633,6 +633,31 @@ jobs:
         shell: bash
         run: scripts/ci_run_annotated.sh "workspace" cargo test --workspace --exclude ui --no-fail-fast
 
+      # ── Both legs: the annotator's own matchers (bug-log #256) ──────────────
+      # A non-admin reads a red step only through the `::error::` lines
+      # `scripts/ci_run_annotated.sh` prints (logs are 403 here). This job's
+      # CARGO_TERM_COLOR: always makes cargo and rustc colour their lines, and until
+      # bug-log #256 a coloured build error matched nothing, so a compile failure was
+      # annotated with its summary line only. The matchers now read the log with its
+      # escapes stripped, under LC_ALL=C. The self-test runs the script itself on
+      # fixture logs, coloured and plain, and compares every annotation with a
+      # declared list. It prints one `::error::` per failing probe plus a summary
+      # `::error::`, or `SELF-TEST PASS` and one `::notice::` with the probe count,
+      # whether its bad-byte probe is armed on this leg, and the bash and sed that
+      # ran. The step requires that PASS line: a script without the self-test
+      # answers `--self-test` with exit 0 and no output (measured on the pre-#256
+      # script), so the exit code alone could not fail (bug-log #187). Both legs,
+      # because the subject is each leg's sed, grep, awk and sort (BSD on macOS, GNU
+      # under Git Bash on Windows): ADR-0102 D1, as amended by bug-log #256. No compile.
+      # `always()`, and after the workspace test step rather than before it: that
+      # step has no `if:`, so a red step ahead of it would skip it.
+      - name: "ci_run_annotated.sh self-test (bug-log #256)"
+        if: always()
+        shell: bash
+        run: |
+          scripts/ci_run_annotated.sh --self-test | tee "$RUNNER_TEMP/annotator-self-test.out"
+          grep -qx 'SELF-TEST PASS' "$RUNNER_TEMP/annotator-self-test.out" || { echo "::error title=ci_run_annotated.sh self-test (bug-log #256)::no SELF-TEST PASS line: the script ran no self-test, so this step measured nothing (bug-log #187)"; exit 1; }
+
       # Story 6-12 — the reproducibility sample. The ONE real-data figure in this
       # repo that a second party can reproduce from a fresh clone.
       #
@@ -861,7 +886,7 @@ jobs:
       #
       # The verdict is this step's own. It reads the two logs ci_run_annotated.sh tees to,
       # `$RUNNER_TEMP/ci-annotated-<label>.log`, and never leans on that script's `^error`
-      # build-error matcher, which cannot see coloured lines (bug-log #256). ANSI escapes are
+      # build-error matcher (blind to coloured lines until bug-log #256). ANSI escapes are
       # stripped before matching, so the checks hold under this job's CARGO_TERM_COLOR. A
       # missing or empty log is an error, not a zero: a run that captured nothing measured
       # nothing (bug-log #187). The listing runs first, and a count other than 4 stops the

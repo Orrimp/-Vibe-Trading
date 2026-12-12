@@ -5,6 +5,7 @@ status: accepted
 date: 2026-11-10
 supersedes: none
 superseded-by: none
+updated: 2026-12-12
 ---
 
 # ADR-0102: The verification envelope is two legs, and Linux is now unbuilt anywhere
@@ -37,6 +38,17 @@ macOS 59.4, Windows 82.5.
 It runs the full `cargo test -p ui` including all 56 visual baselines, every repo-governance
 gate, and every feature-gated cargo invocation whose subject is the *code* rather than the
 operating system. Windows runs build + non-visual `cargo test -p ui` + the workspace tests.
+
+*Amendment 2026-12-12 (bug-log `#256`), to D1.* A step whose subject is each leg's own tools,
+not the code, runs on **both** legs, because the canonical leg cannot measure the other
+leg's tools. The instance is `ci_run_annotated.sh self-test (bug-log #256)` (`if: always()`,
+no OS condition, after `Test workspace (non-ui crates)`): `scripts/ci_run_annotated.sh`
+annotates every red cargo step through the leg's `sed`, `grep`, `awk` and `sort`, BSD on
+macOS and GNU under Git Bash on Windows. With it the Windows leg runs: build, the workspace
+tests, the annotator self-test, the `#259` session-log redirect and check (both legs since
+`4bfbb71a`), the non-visual `cargo test -p ui`, and story 2-63's Windows test-target counts
+(since `408fb46e`). D1's sentence above predates the `#259` steps and the 2-63 counts and
+was not updated when they landed; this note records them rather than rewriting D1.
 
 **D2 — Nine steps were re-homed to macOS; three died, and the reasons live in `ci.yml`
 itself, not only in a diff.** The three: `Install Linux system deps` (apt + xvfb — nothing
@@ -148,3 +160,6 @@ Consequences for what is still **pending** rather than verified.
 - 2026-11-10 (same day, later) — the Consequences section's *"pending, not verified"* bullet
   **resolved against run `42762269706`**: `macos-latest` 19/19, zero failures, the ADR-0097
   figure reproduction among them. No decision changed; an unknown became a measurement.
+- 2026-12-12 — amended by the bug-log `#256` fix (no new ADR): D1's dated note puts a step
+  whose subject is each leg's own tools on both legs (the annotator self-test) and records
+  the Windows steps D1's sentence predates (`#259`'s two, story 2-63's counts).
