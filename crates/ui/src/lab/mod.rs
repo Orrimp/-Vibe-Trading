@@ -46,7 +46,8 @@ pub mod state;
 pub mod trainer;
 /// cockpit-activity-status-bar T-D-N9 / bug-log `#263` — the binary's `Training` activity:
 /// handed the handle `spawn_training_run` started, then ticked, cancelled or ended by the
-/// exit status. Gated behind `live` because the handle is `agent`'s.
+/// exit status, or, for a spawn that fails, ended `Failed` by `end_failed_launch` (bug-log
+/// `#283`). Gated behind `live` because the handle is `agent`'s.
 #[cfg(feature = "live")]
 pub mod training_activity;
 /// cockpit-training-pressed-wiring v0.1.0 T-D-N3 — TrainingLogRecipe subscription.

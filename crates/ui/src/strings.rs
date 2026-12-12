@@ -317,6 +317,15 @@ pub fn fmt_training_exit_code_reason(code: i32) -> String {
 /// by a signal, on Unix (bug-log `#263`).
 pub const TRAINING_EXIT_SIGNAL_REASON: &str = "train_tcn was stopped by a signal";
 
+/// The `Training` activity's `Failed` reason when `train_tcn` cannot be launched (bug-log
+/// `#283`; `lab::training_activity::end_failed_launch`): the spawn error, which the binary's
+/// "Training failed to launch" toast also shows. Not drawn: the tape draws the kind label
+/// [`ACTIVITY_KIND_TRAINING_LABEL`].
+#[must_use]
+pub fn fmt_training_launch_failed_reason(error: &str) -> String {
+    format!("train_tcn failed to launch: {error}")
+}
+
 // ── Activity tape — audit-ledger-writes producer (cockpit-activity-audit-ledger-producer v0.1.0) ──
 //
 // R-NR.4: all operator-visible strings live here; zero inline literals in widgets.

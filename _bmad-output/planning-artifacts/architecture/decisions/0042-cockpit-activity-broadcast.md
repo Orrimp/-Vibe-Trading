@@ -467,3 +467,29 @@ approach because:
   `scripts/ci_test_target_counts.py` (14 on both legs; 6 on macOS, 0 on
   Windows). D1.1–D1.5 unchanged; the tape and the widget unchanged; UI-only;
   anchors 119/119.
+- 2026-12-12 (bug-log `#283` fix): amendment — what a Training launch that
+  fails ends with. D1.3's `Failed` outcome for the binary's `Training`
+  producer now also covers its launch: when the OS refuses
+  `ui::lab::trainer::spawn_training_run`'s spawn of `train_tcn` (the binary
+  missing or not executable), the `Training` activity it started before the
+  spawn ends `Failed("train_tcn failed to launch: <the spawn error>")` before
+  the call returns its `Err`. The reason comes from
+  `strings::fmt_training_launch_failed_reason`, applied by
+  `ui::lab::training_activity::end_failed_launch`. So the tape holds a red
+  `Training` row for 3 s beside the binary's "Training failed to launch"
+  toast. Before this fix the spawn's `?` dropped the handle and Drop ended it
+  `Success` (D1.3's default): the bus recorded a launch that never ran as a
+  run that succeeded, and the bar drew nothing. A spawn that succeeds is
+  unchanged (`Start`, then `TrainingActivity::hold`), and a call with no
+  runtime handle still returns before any `Start` (unreachable from the
+  binary; pinned as emitting nothing). The reason is pinned at the event
+  layer and is not drawn (the tape draws the kind label; bug-log `#295`).
+  ADR-0034 D10's launch-failure paragraph (an `Err` naming the paths tried,
+  shown in the status strip, and a `cargo run` tier) predates the toast and
+  is not amended here; its drift is bug-log `#297`, filed with this fix.
+  Enforced by: ci.yml's `cargo test -p ui` steps (both legs; the pixel
+  target on the macOS leg only), through `tests/activity_tape_training_run.rs`
+  (L0-L2) and `tests/training_exit_render.rs` (T5, T6, AD-10, macOS); the
+  counts are declared in `scripts/ci_test_target_counts.py` (17 on both legs;
+  8 on macOS, 0 on Windows). D1.1–D1.5 unchanged; the tape and the widget
+  unchanged; UI-only; anchors 119/119.

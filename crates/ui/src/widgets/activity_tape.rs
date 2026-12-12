@@ -62,7 +62,7 @@ const MODE: ThemeMode = ThemeMode::Dark;
 pub fn view(tape: &ActivityTape) -> crate::Element<'_> {
     // CLOCK-OK: kept out of every byte baseline by a CONDITION, re-verified
     // 2026-11-24 (bug-log `#217`, then `#215`), then 2026-11-29 (`#224`), then
-    // 2026-12-12 (`#263`; first verified 2026-11-10, `#190`).
+    // 2026-12-12 (`#263`, then `#283`; first verified 2026-11-10, `#190`).
     // The tape's mutators are `ActivityTape::apply`, called from the
     // `ActivityEventReceived` arm of `state::update` (and from unit tests and
     // the bench), and `apply_at`, called from `apply` and from tests; `purge`
@@ -99,7 +99,12 @@ pub fn view(tape: &ActivityTape) -> crate::Element<'_> {
     //   binary's `Training` row after a non-zero exit) is stamped with the wall
     //   clock the same way, and it is only counted. It byte-compares only X0's
     //   EMPTY status bar against E's (a `Success` row is dropped at once) and
-    //   the Train panel's controls band, which draws no time.
+    //   the Train panel's controls band, which draws no time. Since bug-log
+    //   `#283` it also renders two launch frames: L1's failed row is
+    //   wall-clock-stamped the same way and only counted (beside the launch's
+    //   Danger toast, which draws no time); L0 may draw an in-flight row past
+    //   the 200 ms floor, of which only the `DOWN_500` count (0) is read. No
+    //   byte comparison is added.
     //
     // ⚠️ THE CONDITION, NOT THE CALL, IS WHAT MAKES THIS SAFE. The label renders
     // `format_elapsed(now.saturating_duration_since(state.started_at))` INTO

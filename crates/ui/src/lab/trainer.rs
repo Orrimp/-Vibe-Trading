@@ -19,6 +19,10 @@
 //!                                       └──> Message::TrainingExited(status)
 //! ```
 //!
+//! A spawn that fails ends the `Training` activity started before it `Failed` with the spawn
+//! error, through `training_activity::end_failed_launch`, before `spawn_training_run` returns
+//! the `Err` (bug-log `#283`).
+//!
 //! The `TrainingHandle` is the run's kill switch (bug-log `#263`): the child lives in the
 //! run's waiter task, which awaits it. Dropping the handle wakes the waiter, which kills the
 //! child (`start_kill`: SIGKILL on Unix, `TerminateProcess` on Windows), reaps it and posts no
@@ -38,6 +42,10 @@ pub use super::runner::{RunCancelHandle, RunCancelReceiver, cancellation_pair};
 // under the `live` feature gate (activity types live in the `agent` crate).
 #[cfg(feature = "live")]
 use agent::activity::{ActivityHandle, ActivityKind, ActivitySender};
+
+// bug-log #283: a failed spawn's activity ends in the module that applies the run's outcomes.
+#[cfg(feature = "live")]
+use crate::lab::training_activity::end_failed_launch;
 
 // ── Log-line type ──────────────────────────────────────────────────────────────
 
@@ -282,15 +290,20 @@ fn resolve_output_dir() -> std::path::PathBuf {
 /// child's lines, then its exit, arrive on `line_tx` ([`spawn_training_child`]).
 ///
 /// Returns `Err(SmolStr)` if the subprocess cannot be spawned (binary missing,
-/// permissions error, etc.).
+/// permissions error, etc.); the `Training` activity it started has then already ended
+/// `Failed` with that error (bug-log `#283`). With no runtime handle it returns `Err` before
+/// it starts any activity.
 ///
 /// **cockpit-activity-status-bar T-D-N9:** `activity_sender` is `Some` when
 /// the bus is available. When present, a `Training` `ActivityHandle` is started
-/// before the subprocess spawn and returned to the caller. Label:
-/// `"Train <binary> · running"`.
+/// before the subprocess spawn. A spawn that succeeds returns it to the caller; one that
+/// fails ends it `Failed` through `lab::training_activity::end_failed_launch` before the
+/// `Err` returns (bug-log `#283`: the spawn's `?` used to drop it, and Drop ends `Success`).
+/// Label: `"Train <binary> · running"`.
 ///
 /// # Errors
-/// Returns `Err` if `tokio::process::Command::spawn()` fails.
+/// Returns `Err` if there is no runtime handle, or if `tokio::process::Command::spawn()`
+/// fails.
 #[cfg(feature = "live")]
 #[allow(clippy::needless_pass_by_value)] // activity_sender ownership is part of the public API contract
 pub fn spawn_training_run(
@@ -308,8 +321,10 @@ pub fn spawn_training_run(
 
     // T-D-N9 — cockpit-activity-status-bar Training producer wiring.
     // Start the activity handle BEFORE the subprocess spawn (approach A).
-    // Label: "Train <binary-name> · running". The handle is returned to
-    // the caller (iced side) to tick/end on audit-DB poll events.
+    // Label: "Train <binary-name> · running". A spawn that succeeds returns
+    // the handle to the caller (iced side), which hands it to
+    // `TrainingActivity::hold`; one that fails ends it at the spawn below
+    // (bug-log #283).
     let training_label = format!(
         "Train {} · running",
         cfg.binary_path
@@ -346,8 +361,18 @@ pub fn spawn_training_run(
 
     let mut cmd = tokio::process::Command::new(&cfg.binary_path);
     cmd.args(&args);
-    let training = spawn_training_child(handle, &mut cmd, line_tx)?;
-    Ok((training, activity_handle))
+    // bug-log #283: a spawn the OS refuses ends the activity started above `Failed` with the
+    // spawn error before the `Err` returns. A `?` here dropped the handle, and Drop ends it
+    // `Success` (ADR-0042 D1.3). Nothing between the Start and this match can fail.
+    match spawn_training_child(handle, &mut cmd, line_tx) {
+        Ok(training) => Ok((training, activity_handle)),
+        Err(e) => {
+            if let Some(failed) = activity_handle {
+                end_failed_launch(failed, &e);
+            }
+            Err(e)
+        }
+    }
 }
 
 /// Spawn `cmd` as a training run's child (bug-log `#263`; ADR-0034 § Changelog): stdout and

@@ -22,6 +22,10 @@
 //!   end by the exit status (`training_exit_outcome`: 0 → `Success`, non-zero →
 //!   `Failed("train_tcn exited with code <n>")`), one End per run;
 //! - `ui::state::update`, whose `TrainingExited` arm clears `training_inflight`;
+//! - and, since bug-log `#283`, a launch that fails (L1: the production spawn of a missing
+//!   binary, whose `Err` arm ends the activity it started through
+//!   `ui::lab::training_activity::end_failed_launch`) and one with no runtime (L2), beside the
+//!   launch that spawns (L0);
 //! - and, at the source level (W1), the binary's two calls into `TrainingActivity`.
 //!
 //! ## The stub children
@@ -56,12 +60,16 @@
 //! | E3 `the_production_spawn_posts_its_childs_exit_after_its_stderr` | `spawn_training_run` (`#190` wiring) | libtest's `Unrecognized option` line before `TrainingExited(101)`, last; `[End(Failed(code 101))]` |
 //! | K1 `dropping_the_training_handle_kills_the_child_and_posts_no_exit` | stub `"hold"`; the handle dropped | the channel closes with no `Exited` (`#187`) |
 //! | K2 `a_held_child_that_exits_posts_its_exit_last` | stub `"hold"`; its stdin dropped (K1's twin) | the marker, then `Exited(0)`, last |
+//! | L0 `a_training_launch_that_spawns_starts_its_activity_and_holds_it` | `spawn_training_run` of the libtest stub, then `hold` (L1's twin, only the binary differs; L2's twin, only the runtime differs) | `[Start(Training, <label>)]`; the hold ends nothing; the activity is held |
+//! | L1 `a_training_launch_that_cannot_spawn_ends_its_activity_failed_once` | `spawn_training_run` of `<tempdir>/train_tcn`, which does not exist (`#283`) | `Err`; `[Start(Training, "Train train_tcn · running"), End(Failed("train_tcn failed to launch: <that Err>"))]`, one End; then, the runtime, the result and the directory dropped, `[]` (`#187`) |
+//! | L2 `a_training_launch_without_a_runtime_starts_no_activity` | `spawn_training_run` with no runtime handle (`#283`) | `Err`; `[]` (`#187`: the refusal writes nothing) |
 //! | W1 `the_binary_drives_its_training_activity_through_the_ui_type` | `bin/cockpit_live.rs`'s source | `observe(&msg)` once, straight-line to `update`; `hold(activity_handle)` once; no handle of its own |
 //! | `stub_child_is_rejected_by_libtest` | — | the 101 E3 relies on, measured on each leg |
 //! | `training_stub::training_stub_child` (`#[ignore]`) | — | the stub child |
 //!
-//! Every wait has a deadline (`recv_timeout`, bug-log `#258`). The `Start` of A5, A6, E1 and E2
-//! is the test's own (`HARNESS:`); a `HARNESS:` precondition never counts an End, a
+//! Every wait has a deadline (`recv_timeout`, bug-log `#258`); the L tests wait on nothing (a
+//! broadcast send is synchronous). The `Start` of A5, A6, E1 and E2 is the test's own
+//! (`HARNESS:`); a `HARNESS:` precondition never counts an End, a
 //! `TrainingExited` or a relayed line, because those are the subject.
 //!
 //! **Clock.** `stub_child_is_rejected_by_libtest`'s 5 s watchdog reads `Instant::now()` (the
@@ -72,8 +80,10 @@
 //!
 //! ## Windows
 //!
-//! No test item here has an OS cfg; `scripts/ci_test_target_counts.py` declares 14 on both
-//! legs. E1-E3, K1 and K2 run real children there (`std::process::exit`, `std::io::pipe`,
+//! No test item here has an OS cfg; `scripts/ci_test_target_counts.py` declares 17 on both
+//! legs. L0 spawns the libtest stub (as E3 does), L1 attempts a spawn the OS refuses (neither
+//! `train_tcn` nor `train_tcn.exe` exists in a fresh temporary directory; its OS text is never a
+//! literal), and L2 spawns nothing. E1-E3, K1 and K2 run real children there (`std::process::exit`, `std::io::pipe`,
 //! `TerminateProcess`): REASONED portable; that they pass there is measured only by a red one
 //! writing an annotation (run logs are 403).
 //!
@@ -127,6 +137,42 @@
 //! Not pinned (recorded): `biased;` (no deterministic test makes both branches ready);
 //! `.kill_on_drop(true);` (no test shuts the runtime down mid-run); the `Err` branch of
 //! `wait()` (no portable way to make it fail).
+//!
+//! Since bug-log `#283`, T263-P20's OLD text is `spawn_training_child(handle, &mut cmd,
+//! line_tx)` (the `?` became a `match`); its red set is re-observed in the `#283` table below.
+//!
+//! ## T-T4 falsification probe table (bug-log `#283`)
+//!
+//! Same protocol as `#263`'s. Run (i) is `cargo test -p ui --lib -- strings::tests
+//! lab::trainer::tests lab::training_log::tests`; run (ii) as `#263`'s; T224-P14 adds `--test
+//! activity_tape_lab_run --test lab_run_activity_render`. w1, w3 and w5 are the wiring tests
+//! `training_pressed_dispatches_spawn`, `double_press_is_inert` and
+//! `spawn_failure_surfaces_toast`; T5, T6 are `training_exit_render.rs`'s. The red column is
+//! what was OBSERVED on 2026-12-12 (each probe restored byte-identical); the bug-log's `#283`
+//! entry holds the declared and observed sets.
+//!
+//! | probe | where | OLD → NEW | red |
+//! |---|---|---|---|
+//! | T283-P1 | `spawn_training_run`, the spawn's `Err` arm | `end_failed_launch(failed, &e);` → `drop(failed);` | L1, T5 (w5 stays green: it reads no bus) |
+//! | T283-P2 | `end_failed_launch` | `end_activity(launch, ActivityOutcome::Failed(reason));` → `…(launch, ActivityOutcome::Cancelled);` | L1, T5 |
+//! | T283-P3 | `strings.rs` | `format!("train_tcn failed to launch: {error}")` → `format!("{error}")` | L1 (T5 stays green: the reason is not drawn) |
+//! | T283-P4 | `spawn_training_run`, the runtime check | `let Some(handle) = rt_handle else {` → the same, then a `Training` `Start` dropped at once | L2 |
+//! | T283-P5 | `spawn_training_run`, the spawn's `Ok` arm | `Ok(training) => Ok((training, activity_handle)),` → the handle ended through `end_failed_launch(h, "")` and `None` returned | L0, A1-A4, E3, w1, T6 |
+//! | T283-H1 | T5 | `let failed = shot(launched(missing));` → `…launched(PathBuf::from(SPAWNABLE))…` | T5 |
+//! | T283-H2 | `launched`'s closure | `update(&mut cockpit, Message::ActivityEventReceived(applied));` → `let _ = applied;` | T5 (T6 stays green: the residual its CONTROLS clause covers) |
+//! | T283-H3 | `launched`'s closure | `cockpit.lab_state.training_inflight = handle.take();` → `let _ = handle.take();` | T6 |
+//! | E3-TR-P1 (re-run) | `spawn_training_run` | `ActivityKind::Training` → `ActivityKind::LabRun` | A1-A4, E3, w3, L0, L1 |
+//! | T263-P14 (re-run) | `is_active` | `self.handle.is_some()` → `false` | A1-A4, E3, w1, L0 |
+//! | T263-P15 (re-run) | `hold` | `self.handle = handle;` → `drop(handle);` | A1-A6, E1-E3, w1, T1, L0 |
+//! | T263-P20 (re-located) | `spawn_training_run` | `spawn_training_child(handle, &mut cmd, line_tx)` → `…(handle, &mut cmd, std::sync::mpsc::sync_channel(1).0)` | E3 |
+//! | T224-P14 (re-run) | `run_activity::end_activity` | `ActivityOutcome::Failed(reason) => handle.fail(reason),` → `ActivityOutcome::Failed(_) => {}` | `activity_tape_lab_run` A2, A4, A9; `lab_run_activity_render` L2; L1, T5; and, not declared by the design, A2, A4, E2, E3, T1 (since `#263` a non-zero exit also ends through `end_activity`) |
+//! | T263-H2 (re-run) | `training_exit_render.rs`, STATUS | `top: H - BAR_H` → `top: H` | T4, T1, T5 |
+//! | T263-H4 (re-run) | `training_exit_render.rs`, CONTROLS | `Band { top: CONTROLS_TOP, rows: CONTROLS_ROWS }` → `Band { top: LOG_TOP, rows: LOG_ROWS }` | T4, T3, T1, T2, T6 |
+//!
+//! Not pinned (recorded): the OS part of the spawn error (pinned only as the `Err` the same call
+//! returned); a fallible step added later between the `Start` and the spawn's `match` (no test
+//! can drive a step that does not exist; the comment at the `match` names the hazard); a panic
+//! inside the launch (ADR-0042 D1.3's own branch).
 
 #![cfg(feature = "live")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -737,6 +783,139 @@ fn a_held_child_that_exits_posts_its_exit_last() {
         ),
     );
     k.assert("K2 (bug-log #263): a held child that exits posts its exit last");
+}
+
+// ── L — the launch (bug-log `#283`) ──────────────────────────────────────────────
+
+/// What `spawn_training_run` returns.
+type Launched = Result<(TrainingHandle, Option<agent::ActivityHandle>), SmolStr>;
+
+/// The `Failed` reason a launch the OS refuses ends its activity with: the literal prefix, then
+/// the `Err` the same call returned (the spawn error, which the binary's toast also shows).
+fn launch_failed(error: &str) -> Ph {
+    Ph::Failed(format!("train_tcn failed to launch: {error}"))
+}
+
+/// The PRODUCTION `spawn_training_run` of `cfg` on `rt` (or on no runtime) with the tape's bus.
+/// Returns the call's result and every event it sent: a broadcast send is synchronous, so what
+/// the call sent is on the tape when it returns.
+fn launch(
+    rt: Option<&tokio::runtime::Runtime>,
+    tape: &mut Tape,
+    cfg: &TrainingConfig,
+) -> (Launched, Vec<Ph>) {
+    let (_cancel, cancel_rx) = cancellation_pair();
+    let (line_tx, _line_rx) = std::sync::mpsc::sync_channel::<TrainingOutput>(256);
+    let launched = spawn_training_run(
+        rt.map(tokio::runtime::Runtime::handle),
+        cfg,
+        cancel_rx,
+        line_tx,
+        Some(tape.bus.activity()),
+    );
+    (launched, tape.drain())
+}
+
+/// L0 (bug-log `#283`; L1's twin, only the binary differs; L2's twin, only the runtime
+/// differs) — a launch that spawns starts its `Training` activity, ends nothing, and the
+/// handle it returns is held by the PRODUCTION `TrainingActivity::hold`.
+#[test]
+fn a_training_launch_that_spawns_starts_its_activity_and_holds_it() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let mut tape = Tape::new();
+    let mut k = Clauses::default();
+    let (launched, events) = launch(Some(&rt), &mut tape, &stub_training_config());
+    let Ok((handle, activity)) = launched else {
+        panic!("HARNESS: a launch of the libtest stub spawns")
+    };
+    k.check(
+        events == [Ph::Start(ActivityKind::Training, expected_training_label())],
+        format!(
+            "the launch sent exactly [Start(Training, {:?})]: {events:?}",
+            expected_training_label()
+        ),
+    );
+    let mut act = TrainingActivity::default();
+    act.hold(activity);
+    let held = tape.drain();
+    k.check(held.is_empty(), format!("the hold ends nothing: {held:?}"));
+    k.check(
+        act.is_active(),
+        "the launched run's activity is held after hold".to_owned(),
+    );
+    drop(handle);
+    k.assert("L0 (bug-log #283): a Training launch that spawns starts its activity and holds it");
+}
+
+/// L1 (bug-log `#283`) — a launch the OS refuses (the binary does not exist) ends the
+/// `Training` activity it started `Failed` with the spawn error, exactly once, before the call
+/// returns its `Err`. Before the fix the spawn's `?` dropped the handle and Drop ended it
+/// `Success`. Then the runtime, the result and the directory are dropped and the tape is read
+/// again: nothing more is ever sent (`#187`).
+#[test]
+fn a_training_launch_that_cannot_spawn_ends_its_activity_failed_once() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let dir = tempfile::tempdir().expect("HARNESS: a fresh temporary directory");
+    let missing = dir.path().join("train_tcn");
+    assert!(
+        !missing.exists(),
+        "HARNESS: {} must not exist",
+        missing.display()
+    );
+    let cfg = TrainingConfig {
+        binary_path: missing,
+        ..stub_training_config()
+    };
+    let mut tape = Tape::new();
+    let mut k = Clauses::default();
+    let (launched, events) = launch(Some(&rt), &mut tape, &cfg);
+    let Err(error) = launched else {
+        panic!("HARNESS: a launch of a missing binary returns Err")
+    };
+    let want = [
+        Ph::Start(
+            ActivityKind::Training,
+            "Train train_tcn · running".to_owned(),
+        ),
+        launch_failed(&error),
+    ];
+    k.check(
+        events == want,
+        format!(
+            "the launch sent exactly one Start and one End, Failed: want {want:?}, got {events:?}"
+        ),
+    );
+    drop(rt);
+    drop(error);
+    drop(dir);
+    let later = tape.drain();
+    k.check(
+        later.is_empty(),
+        format!("nothing more is sent once the runtime, the result and the directory are gone: {later:?}"),
+    );
+    k.assert(
+        "L1 (bug-log #283): a Training launch that cannot spawn ends its activity Failed with the \
+         spawn error, once",
+    );
+}
+
+/// L2 (bug-log `#283`, `#187`: the refusal writes nothing; L0's twin, only the runtime
+/// differs) — a launch with no runtime handle returns `Err` before it starts any activity.
+/// Its text is not a literal here (bug-log `#288` will move it).
+#[test]
+fn a_training_launch_without_a_runtime_starts_no_activity() {
+    let mut tape = Tape::new();
+    let mut k = Clauses::default();
+    let (launched, events) = launch(None, &mut tape, &stub_training_config());
+    k.check(
+        launched.is_err(),
+        "a launch with no runtime handle returns Err".to_owned(),
+    );
+    k.check(
+        events.is_empty(),
+        format!("a launch with no runtime handle sends nothing: {events:?}"),
+    );
+    k.assert("L2 (bug-log #283): a Training launch without a runtime starts no activity");
 }
 
 // ── W1 — the binary's wiring ─────────────────────────────────────────────────────

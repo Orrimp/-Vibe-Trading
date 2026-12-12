@@ -1,7 +1,10 @@
 //! bug-log `#263` — what a training run's natural exit draws, at the rendered-PIXEL layer
 //! (AD-10): a failed run draws a red `Training` row in the status bar, and either exit returns
 //! the Train panel to Train (no Cancel). Before `#263` nothing posted `TrainingExited`, so the
-//! panel kept Cancel and the row stayed in flight until Cancel was pressed.
+//! panel kept Cancel and the row stayed in flight until Cancel was pressed. Since bug-log
+//! `#283` it also renders what a training LAUNCH draws: a launch the OS refuses draws a red
+//! `Training` row beside the binary's Danger toast (before `#283` the launch's activity ended
+//! `Success` and the bar drew nothing), and a launch that spawns draws none.
 //!
 //! ## What this file drives
 //!
@@ -31,6 +34,19 @@
 //!   the screenshot, and the handle drops with the program, which kills the child);
 //! - **X0** = `replayed("0")`; **X1** = `replayed("1")`.
 //!
+//! **The launch frames (bug-log `#283`).** `launched(binary)` runs the PRODUCTION
+//! `spawn_training_run` of `binary` with a real bus (and, on `Ok`, the PRODUCTION
+//! `TrainingActivity::hold`), reads the launch's events while the activity is held, then builds
+//! the state the binary's `TrainingPressed` leaves inside `program_from_build`: `lab_idle()`
+//! holding the run's handle (the `Ok` arm), or with the binary's Danger toast queued through
+//! the production `update` (the `Err` arm; a copy of its literal, as the wiring sim's), then the
+//! events as `ActivityEventReceived`, as `ActivityRecipe` delivers them.
+//! - **L0** = `launched("/usr/bin/true")` ([`SPAWNABLE`]): the run held, its `[Start]` applied;
+//! - **L1** = `launched(<tempdir>/train_tcn)`, a binary that does not exist: no run held, the
+//!   Danger toast queued, the launch's `[Start, End(Failed)]` applied. The toast's stripe is
+//!   `DOWN_500`, T5's own classifier, and lies above the STATUS band: on HEAD `90d29a0d`'s code
+//!   this frame drew the toast and no row, and its STATUS band was E's (0 / 803 / 0, measured).
+//!
 //! **The bands** (measured by the `#[ignore]` `measure` on 2026-12-12, macOS dev box, HEAD
 //! `f5772fd2` plus this fix; ADR-0092's rule after bug-log `#96`: a band is stated with the
 //! render it came from). All start at the end of the 180 px sidebar and run to the right edge:
@@ -53,9 +69,18 @@
 //! | R | 0 / 803 / 0 | 100 / 1191 / 1746 ("Training…" and Cancel) | 611 / 0 |
 //! | X0 | 0 / 803 / 0 | 0 / 1158 / 0 | 1921 / 3881 |
 //! | X1 | 55 / 1003 / 936 (a red "Training" row) | 0 / 1158 / 0 | 1921 / 3881 |
+//! | L0 (`#283`) | 0 / — / — (timing-dependent; 803 / 0 in each of three runs) | 100 / 1191 / 1746 (R's: "Training…" and Cancel) | 611 / 0 |
+//! | L1 (`#283`) | 55 / 1003 / 936 (a red "Training" row, X1's) | 336 / 1158 / 26880 (the toast card crosses the band) | 1259 / 51840 (the toast card) |
+//!
+//! L0 and L1 were measured on the fixed tree, three runs alike; L1's `DOWN_500` above the bar
+//! (rows `[0, H − 24)`, the toast's stripe) is 5767. No floor is derived from L0's STATUS
+//! foreground or difference: with the frame rendered past the tape's 200 ms floor, its
+//! in-flight row would draw.
 //!
 //! **Clock.** X1's red row is stamped by `ActivityTape::apply`'s own clock read at `boot`, and
-//! its elapsed label is wall-clock, so it is only counted. The byte comparisons cover X0's
+//! its elapsed label is wall-clock, so it is only counted; so is L1's (`#283`), beside the
+//! launch's toast, which draws no time. L0's in-flight row may be drawn past the 200 ms floor,
+//! and only its `DOWN_500` count (0) is read. No byte comparison involves L0 or L1. The byte comparisons cover X0's
 //! EMPTY status bar (a `Success` row is dropped at once) and the CONTROLS band, which draws no
 //! time (`widgets/activity_tape.rs`'s CLOCK-OK block names this file; it is a `NAMED_FILES`
 //! entry of `scripts/check_no_clocks_in_ui_tests.sh` and calls no clock itself).
@@ -67,6 +92,8 @@
 //! | `a_failed_training_run_draws_a_red_row_and_returns_the_panel_to_train` (T1, X1) | STATUS `DOWN_500` ≥ [`TRAIN_DOWN_FLOOR`]; CONTROLS byte-identical to E's, clay 0; LOG differs from E's by ≥ [`LOG_DIFF_FLOOR`] (the run's relayed lines reached the frame) |
 //! | `a_successful_training_run_draws_no_row_and_returns_the_panel_to_train` (T2, X0; T1's twin, only the code differs) | STATUS byte-identical to E's, `DOWN_500` 0; CONTROLS as T1; LOG as T1 |
 //! | `a_held_training_run_draws_cancel` (T3, R) | the populated NEGATIVE CONTROL for the panel: CONTROLS differs from E's by ≥ [`CONTROLS_DIFF_FLOOR`] and its clay ≥ [`CANCEL_FLOOR`]: the band and the classifier see Cancel, and an unreplayed X frame (which starts from a held handle) equals R, not E |
+//! | `a_training_launch_that_cannot_spawn_draws_a_red_row` (T5, L1; `#283`) | STATUS `DOWN_500` ≥ [`LAUNCH_DOWN_FLOOR`]: the red row, with the production toast present (on HEAD's code this frame counts 0) |
+//! | `a_training_launch_that_spawns_draws_no_red_row` (T6, L0; T5's twin, only the binary differs) | CONTROLS clay ≥ [`CANCEL_FLOOR`] (the launched run is held: the populated half); STATUS `DOWN_500` 0. That STATUS is an empty-band control when the frame renders within 200 ms of `boot` (the in-flight row is hidden by the floor) and a non-red in-flight row past it (`ACCENT` / `FG_3`, far from `DOWN_500`); `DOWN_500 == 0` holds either way and is falsified only by T283-P5 |
 //! | `the_bands_hold_the_bar_and_the_train_panel` (T4, E; `#188`) | STATUS fg ≥ [`CHROME_FLOOR`] and `DOWN_500` 0; CONTROLS `ACCENT` ≥ [`TRAIN_ACCENT_FLOOR`] (the Train button), clay 0; LOG fg ≥ [`LOG_FG_FLOOR`] (the empty-log hint) |
 //! | `measure` (`#[ignore]`) | prints the counts above, E's 10-px profile of rows `[H − 340, H)` and the one-pixel rows of the panel's top, and writes the PNGs |
 //!
@@ -86,16 +113,22 @@
 //! | T263-H2 | the STATUS band's top moved from `H` less `BAR_H` to `H` (an empty band) | T4 at STATUS fg, T1 at STATUS; T2 GREEN (two empty bands are equal, which is why T4 exists) |
 //! | T263-H3 | `replayed`'s closure skips its `replay` call (the run only borrowed) | T1 (STATUS, CONTROLS, LOG), T2 (CONTROLS, LOG) |
 //! | T263-H4 | the CONTROLS band → the LOG band | T4 (CONTROLS `ACCENT`), T3, T1 and T2 at CONTROLS |
+//! | T283-H1 | T5's frame launched from [`SPAWNABLE`] instead of the missing binary | T5 |
+//! | T283-H2 | `launched`'s closure skips the events' replay | T5; T6 GREEN (an unreplayed launch draws no red either: the residual its CONTROLS clause covers) |
+//! | T283-H3 | `launched`'s closure drops the run's handle instead of holding it | T6 (CONTROLS clay) |
+//!
+//! Since bug-log `#283`, T263-H2 also reds T5 (an empty band), and T263-H4 also reds T6 (no
+//! clay in the log band); observed with the `#283` table in `activity_tape_training_run.rs`.
 //!
 //! ## macOS + `live` gate (ADR-0057 § D2)
 //!
-//! Real-renderer pixel assertions are macOS-canonical, and the stub run needs `live`.
-//! `scripts/ci_test_target_counts.py` declares this target at 6 on macOS (T1-T4, `measure` and
-//! the included `training_stub::training_stub_child`, both `#[ignore]`d and listed) and 0 on
-//! Windows.
+//! Real-renderer pixel assertions are macOS-canonical, and the stub run needs `live`; so does
+//! the launch, and L0's `/usr/bin/true` is a macOS path. `scripts/ci_test_target_counts.py`
+//! declares this target at 8 on macOS (T1-T6, `measure` and the included
+//! `training_stub::training_stub_child`, both `#[ignore]`d and listed) and 0 on Windows.
 //!
 //! PNGs (from `measure`, or from any test with `UI_DUMP_PNG` set), in `$UI_DUMP_DIR` (default
-//! `/tmp`): `training_exit_263_{e,r,x0,x1}.png`.
+//! `/tmp`): `training_exit_263_{e,r,x0,x1,l0_283,l1_283}.png`.
 
 #![cfg(all(target_os = "macos", feature = "live"))]
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -105,19 +138,23 @@
 mod training_stub;
 
 use std::cell::Cell;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
 use agent::EventBus;
 use agent::activity::{ActivityEvent, ActivityKind, ActivityPhase};
 use agent::config::BusConfig;
+use smol_str::SmolStr;
 use tokio::sync::broadcast::error::TryRecvError;
 use trading_core::{StrategyId, Symbol, Venue};
 use training_stub::{STUB_LABEL, StubRun, drain_messages, spawn_stub};
 use ui::lab::state::{DateRange, LabDataSource, Preset};
-use ui::lab::trainer::TrainingHandle;
+use ui::lab::trainer::{
+    TrainingConfig, TrainingHandle, TrainingOutput, cancellation_pair, spawn_training_run,
+};
 use ui::lab::training_activity::TrainingActivity;
-use ui::state::{Cockpit, Message, Screen, update};
+use ui::state::{Cockpit, Message, Screen, ToastSeverity, update};
 use ui::test_support::program_from_build;
 
 const W: u32 = 1600;
@@ -153,6 +190,14 @@ const CHROME_FLOOR: u64 = 401;
 const TRAIN_ACCENT_FLOOR: u64 = 579;
 /// T4: E's log-band foreground floor (the empty-log hint): 611 measured, halved.
 const LOG_FG_FLOOR: u64 = 305;
+
+/// T6 (bug-log `#283`): a binary that spawns. macOS's `true` ignores its argv (`--config <p>
+/// --output-dir <p>`) and exits 0. An absolute path: no PATH lookup and no re-run of this
+/// binary, so no recursion hazard and no clock.
+const SPAWNABLE: &str = "/usr/bin/true";
+/// T5 (bug-log `#283`): L1's status-bar `DOWN_500` floor (one red `Training` row beside the
+/// launch's Danger toast): 55 measured (X1's row), halved.
+const LAUNCH_DOWN_FLOOR: u64 = 27;
 
 /// A band of rows `[top, top + rows)`, from the end of the sidebar to the right edge, read
 /// clamped to the image.
@@ -250,6 +295,94 @@ fn replayed(mode: &str) -> impl Fn() -> Cockpit + 'static {
                 .expect("HARNESS: build runs once per screenshot"),
         );
         replay(&mut cockpit, &run);
+        cockpit
+    }
+}
+
+/// A launch's `TrainingConfig` (bug-log `#283`): `binary_path`, and paths in the temp
+/// directory that nothing opens (`true` ignores them; a missing binary never runs). The
+/// optional flags stay off.
+fn launch_config(binary_path: PathBuf) -> TrainingConfig {
+    TrainingConfig {
+        binary_path,
+        config_path: std::env::temp_dir().join("training-launch-never-read.toml"),
+        output_dir: std::env::temp_dir(),
+        dry_run: false,
+        epochs: None,
+        scenario: None,
+        audit_db: None,
+    }
+}
+
+/// A launch of `binary_path` through the PRODUCTION `spawn_training_run` with a real bus and,
+/// on `Ok`, the PRODUCTION `TrainingActivity::hold`, as the binary's `TrainingPressed` does.
+/// Returns the run's handle (or the `Err`) and the launch's events, read while the activity is
+/// held; then it is dropped (`#224` Q1: no event comes from a test-side drop). The runtime
+/// drops at return (the run's child is killed with it, `kill_on_drop`).
+fn launch(binary_path: PathBuf) -> (Result<TrainingHandle, SmolStr>, Vec<ActivityEvent>) {
+    let rt = tokio::runtime::Runtime::new().expect("HARNESS: a tokio runtime");
+    let bus = Arc::new(EventBus::new(&BusConfig::default()));
+    let mut events_rx = bus.activity().subscribe();
+    let (_cancel, cancel_rx) = cancellation_pair();
+    let (line_tx, _line_rx) = std::sync::mpsc::sync_channel::<TrainingOutput>(256);
+    let mut act = TrainingActivity::default();
+    let result = match spawn_training_run(
+        Some(rt.handle()),
+        &launch_config(binary_path),
+        cancel_rx,
+        line_tx,
+        Some(bus.activity()),
+    ) {
+        Ok((handle, activity)) => {
+            act.hold(activity);
+            Ok(handle)
+        }
+        Err(e) => Err(e),
+    };
+    let mut events = Vec::new();
+    loop {
+        match events_rx.try_recv() {
+            Ok(ev) => events.push(ev),
+            Err(TryRecvError::Empty) => break,
+            Err(other) => panic!("HARNESS: the activity drain hit {other:?}"),
+        }
+    }
+    drop(act);
+    (result, events)
+}
+
+/// The build of a launch frame (bug-log `#283`), in production order: the idle Lab, holding
+/// the run's handle when the launch spawned (the binary's `Ok` arm); the binary's Danger toast
+/// when it did not (its `Err` arm queues it inside the `TrainingPressed` update); then the
+/// launch's events as `ActivityEventReceived`, as `ActivityRecipe` delivers them later.
+fn launched(binary_path: PathBuf) -> impl Fn() -> Cockpit + 'static {
+    let (result, events) = launch(binary_path);
+    let (handle, error) = match result {
+        Ok(handle) => (Some(handle), None),
+        Err(e) => (None, Some(e)),
+    };
+    let handle = Cell::new(handle);
+    move || {
+        let mut cockpit = lab_idle();
+        cockpit.lab_state.training_inflight = handle.take();
+        if let Some(e) = &error {
+            // The binary's `Err` arm (`cockpit_live.rs`), a copy of its literal as the wiring
+            // sim's (`cockpit_training_pressed_wiring.rs`).
+            update(
+                &mut cockpit,
+                Message::ShowToastWithSeverity(
+                    SmolStr::new(format!("Training failed to launch: {e}")),
+                    ToastSeverity::Danger,
+                ),
+            );
+            assert!(
+                !cockpit.toast_queue.is_empty(),
+                "HARNESS: the launch's Danger toast is queued"
+            );
+        }
+        for applied in events.iter().cloned() {
+            update(&mut cockpit, Message::ActivityEventReceived(applied));
+        }
         cockpit
     }
 }
@@ -520,8 +653,61 @@ fn the_bands_hold_the_bar_and_the_train_panel() {
     k.assert("T4 (bug-log #263): the bands hold the status bar and the Train panel");
 }
 
+/// T5 (bug-log `#283`) — a launch the OS refuses (the binary does not exist) draws a red
+/// `Training` row in the status bar, beside the launch's Danger toast (frame L1). Before the
+/// fix the launch's activity ended `Success` and the bar drew nothing.
+#[test]
+fn a_training_launch_that_cannot_spawn_draws_a_red_row() {
+    let dir = tempfile::tempdir().expect("HARNESS: a fresh temporary directory");
+    let missing = dir.path().join("train_tcn");
+    assert!(
+        !missing.exists(),
+        "HARNESS: {} must not exist",
+        missing.display()
+    );
+    let failed = shot(launched(missing));
+    maybe_dump(&failed, "l1_283");
+    let mut k = Clauses::default();
+    let status_down = down(&failed, STATUS);
+    k.check(
+        status_down >= LAUNCH_DOWN_FLOOR,
+        format!(
+            "L1 status-bar DOWN_500 = {status_down} >= {LAUNCH_DOWN_FLOOR} (a red Training row \
+             beside the launch's toast)"
+        ),
+    );
+    k.assert("T5 (bug-log #283): a Training launch that cannot spawn draws a red row");
+}
+
+/// T6 (bug-log `#283`; T5's twin, only the binary differs) — a launch that spawns draws no red
+/// row, and its run is held: the Train panel draws Cancel (frame L0, the populated half). Its
+/// STATUS clause is an empty-band control when the frame renders within the tape's 200 ms
+/// floor and a non-red in-flight row past it; `DOWN_500 == 0` holds either way.
+#[test]
+fn a_training_launch_that_spawns_draws_no_red_row() {
+    assert!(
+        Path::new(SPAWNABLE).exists(),
+        "HARNESS: {SPAWNABLE} exists on macOS"
+    );
+    let spawned = shot(launched(PathBuf::from(SPAWNABLE)));
+    maybe_dump(&spawned, "l0_283");
+    let mut k = Clauses::default();
+    let clay = down(&spawned, CONTROLS);
+    k.check(
+        clay >= CANCEL_FLOOR,
+        format!("L0 controls-band clay = {clay} >= {CANCEL_FLOOR} (the launched run's Cancel)"),
+    );
+    let status_down = down(&spawned, STATUS);
+    k.check(
+        status_down == 0,
+        format!("L0 status-bar DOWN_500 = {status_down}, want 0 (no red row)"),
+    );
+    k.assert("T6 (bug-log #283): a Training launch that spawns draws no red row");
+}
+
 /// Prints every frame's band counts and differences from E, plus E's 10-px profile of rows
-/// `[H − 340, H)`, which the bands and floors were read from, and writes the four PNGs.
+/// `[H − 340, H)`, which the bands and floors were read from, and L1's `DOWN_500` above the bar
+/// (bug-log `#283`: the launch's toast), and writes the six PNGs.
 #[test]
 #[ignore = "measurement: run by hand to re-derive the bands and floors (ADR-0092)"]
 fn measure() {
@@ -533,6 +719,16 @@ fn measure() {
     for mode in ["0", "1"] {
         let frame = shot(replayed(mode));
         let name = if mode == "0" { "x0" } else { "x1" };
+        dump_png(&frame, name);
+        frames.push((name, frame));
+    }
+    // bug-log #283: the launch frames, after x1, so `frames[0..3]` stay R, X0, X1.
+    let dir = tempfile::tempdir().expect("HARNESS: a fresh temporary directory");
+    for (name, binary) in [
+        ("l0_283", PathBuf::from(SPAWNABLE)),
+        ("l1_283", dir.path().join("train_tcn")),
+    ] {
+        let frame = shot(launched(binary));
         dump_png(&frame, name);
         frames.push((name, frame));
     }
@@ -598,5 +794,15 @@ fn measure() {
             );
         }
     }
-    eprintln!("PNGs: {}", png_path("{e,r,x0,x1}"));
+    eprintln!(
+        "l1_283: DOWN_500 above the bar (the launch's Danger toast) = {}",
+        down(
+            &frames[4].1,
+            Band {
+                top: 0,
+                rows: H - BAR_H
+            }
+        )
+    );
+    eprintln!("PNGs: {}", png_path("{e,r,x0,x1,l0_283,l1_283}"));
 }

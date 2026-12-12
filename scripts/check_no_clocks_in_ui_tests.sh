@@ -129,6 +129,14 @@
 # whose waits are `recv_timeout`s) are NAMED_FILES entries so a rename reaches
 # this gate. It calls no clock itself: 81 files, 6 exemptions.
 #
+# RE-VERIFIED 2026-12-12 (bug-log `#283`). `tests/training_exit_render.rs`
+# gained two launch frames (T5, T6) built through `program_from_build`: L1's
+# failed `Training` row is stamped by `ActivityTape::apply`'s own clock read and
+# only counted, beside the launch's Danger toast, which draws no time; L0's
+# in-flight row may be drawn past the 200 ms floor, and only its `DOWN_500`
+# count (0) is read. No byte comparison is added. It calls no clock itself: 81
+# files, 6 exemptions.
+#
 # Acceptance criteria (V4):
 #   - Exits 0 on the clean tree.
 #   - Exits non-zero when a `SystemTime::now()` is injected.

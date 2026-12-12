@@ -3,9 +3,15 @@
 //! code the binary runs (`AppState` cannot be built in a test, ADR-0048 K3 #6). The binary hands
 //! [`TrainingActivity::hold`] the handle `spawn_training_run` started and calls
 //! [`TrainingActivity::observe`] once per message.
+//!
+//! A launch the OS refuses never reaches `hold`: `spawn_training_run` ends the activity it
+//! started through `end_failed_launch` before it returns the `Err` (bug-log `#283`). So every
+//! outcome this crate chooses for the `Training` activity is applied here; Drop's own defaults
+//! (a panic, a holder dropped while it holds a handle) stay `agent`'s (ADR-0042 D1.3).
 use crate::lab::run_activity::end_activity;
 use crate::lab::trainer::training_exit_outcome;
 use crate::state::Message;
+use trading_core::ActivityOutcome;
 
 /// The in-flight training run's `Training` activity. `None` when no run is held.
 #[derive(Default)]
@@ -67,4 +73,14 @@ impl TrainingActivity {
             end_activity(exited, training_exit_outcome(status));
         }
     }
+}
+
+/// End the `Training` activity of a launch the OS refused (bug-log `#283`; ADR-0042
+/// § Changelog): `Failed` with the spawn error
+/// ([`crate::strings::fmt_training_launch_failed_reason`]). `spawn_training_run` calls this on
+/// its spawn's `Err`, before it returns the `Err`, so a failed launch is never held and never
+/// ends `Success` (Drop's default, ADR-0042 D1.3).
+pub(crate) fn end_failed_launch(launch: agent::ActivityHandle, error: &str) {
+    let reason = crate::strings::fmt_training_launch_failed_reason(error);
+    end_activity(launch, ActivityOutcome::Failed(reason));
 }
