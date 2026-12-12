@@ -133,7 +133,7 @@
 //! | (C2) `batched_bakeoff_and_sweep_units_drain_own_cells_equal_salts` | BOTH `BakeoffProgressCell`-typed cells held at once, salts 7 and 7 (the realistic case: the bin bumps the two salts independently): each unit, taken by its own reference id, takes ITS cell's receiver (checked right after its `stream()`) and relays ITS sender's value in ITS variant (`BakeoffProgress` / `SweepProgress`), then both end. The only fixture that STREAMS with both cells held (the all-Some identity fixtures hold both too, at equal salts, but only hash them): an arm that drains the sibling's cell whenever it is held (the falsifier's OWN-1, C2-P21 / C2-P22) passes every other test |
 //! | (C2) `batched_bakeoff_and_sweep_units_drain_own_cells_distinct_salts` | the same at salts 7 and 8, where an arm reading the sibling's cell also carries the sibling's salt, so it fails at `take_unit` |
 //! | (C2) `batched_lab_progress_recipe_relays` | the `LabProgress` unit: boot and salt pairs, take, two `LabRunProgress` with the bars sent while the sender lives, then `LabRunProgressDone` after the drop, then the end |
-//! | (C2) `batched_training_log_recipe_relays` | the `TrainingLog` unit (std receiver, OS-thread bridge): boot and salt pairs, take, two lines sent as `TrainingLogLine` while the sender lives, then the end. Its waits are bounded by [`RELAY_XTHREAD`] (10 s): each item crosses the bridge thread |
+//! | (C2) `batched_training_log_recipe_relays` | the `TrainingLog` unit (std receiver, OS-thread bridge): boot and salt pairs, take, two lines sent as `TrainingOutput::Line` while the sender lives, then the end. Its waits are bounded by [`RELAY_XTHREAD`] (10 s): each item crosses the bridge thread |
 //! | (C2) `batched_trail_recipe_relays` | the `Trail` unit: none without a handle, exactly one with it, subscribed to THIS handle's sender (a send finds a receiver), relaying `TrailMirrorTick(TrailUpdated(id))` twice while the sender lives, ending once every sender is gone |
 //! | (C2) `batched_activity_recipe_relays` | the always-on `Activity` unit: a LIVENESS check first (open and silent with nothing published on its own bus; C2-P13 ENDS here), then the positive half, which pins the ctx-bus wiring: an activity started on the ctx's bus is relayed as its `Start`, then a second one. Not two-sided on the bus (see "Bus isolation" above). No end is asserted: the bus is process-lifetime |
 //! | (C2) `batched_bus_recipe_relays` | the always-on `Bus` arm, through its `Mode` unit: the same liveness check, then the positive half, which pins the arm's bus: a mode published on the ctx's bus arrives as `AgentModeChanged(Paper)`, then a second (`Halted`) as `AgentHaltedExternally` with its reason. Before C2 this arm's bus was pinned by nothing (the bus ids never hash the bus). It reads `Mode`'s unit off [`BUS_CHANNELS`]'s order, which its positive failure text names as the table to update on a reorder |
@@ -1864,10 +1864,12 @@ async fn batched_training_log_recipe_relays() {
         "{LABEL}: the batched unit took THIS ctx's receiver"
     );
 
-    tx.send(ui::lab::trainer::TrainingLogLine {
-        text: SmolStr::new("epoch 1"),
-        is_stderr: false,
-    })
+    tx.send(ui::lab::trainer::TrainingOutput::Line(
+        ui::lab::trainer::TrainingLogLine {
+            text: SmolStr::new("epoch 1"),
+            is_stderr: false,
+        },
+    ))
     .expect("the receiver is held by the bridge");
     match nth_item(&mut stream, LABEL, "first", RELAY_XTHREAD).await {
         Message::TrainingLogLine(text) => {
@@ -1875,10 +1877,12 @@ async fn batched_training_log_recipe_relays() {
         }
         other => panic!("{LABEL}: expected TrainingLogLine, got {other:?}"),
     }
-    tx.send(ui::lab::trainer::TrainingLogLine {
-        text: SmolStr::new("epoch 2"),
-        is_stderr: true,
-    })
+    tx.send(ui::lab::trainer::TrainingOutput::Line(
+        ui::lab::trainer::TrainingLogLine {
+            text: SmolStr::new("epoch 2"),
+            is_stderr: true,
+        },
+    ))
     .expect("the receiver is still held by the bridge");
     match nth_item(&mut stream, LABEL, "second", RELAY_XTHREAD).await {
         Message::TrainingLogLine(text) => {

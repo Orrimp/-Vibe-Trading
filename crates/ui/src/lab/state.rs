@@ -214,7 +214,8 @@ pub struct LabState {
 
     // ── Training panel — cockpit-training-control T-D-N4 ─────────────────────
     /// In-flight training subprocess handle. Held by `LabState`; dropping it
-    /// immediately SIGKILL's the subprocess (ADR-0034 / Q2 / R2.4).
+    /// SIGKILLs the subprocess: the run's waiter kills and reaps it (ADR-0034 / Q2 /
+    /// R2.4; bug-log `#263`).
     /// `None` when no training run is in flight.
     ///
     /// The `TrainingHandle` is not `Clone` or `PartialEq` — `LabState` derives
@@ -322,8 +323,8 @@ pub struct LabState {
     // ── cockpit-training-pressed-wiring v0.1.0 T-D-N1 ────────────────────────
     /// In-flight training subprocess cancellation handle. `Some` while training
     /// is running; `None` otherwise. Dropping the handle closes the cancel
-    /// channel. The SIGKILL itself is fired by `TrainingHandle::drop` when
-    /// `training_inflight` is dropped.
+    /// channel. The SIGKILL itself is fired by the run's waiter, which
+    /// `TrainingHandle::drop` wakes when `training_inflight` is dropped (bug-log `#263`).
     ///
     /// Populated by the binary-side `cockpit_live.rs::update` wrapper at
     /// `TrainingPressed` and cleared on `TrainingExited` / `TrainingCancelPressed`.

@@ -1,12 +1,13 @@
-//! `TrainingLogRecipe` — iced Subscription that streams `TrainingLogLine` events
-//! from the std-mpsc `Receiver<TrainingLogLine>` produced by `trainer::spawn_training_run`
-//! into the iced update loop as `Message::TrainingLogLine(line)`.
+//! `TrainingLogRecipe` — iced Subscription that streams a training run's output from the
+//! std-mpsc `Receiver<TrainingOutput>` produced by `trainer::spawn_training_run` into the
+//! iced update loop: each line as `Message::TrainingLogLine(line)`, and the run's exit as
+//! `Message::TrainingExited(status)`, its last item (bug-log `#263`).
 //!
 //! ## Design (H2 resolution — cockpit-training-pressed-wiring T-AR-1)
 //!
 //! Mirrors `lab::progress::LabProgressRecipe` symbol-for-symbol with one delta:
 //! `LabProgressRecipe` holds a `tokio::sync::mpsc::Receiver<Progress>` (natively
-//! async), whereas this recipe holds a `std::sync::mpsc::Receiver<TrainingLogLine>`
+//! async), whereas this recipe holds a `std::sync::mpsc::Receiver<TrainingOutput>`
 //! (blocking). The bridge is a dedicated OS thread that owns the blocking `recv()`
 //! and forwards each line into a `futures` unbounded channel, so the stream body
 //! needs NO async runtime. It used to be `tokio::task::spawn_blocking`, which
@@ -31,7 +32,7 @@
 //!
 //! ## Channel ownership
 //!
-//! The receiver is stored in `Arc<Mutex<Option<Receiver<TrainingLogLine>>>>` on
+//! The receiver is stored in `Arc<Mutex<Option<Receiver<TrainingOutput>>>>` on
 //! `AppState`. The `TrainingLogRecipe` takes ownership of the `Receiver`
 //! in `stream()` via `.take()`. Same pattern as `LabProgressRecipe`.
 //!
@@ -50,20 +51,20 @@ mod live_recipe {
     use futures::StreamExt;
     use futures::stream::BoxStream;
     use iced::advanced::subscription::{EventStream, Hasher, Recipe};
-    use smol_str::SmolStr;
 
-    use crate::lab::trainer::TrainingLogLine;
+    use crate::lab::trainer::TrainingOutput;
     use crate::state::Message;
 
-    /// Iced `Recipe` that reads training log lines from the in-flight training
-    /// subprocess and emits them as `Message::TrainingLogLine(line)`.
+    /// Iced `Recipe` that reads the in-flight training subprocess's output and emits each
+    /// line as `Message::TrainingLogLine(line)`, then its exit as
+    /// `Message::TrainingExited(status)` (bug-log `#263`).
     ///
     /// Batched by `ui::live::subscription_batch` while `SubscriptionCtx::training_log`
     /// is `Some`. Each `TrainingPressed` bumps `salt` so iced sees a new
     /// identity and constructs a new `stream()`.
     pub struct TrainingLogRecipe {
         pub rt_handle: tokio::runtime::Handle,
-        pub rx: Arc<Mutex<Option<std::sync::mpsc::Receiver<TrainingLogLine>>>>,
+        pub rx: Arc<Mutex<Option<std::sync::mpsc::Receiver<TrainingOutput>>>>,
         /// Per-run salt for iced de-duplication (incremented on `TrainingPressed`).
         pub salt: u64,
     }
@@ -102,10 +103,12 @@ mod live_recipe {
     ///
     /// - When `rx_opt` is `Some(rx)`: a dedicated OS thread (`training-log-bridge`)
     ///   owns the blocking `std::sync::mpsc::Receiver` and forwards every
-    ///   `TrainingLogLine` into a `futures` unbounded channel; the stream yields
-    ///   `Message::TrainingLogLine(line.text)` for each. The stream ends when the
-    ///   sender side closes (the subprocess exited) and the bridge thread returns.
-    ///   If the stream is dropped first, the bridge's next forward fails and it
+    ///   `TrainingOutput` into a `futures` unbounded channel; the stream yields
+    ///   `Message::TrainingLogLine(line.text)` for each line and
+    ///   `Message::TrainingExited(status)` for the exit (bug-log `#263`). The stream
+    ///   ends once every sender is gone and the bridge thread returns: after the
+    ///   run's waiter has sent the exit, its last item, or, after a kill, with no
+    ///   exit. If the stream is dropped first, the bridge's next forward fails and it
     ///   returns too; until then it is parked in `recv()` (bounded by the
     ///   subprocess's lifetime).
     /// - When `rx_opt` is `None` (i.e. `stream()` was called a second time
@@ -116,13 +119,13 @@ mod live_recipe {
     /// (bug-log `#196`; pinned by `recipe_stream_drains_without_a_tokio_runtime`).
     #[must_use]
     pub fn stream_impl(
-        rx_opt: Option<std::sync::mpsc::Receiver<TrainingLogLine>>,
+        rx_opt: Option<std::sync::mpsc::Receiver<TrainingOutput>>,
     ) -> BoxStream<'static, Message> {
         let Some(rx) = rx_opt else {
             // Double-stream() call after `.take()` already consumed the receiver.
             return Box::pin(futures::stream::empty());
         };
-        let (tx, lines) = futures::channel::mpsc::unbounded::<TrainingLogLine>();
+        let (tx, lines) = futures::channel::mpsc::unbounded::<TrainingOutput>();
         let bridge = std::thread::Builder::new()
             .name("training-log-bridge".into())
             .spawn(move || {
@@ -136,7 +139,10 @@ mod live_recipe {
             tracing::warn!(error = %e, "training-log bridge thread could not be spawned; no log lines will be shown");
             return Box::pin(futures::stream::empty());
         }
-        Box::pin(lines.map(|line| Message::TrainingLogLine(SmolStr::new(line.text.as_str()))))
+        Box::pin(lines.map(|item| match item {
+            TrainingOutput::Line(line) => Message::TrainingLogLine(line.text),
+            TrainingOutput::Exited(status) => Message::TrainingExited(status),
+        }))
     }
 }
 
@@ -147,7 +153,7 @@ mod live_recipe {
 #[allow(clippy::unwrap_used, clippy::expect_used)]
 mod tests {
     use super::live_recipe::stream_impl;
-    use crate::lab::trainer::TrainingLogLine;
+    use crate::lab::trainer::{TrainingLogLine, TrainingOutput};
     use crate::state::Message;
     use futures::StreamExt;
     use smol_str::SmolStr;
@@ -156,17 +162,17 @@ mod tests {
     #[test]
     fn stream_yields_lines_and_terminates() {
         let rt = tokio::runtime::Runtime::new().unwrap();
-        let (tx, rx) = std::sync::mpsc::sync_channel::<TrainingLogLine>(16);
+        let (tx, rx) = std::sync::mpsc::sync_channel::<TrainingOutput>(16);
 
-        tx.send(TrainingLogLine {
+        tx.send(TrainingOutput::Line(TrainingLogLine {
             text: SmolStr::new("hello"),
             is_stderr: false,
-        })
+        }))
         .unwrap();
-        tx.send(TrainingLogLine {
+        tx.send(TrainingOutput::Line(TrainingLogLine {
             text: SmolStr::new("world"),
             is_stderr: true,
-        })
+        }))
         .unwrap();
         drop(tx); // Close the channel.
 
@@ -220,12 +226,12 @@ mod tests {
             .enable_all()
             .build()
             .unwrap();
-        let (tx, rx) = std::sync::mpsc::channel::<TrainingLogLine>();
+        let (tx, rx) = std::sync::mpsc::channel::<TrainingOutput>();
         for text in ["alpha", "beta"] {
-            tx.send(TrainingLogLine {
+            tx.send(TrainingOutput::Line(TrainingLogLine {
                 text: SmolStr::new(text),
                 is_stderr: false,
-            })
+            }))
             .unwrap();
         }
         drop(tx);
@@ -254,5 +260,43 @@ mod tests {
         assert_eq!(got.len(), 2, "exactly the two lines, then the stream ends");
         assert!(matches!(&got[0], Message::TrainingLogLine(s) if s == "alpha"));
         assert!(matches!(&got[1], Message::TrainingLogLine(s) if s == "beta"));
+    }
+
+    /// U3 (bug-log `#263`) — the recipe body relays a run's exit as `Message::TrainingExited`,
+    /// after the run's lines and as its last message: a line, then the exit, then the end.
+    /// Polled with `futures::executor::block_on`, no tokio context (bug-log `#196`'s topology).
+    #[test]
+    fn stream_relays_a_runs_exit_as_training_exited_after_its_lines() {
+        #[cfg(unix)]
+        let status = {
+            use std::os::unix::process::ExitStatusExt as _;
+            std::process::ExitStatus::from_raw(1 << 8)
+        };
+        #[cfg(windows)]
+        let status = {
+            use std::os::windows::process::ExitStatusExt as _;
+            std::process::ExitStatus::from_raw(1)
+        };
+        assert_eq!(
+            status.code(),
+            Some(1),
+            "HARNESS: the fixture status carries exit code 1"
+        );
+        let (tx, rx) = std::sync::mpsc::sync_channel::<TrainingOutput>(16);
+        tx.send(TrainingOutput::Line(TrainingLogLine {
+            text: SmolStr::new("last words"),
+            is_stderr: true,
+        }))
+        .unwrap();
+        tx.send(TrainingOutput::Exited(status)).unwrap();
+        drop(tx);
+        let got: Vec<Message> = futures::executor::block_on(stream_impl(Some(rx)).collect());
+        assert!(
+            got.len() == 2
+                && matches!(&got[0], Message::TrainingLogLine(s) if s == "last words")
+                && matches!(&got[1], Message::TrainingExited(s) if s.code() == Some(1)),
+            "U3 (bug-log #263): stream_impl must yield [TrainingLogLine(\"last words\"), \
+             TrainingExited(code 1)] and end; got {got:?}"
+        );
     }
 }

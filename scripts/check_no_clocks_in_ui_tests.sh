@@ -116,6 +116,19 @@
 # a NAMED_FILES entry so a rename reaches this gate. It calls no clock itself:
 # 79 files, 6 exemptions.
 #
+# RE-VERIFIED 2026-12-12 (bug-log `#263`). A fourth populated-tape render
+# landed: `tests/training_exit_render.rs` replays a real stub child's run (the
+# binary's `Training` row, through `ui::lab::training_activity`) as
+# `ActivityEventReceived` through `program_from_build`, so its failed row (X1)
+# is stamped by `ActivityTape::apply`'s own clock read and its elapsed label is
+# wall-clock. It stays out of every baseline because it stores none, and it only
+# counts that frame's status bar. Its byte comparisons are X0's EMPTY status bar
+# against the idle frame's (a `Success` row is dropped at once) and the Train
+# panel's controls band, which draws no time. The widget's marker names it; the
+# file and the stub-child module it includes (`tests/training_stub/mod.rs`,
+# whose waits are `recv_timeout`s) are NAMED_FILES entries so a rename reaches
+# this gate. It calls no clock itself: 81 files, 6 exemptions.
+#
 # Acceptance criteria (V4):
 #   - Exits 0 on the clean tree.
 #   - Exits non-zero when a `SystemTime::now()` is injected.
@@ -177,14 +190,16 @@ SCAN_DIRS=(
 )
 
 # The harness's own files, which live outside those trees. Every entry MUST
-# exist — these eight are also what makes a mis-rooted run impossible to mistake
+# exist — these ten are also what makes a mis-rooted run impossible to mistake
 # for a clean one. The sixth (bug-log `#217`) is the one pixel test that bakes a
 # clock reading into rendered state: `activity_tape.rs`'s exemption rests on
 # its seed being an hour AHEAD of the clock, so its `Instant::now()` carries a
 # marker that says so, and this gate reads it. The seventh (bug-log `#215`)
 # renders tape rows stamped by production's own clock read; the exemption
 # rests on what it compares (above), and the widget's marker names it. The
-# eighth (bug-log `#224`) does the same for the binary's `LabRun` row.
+# eighth (bug-log `#224`) does the same for the binary's `LabRun` row. The ninth
+# (bug-log `#263`) does the same for the binary's `Training` row; the tenth is
+# the stub-child module it includes, which calls no clock.
 NAMED_FILES=(
   "crates/ui/src/test_support.rs"
   "crates/ui/tests/visual_snapshots.rs"
@@ -194,11 +209,14 @@ NAMED_FILES=(
   "crates/ui/tests/activity_tape_failed_hold_render.rs"
   "crates/ui/tests/lab_stop_render.rs"
   "crates/ui/tests/lab_run_activity_render.rs"
+  "crates/ui/tests/training_exit_render.rs"
+  "crates/ui/tests/training_stub/mod.rs"
 )
 
 # Non-vacuity floor. Measured 2026-11-10: 51 `widgets/*.rs` + 20 `screens/*.rs`
 # + 5 named = 76; since 2026-11-24 (bug-log `#217`) + 6 named = 77, then
-# (bug-log `#215`) + 7 named = 78, then (bug-log `#224`) + 8 named = 79.
+# (bug-log `#215`) + 7 named = 78, then (bug-log `#224`) + 8 named = 79,
+# then (bug-log `#263`) + 10 named = 81.
 # The floor's job is to make "the glob returned nothing" or a
 # mis-rooted walk impossible to mistake for a pass — NOT to turn every deleted
 # widget into a gate failure, which is why it sits below the measurement rather

@@ -2,7 +2,8 @@
 //! swept by story 2-63 (lab-recipe-test-harness v0.3) Wave E2.
 //!
 //! 1. `training_pressed_dispatches_spawn` — `TrainingPressed` flips `training_inflight`
-//!    to `Some` and populates `training_activity_handle` + `training_log_rx`.
+//!    to `Some`, holds the run's activity (`training_activity.is_active()`) and
+//!    populates `training_log_rx`.
 //! 2. `training_completed_clears_inflight_and_drops_activity` — `TrainingExited`,
 //!    dispatched through `ui::state::update`, clears `training_inflight`.
 //! 3. `double_press_is_inert` — second `TrainingPressed` while in-flight is a no-op.
@@ -29,13 +30,17 @@
 //! - `simulate_training_pressed` copies the block under
 //!   `if matches!(msg, Message::TrainingPressed) {`: the in-flight
 //!   short-circuit, the cancel pair, the 256-slot log channel, the salt bump,
-//!   the spawn, and the toast on a spawn error. It takes the config as a
-//!   parameter where the bin calls `let cfg = default_training_config();`.
+//!   the spawn, the hand-off of the activity to the PRODUCTION
+//!   `TrainingActivity::hold`, and the toast on a spawn error. It takes the
+//!   config as a parameter where the bin calls `let cfg = default_training_config();`.
+//!   The press half stays a copy (bug-log `#263`'s sibling, `#264`'s shape).
 //! - `simulate_training_exited` copies the bin-only clears, in the bin's order:
 //!   `training_log_rx` and `training_cancel` (the block under
-//!   `if matches!(msg, Message::TrainingExited(_)) {`), then the production
-//!   `ui::state::update(TrainingExited)`, which owns the `training_inflight`
-//!   clear, then the activity End (`self.training_activity_handle = None;`).
+//!   `if matches!(msg, Message::TrainingExited(_)) {`), then drives the
+//!   PRODUCTION `ui::lab::training_activity::TrainingActivity::observe` (since
+//!   bug-log `#263`; the binary calls it once per message, pinned at the source
+//!   level by `activity_tape_training_run.rs` W1) and the production
+//!   `ui::state::update(TrainingExited)`, which owns the `training_inflight` clear.
 //!
 //! Before Wave E2, tests 2 and 4 were tautological: the sim (test 2) and the
 //! test body (test 4) WROTE `training_inflight = None` themselves and never
@@ -112,7 +117,7 @@ use agent::activity::{ActivityKind, ActivityPhase};
 use agent::config::BusConfig;
 use smol_str::SmolStr;
 use tokio::sync::broadcast::error::TryRecvError;
-use ui::lab::trainer::{TrainingConfig, TrainingLogLine};
+use ui::lab::trainer::{TrainingConfig, TrainingOutput};
 use ui::state::{Cockpit, Message, ToastSeverity, update};
 
 // ── Test helpers ──────────────────────────────────────────────────────────────
@@ -155,11 +160,11 @@ struct TrainingSimState {
     cockpit: Cockpit,
     rt_handle: tokio::runtime::Handle,
     bus: Arc<EventBus>,
-    // Mirrors AppState::training_activity_handle
-    training_activity_handle: Option<agent::ActivityHandle>,
+    // Mirrors AppState::training_activity (the production type, bug-log #263)
+    training_activity: ui::lab::training_activity::TrainingActivity,
     // Mirrors AppState::training_log_rx
     training_log_rx:
-        Option<Arc<std::sync::Mutex<Option<std::sync::mpsc::Receiver<TrainingLogLine>>>>>,
+        Option<Arc<std::sync::Mutex<Option<std::sync::mpsc::Receiver<TrainingOutput>>>>>,
     training_log_recipe_salt: u64,
 }
 
@@ -171,7 +176,7 @@ impl TrainingSimState {
             cockpit: Cockpit::new(),
             rt_handle: rt.handle().clone(),
             bus,
-            training_activity_handle: None,
+            training_activity: ui::lab::training_activity::TrainingActivity::default(),
             training_log_rx: None,
             training_log_recipe_salt: 0,
         }
@@ -191,7 +196,7 @@ impl TrainingSimState {
         }
 
         let (cancel_handle, cancel_rx) = cancellation_pair();
-        let (line_tx, line_rx) = std::sync::mpsc::sync_channel::<TrainingLogLine>(256);
+        let (line_tx, line_rx) = std::sync::mpsc::sync_channel::<TrainingOutput>(256);
         let line_rx_arc = Arc::new(std::sync::Mutex::new(Some(line_rx)));
         self.training_log_rx = Some(Arc::clone(&line_rx_arc));
         self.training_log_recipe_salt = self.training_log_recipe_salt.wrapping_add(1);
@@ -205,7 +210,7 @@ impl TrainingSimState {
         ) {
             Ok((training_handle, activity_handle)) => {
                 self.cockpit.lab_state.training_inflight = Some(training_handle);
-                self.training_activity_handle = activity_handle;
+                self.training_activity.hold(activity_handle);
                 self.cockpit.lab_state.training_cancel = Some(cancel_handle);
                 Ok(())
             }
@@ -224,17 +229,18 @@ impl TrainingSimState {
     }
 
     /// `TrainingExited` as the binary handles it: the bin-only clears (copied),
-    /// in the bin's order around the PRODUCTION `ui::state::update`, which owns
-    /// the `training_inflight` clear (Drop = kill if the child still runs).
+    /// in the bin's order, then the PRODUCTION `TrainingActivity::observe`
+    /// (bug-log `#263`) and the PRODUCTION `ui::state::update`, which owns the
+    /// `training_inflight` clear (Drop = kill if the child still runs).
     fn simulate_training_exited(&mut self) {
+        let msg = Message::TrainingExited(exit_ok());
         // Copy of the bin's `TrainingExited` block: the log channel and the
         // cancel handle.
         self.training_log_rx = None;
         self.cockpit.lab_state.training_cancel = None;
-        // Production.
-        update(&mut self.cockpit, Message::TrainingExited(exit_ok()));
-        // Copy of the bin's T-D-N9 lifecycle clear (Drop = End { Success }).
-        self.training_activity_handle = None;
+        // Production: the activity's end by the exit status, then the state arm.
+        self.training_activity.observe(&msg);
+        update(&mut self.cockpit, msg);
     }
 
     /// Subscribe to activity events from the bus.
@@ -246,8 +252,8 @@ impl TrainingSimState {
 // ── Test 1: pressing the train button spawns subprocess + flips training_inflight ──
 
 /// T-D-N4 case 1 / R1 acceptance: dispatch `TrainingPressed` and assert
-/// `training_inflight.is_some()` + `training_activity_handle.is_some()`
-/// + `training_log_rx.is_some()`.
+/// `training_inflight.is_some()`, that the run's activity is held
+/// (`training_activity.is_active()`) and `training_log_rx.is_some()`.
 #[test]
 fn training_pressed_dispatches_spawn() {
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -266,8 +272,8 @@ fn training_pressed_dispatches_spawn() {
         "training_inflight must be Some after TrainingPressed"
     );
     assert!(
-        sim.training_activity_handle.is_some(),
-        "training_activity_handle must be Some after TrainingPressed"
+        sim.training_activity.is_active(),
+        "the run's training activity must be held after TrainingPressed"
     );
     assert!(
         sim.training_log_rx.is_some(),
@@ -288,9 +294,10 @@ fn training_pressed_dispatches_spawn() {
 /// T-D-N4 case 2: after `TrainingExited`, dispatched through the production
 /// `ui::state::update`, `training_inflight` is `None` (T-T4 E2-P7).
 ///
-/// The `training_activity_handle`, `training_log_rx` and `training_cancel`
-/// checks read the sim's own copy of the bin's clears: they pin no production
-/// code, and are kept only as the copy's self-check.
+/// The `training_activity` check pins the PRODUCTION `TrainingActivity::observe`
+/// (bug-log `#263`); the `training_log_rx` and `training_cancel` checks still
+/// read the sim's own copy of the bin's clears: they pin no production code,
+/// and are kept only as the copy's self-check.
 #[test]
 fn training_completed_clears_inflight_and_drops_activity() {
     let rt = tokio::runtime::Runtime::new().unwrap();
@@ -313,8 +320,8 @@ fn training_completed_clears_inflight_and_drops_activity() {
         "TrainingExited through ui::state::update clears training_inflight"
     );
     assert!(
-        sim.training_activity_handle.is_none(),
-        "training_activity_handle must be None after TrainingExited (the sim's copy of the bin clear)"
+        !sim.training_activity.is_active(),
+        "TrainingActivity::observe(TrainingExited) must end the run's activity"
     );
     assert!(
         sim.training_log_rx.is_none(),
@@ -467,8 +474,8 @@ fn spawn_failure_surfaces_toast() {
         "training_inflight must be None after spawn failure"
     );
     assert!(
-        sim.training_activity_handle.is_none(),
-        "training_activity_handle must be None after spawn failure"
+        !sim.training_activity.is_active(),
+        "no training activity may be held after spawn failure"
     );
     assert!(
         sim.training_log_rx.is_none(),

@@ -16,7 +16,8 @@
 //! ├── persistence.rs   — JSON read/write + debounce (M-FINAL / T-D-17)
 //! ├── run_activity.rs  — the binary's `LabRun` activity lifecycle (`live`; bug-log `#224`)
 //! ├── run_mirror.rs    — a Lab run's result, keyed to the tuple it was requested for (bug-log `#246`)
-//! └── runner.rs        — ADR-0030 invocation glue (M2.5 / T-D-14)
+//! ├── runner.rs        — ADR-0030 invocation glue (M2.5 / T-D-14)
+//! └── training_activity.rs — the binary's `Training` activity lifecycle (`live`; bug-log `#263`)
 //! ```
 
 /// cockpit-activity-status-bar v0.1.0 Wave B (T-D-N4) — UI-side activity tape.
@@ -43,8 +44,14 @@ pub mod run_mirror;
 pub mod runner;
 pub mod state;
 pub mod trainer;
+/// cockpit-activity-status-bar T-D-N9 / bug-log `#263` — the binary's `Training` activity:
+/// handed the handle `spawn_training_run` started, then ticked, cancelled or ended by the
+/// exit status. Gated behind `live` because the handle is `agent`'s.
+#[cfg(feature = "live")]
+pub mod training_activity;
 /// cockpit-training-pressed-wiring v0.1.0 T-D-N3 — TrainingLogRecipe subscription.
-/// Streams TrainingLogLine events from std-mpsc into the iced update loop.
+/// Streams a training run's output (`TrainingOutput`: its log lines, then its exit) into the
+/// iced update loop.
 pub mod training_log;
 /// cockpit-training-control T-D-N11 — 1 Hz audit-DB poller subscription.
 /// Gated behind `live` because it requires the `audit` crate + `async-stream`.

@@ -2400,7 +2400,11 @@ pub enum Message {
     TrainingCancelPressed,
     /// A log line arrived from the `train_tcn` subprocess's stdout/stderr.
     TrainingLogLine(SmolStr),
-    /// The `train_tcn` subprocess exited (success or failure).
+    /// The `train_tcn` subprocess exited (success or failure): posted by the run's waiter as
+    /// the log channel's last item (`lab::trainer`, bug-log `#263`). After a Cancel only when the
+    /// child had already exited and its waiter had taken the exit branch: harmless today (every
+    /// clear is idempotent and `TrainingActivity::observe` already took the handle); a run id on
+    /// this message would close it (bug-log `#263` residuals).
     TrainingExited(std::process::ExitStatus),
     /// Operator toggled the Train panel collapsed/expanded header chip.
     TrainingPanelToggled,
@@ -3720,7 +3724,7 @@ fn update_state_machine(model: &mut Cockpit, msg: Message) {
             // (No-op if already in-flight — button is disabled in that case.)
         }
         Message::TrainingCancelPressed => {
-            // Drop the handle — Drop impl calls start_kill() → SIGKILL.
+            // Drop the handle — its waiter SIGKILLs and reaps the child (bug-log #263).
             model.lab_state.training_inflight = None;
         }
         Message::TrainingLogLine(line) => {

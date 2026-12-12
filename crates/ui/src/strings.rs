@@ -305,6 +305,18 @@ pub fn fmt_lab_run_activity_label(strategy: &str, symbol: &str, window: &str) ->
 /// Status-bar activity tape: label prefix for Training subprocess activities.
 pub const ACTIVITY_KIND_TRAINING_LABEL: &str = "Training";
 
+/// The `Training` activity's `Failed` reason when `train_tcn` exits with a non-zero code
+/// (bug-log `#263`; `lab::trainer::training_exit_outcome`). Not drawn: the tape draws the
+/// kind label [`ACTIVITY_KIND_TRAINING_LABEL`].
+#[must_use]
+pub fn fmt_training_exit_code_reason(code: i32) -> String {
+    format!("train_tcn exited with code {code}")
+}
+
+/// The `Training` activity's `Failed` reason when `train_tcn` ends with no exit code: stopped
+/// by a signal, on Unix (bug-log `#263`).
+pub const TRAINING_EXIT_SIGNAL_REASON: &str = "train_tcn was stopped by a signal";
+
 // ── Activity tape — audit-ledger-writes producer (cockpit-activity-audit-ledger-producer v0.1.0) ──
 //
 // R-NR.4: all operator-visible strings live here; zero inline literals in widgets.
@@ -2778,6 +2790,7 @@ pub fn all() -> &'static [(&'static str, &'static str)] {
         ("ACTIVITY_KIND_YAHOO_LABEL", ACTIVITY_KIND_YAHOO_LABEL),
         ("ACTIVITY_KIND_LAB_RUN_LABEL", ACTIVITY_KIND_LAB_RUN_LABEL),
         ("ACTIVITY_KIND_TRAINING_LABEL", ACTIVITY_KIND_TRAINING_LABEL),
+        ("TRAINING_EXIT_SIGNAL_REASON", TRAINING_EXIT_SIGNAL_REASON),
         ("ACTIVITY_TAPE_MORE_PREFIX", ACTIVITY_TAPE_MORE_PREFIX),
         ("ACTIVITY_TAPE_MORE_SUFFIX", ACTIVITY_TAPE_MORE_SUFFIX),
         // F5 — Forward paper-trade P/L framing (ADR-0060 § D5)

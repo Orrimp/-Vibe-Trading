@@ -86,7 +86,7 @@
 //! | # | symbol (file) | quoted line today | mutation | expected RED |
 //! |---|---|---|---|---|
 //! | E2-P7 (was P3) | `ui::state::update`, arm `Message::TrainingExited(_status)` (`crates/ui/src/state.rs`) | `// Subprocess has exited; clear the inflight handle.`, and the clear under it | replace the clear with a comment | `training_log_panel_visibility_gated_on_inflight`, at "training_inflight must be None after TrainingExited (Cancel button must disappear)", and `training_log_panel_clears_on_completion`, at "training_inflight must be None after TrainingExited(success)" |
-//! | E2-P9 (was P4) | `ui::state::update`, arm `Message::TrainingCancelPressed` | `// Drop the handle — Drop impl calls start_kill() → SIGKILL.`, and the clear under it | replace the clear with a comment | `training_log_panel_state_after_cancellation`, at "training_inflight must be None immediately after TrainingCancelPressed" |
+//! | E2-P9 (was P4) | `ui::state::update`, arm `Message::TrainingCancelPressed` | `// Drop the handle — its waiter SIGKILLs and reaps the child (bug-log #263).`, and the clear under it | replace the clear with a comment | `training_log_panel_state_after_cancellation`, at "training_inflight must be None immediately after TrainingCancelPressed" |
 //!
 //! Both probes were red here before Wave E2 too, on macOS: this file always
 //! drove the production arms. The port's value is that the same rows now
@@ -107,7 +107,7 @@ use std::os::windows::process::ExitStatusExt as _;
 use agent::EventBus;
 use agent::config::BusConfig;
 use smol_str::SmolStr;
-use ui::lab::trainer::{TrainingConfig, TrainingLogLine, cancellation_pair, spawn_training_run};
+use ui::lab::trainer::{TrainingConfig, TrainingOutput, cancellation_pair, spawn_training_run};
 use ui::state::{Cockpit, Message, update};
 
 // ── Test helpers ──────────────────────────────────────────────────────────────
@@ -138,16 +138,16 @@ fn stub_training_config() -> TrainingConfig {
 /// `spawn_training_run` (the call `cockpit_live.rs` makes on `TrainingPressed`),
 /// with the stub child.
 ///
-/// Returns the `SyncSender<TrainingLogLine>` so the test can drive log lines
+/// Returns the `SyncSender<TrainingOutput>` so the test can drive log lines
 /// independently (optional — most tests just drop it).
 fn arm_training_inflight(
     rt: &tokio::runtime::Runtime,
     cockpit: &mut Cockpit,
     bus: &Arc<EventBus>,
-) -> std::sync::mpsc::SyncSender<TrainingLogLine> {
+) -> std::sync::mpsc::SyncSender<TrainingOutput> {
     let cfg = stub_training_config();
     let (_, cancel_rx) = cancellation_pair();
-    let (line_tx, line_rx) = std::sync::mpsc::sync_channel::<TrainingLogLine>(16);
+    let (line_tx, line_rx) = std::sync::mpsc::sync_channel::<TrainingOutput>(16);
     let _line_rx_arc = Arc::new(std::sync::Mutex::new(Some(line_rx)));
 
     let (training_handle, _activity_handle) = spawn_training_run(

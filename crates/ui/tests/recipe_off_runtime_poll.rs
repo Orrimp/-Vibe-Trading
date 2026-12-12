@@ -742,7 +742,7 @@ use trading_core::{
     StrategySwapped, Symbol, Tick, Timeframe, Timestamp, Usdt, Venue,
 };
 use ui::lab::progress::LabProgressRecipe;
-use ui::lab::trainer::TrainingLogLine;
+use ui::lab::trainer::{TrainingLogLine, TrainingOutput};
 use ui::lab::training_log::TrainingLogRecipe;
 use ui::live::{
     ActivityRecipe, BakeoffProgressRecipe, ForwardPlanRecipe, NarrationOutcomeRecipe,
@@ -3458,7 +3458,7 @@ fn training_log_recipe_drains_off_runtime() {
     let _timing = timing_shared();
     let producer = ProducerRuntime::new();
     let executor = iced_executor();
-    let (tx, rx) = std::sync::mpsc::sync_channel::<TrainingLogLine>(256);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<TrainingOutput>(256);
     let cell = Arc::new(Mutex::new(Some(rx)));
     let recipe = TrainingLogRecipe {
         rt_handle: producer.handle(),
@@ -3483,10 +3483,10 @@ fn training_log_recipe_drains_off_runtime() {
         let sender = tx.clone();
         producer.produce(&what, async move {
             sender
-                .send(TrainingLogLine {
+                .send(TrainingOutput::Line(TrainingLogLine {
                     text: SmolStr::new(text),
                     is_stderr,
-                })
+                }))
                 .map_err(|e| format!("training log line {text:?}: {e}"))
         });
         let got = next_item(&reports, WAIT, &format!("{what}, sent with a sender alive"));

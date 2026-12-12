@@ -710,12 +710,12 @@ fn main() -> Result<()> {
         #[cfg(feature = "live")]
         lab_progress_recipe_salt: 0,
         // cockpit-activity-status-bar v0.1.0 Wave C — T-D-N8 / T-D-N9.
-        // Both handles start as None; started on the first activity trigger.
+        // Both activities start empty; started on the first activity trigger.
         #[cfg(feature = "live")]
         lab_run_activity: ui::lab::run_activity::LabRunActivity::default(),
         lab_run_mirror: ui::lab::run_mirror::LabRunMirror::default(),
         #[cfg(feature = "live")]
-        training_activity_handle: None,
+        training_activity: ui::lab::training_activity::TrainingActivity::default(),
         // cockpit-training-pressed-wiring v0.1.0 T-D-N1.
         // Training log channel: None until TrainingPressed fires.
         #[cfg(feature = "live")]
@@ -1013,9 +1013,9 @@ fn join_with_deadline(handle: std::thread::JoinHandle<()>, deadline: Duration) -
 /// are refcount bumps, `Cockpit::new()` allocates a few empty
 /// collections).
 // NOTE: Clone is implemented manually below because `agent::ActivityHandle`
-// is `!Clone` (uses `Cell<>` for throttle state). The manual impl returns
-// `None` for both activity handle fields — the clone is only used at boot
-// where both fields are always `None`, so this is semantically correct.
+// is `!Clone` (uses `Cell<>` for throttle state). The manual impl starts both
+// activities empty — the clone is only used at boot, where both activities
+// are always empty, so this is semantically correct.
 struct AppState {
     cockpit: Cockpit,
     bus: Arc<EventBus>,
@@ -1084,15 +1084,11 @@ struct AppState {
     /// `LabRunCompleted`.
     lab_run_mirror: ui::lab::run_mirror::LabRunMirror,
 
-    /// In-flight Training subprocess `ActivityHandle` (T-D-N9 approach A).
-    ///
-    /// Started on `TrainingPressed`; ticked on each `TrainingEventsRefreshed`;
-    /// ended (`Success` or `Cancelled`) on `TrainingExited` / `TrainingCancelPressed`.
-    /// Held on the iced side, like `lab_run_activity`.
-    ///
-    /// `None` when no training run is in flight.
+    /// The in-flight training run's `Training` activity (T-D-N9; bug-log `#263`): handed the
+    /// handle `spawn_training_run` started on `TrainingPressed`, then ticked, cancelled or ended
+    /// by the exit status by `TrainingActivity::observe`, which this wrapper calls once per message.
     #[cfg(feature = "live")]
-    training_activity_handle: Option<agent::ActivityHandle>,
+    training_activity: ui::lab::training_activity::TrainingActivity,
 
     // ── cockpit-training-pressed-wiring v0.1.0 T-D-N1 ────────────────────────
     /// In-flight training log receiver. `Some` while training is in-flight;
@@ -1101,7 +1097,7 @@ struct AppState {
     #[cfg(feature = "live")]
     training_log_rx: Option<
         std::sync::Arc<
-            std::sync::Mutex<Option<std::sync::mpsc::Receiver<ui::lab::trainer::TrainingLogLine>>>,
+            std::sync::Mutex<Option<std::sync::mpsc::Receiver<ui::lab::trainer::TrainingOutput>>>,
         >,
     >,
 
@@ -1244,10 +1240,9 @@ struct AppState {
 // ── Manual Clone for AppState ─────────────────────────────────────────────────
 //
 // `agent::ActivityHandle` is `!Clone` (uses `Cell<>` for the tick-throttle
-// state). The two activity-handle fields are always `None` at cold-boot (the
-// only site where `AppState` is cloned — see `app_state.clone()` in the
-// reflection / memory-mirror warm-up block), so returning `None` is
-// semantically correct for the clone.
+// state). Both activities are always empty at cold-boot (the only site where
+// `AppState` is cloned — see `app_state.clone()` in the reflection /
+// memory-mirror warm-up block), so the clone starts both empty.
 impl Clone for AppState {
     fn clone(&self) -> Self {
         Self {
@@ -1269,7 +1264,7 @@ impl Clone for AppState {
             // bug-log #246: no run is in flight at cold boot, the only clone site.
             lab_run_mirror: ui::lab::run_mirror::LabRunMirror::default(),
             #[cfg(feature = "live")]
-            training_activity_handle: None,
+            training_activity: ui::lab::training_activity::TrainingActivity::default(),
             // Training log receiver is not cloned — clone only happens at cold-boot.
             #[cfg(feature = "live")]
             training_log_rx: None,
@@ -1592,22 +1587,6 @@ impl AppState {
         // T-D3.4 — detect LabRunStopRequested to drop the cancel handle.
         let lab_run_stop_requested = matches!(&msg, Message::LabRunStopRequested);
 
-        // cockpit-activity-status-bar T-D-N9 / cockpit-training-pressed-wiring T-D-N1 —
-        // capture training lifecycle events. `TrainingPressed` is intercepted BELOW
-        // (before delegation) to spawn the subprocess and populate the activity handle.
-        // The lifecycle management below (cancel/exit/tick) operates on
-        // `training_activity_handle` which is populated by the interception.
-        #[cfg(feature = "live")]
-        let training_cancel_pressed = matches!(&msg, Message::TrainingCancelPressed);
-        #[cfg(feature = "live")]
-        let training_exited = matches!(&msg, Message::TrainingExited(_));
-        // Capture epoch for tick forwarding: use number of training events as proxy.
-        #[cfg(feature = "live")]
-        let training_events_count: Option<u64> = match &msg {
-            Message::TrainingEventsRefreshed(rows) => Some(rows.len() as u64),
-            _ => None,
-        };
-
         // ── cockpit-training-pressed-wiring v0.1.0 T-D-N1 — TrainingPressed intercept ──
         // Intercept BEFORE ui::state::update so the binary-side I/O wiring (spawn,
         // channel setup, handle storage) runs before the pure-state no-op arm.
@@ -1618,7 +1597,7 @@ impl AppState {
             // but defensive check matches the LabRunRequested precedent).
             if self.cockpit.lab_state.training_inflight.is_none() {
                 use ui::lab::trainer::{
-                    TrainingLogLine, cancellation_pair, default_training_config, spawn_training_run,
+                    TrainingOutput, cancellation_pair, default_training_config, spawn_training_run,
                 };
 
                 // Build TrainingConfig from workspace defaults (R3 / Q1=(a)).
@@ -1628,7 +1607,7 @@ impl AppState {
                 let (cancel_handle, cancel_rx) = cancellation_pair();
 
                 // Build the log line channel (256-slot per R1.1 step 3).
-                let (line_tx, line_rx) = std::sync::mpsc::sync_channel::<TrainingLogLine>(256);
+                let (line_tx, line_rx) = std::sync::mpsc::sync_channel::<TrainingOutput>(256);
 
                 // Stash the receiver so the TrainingLogRecipe can take it in stream().
                 let line_rx_arc = std::sync::Arc::new(std::sync::Mutex::new(Some(line_rx)));
@@ -1646,7 +1625,7 @@ impl AppState {
                 ) {
                     Ok((training_handle, activity_handle)) => {
                         self.cockpit.lab_state.training_inflight = Some(training_handle);
-                        self.training_activity_handle = activity_handle;
+                        self.training_activity.hold(activity_handle);
                         self.cockpit.lab_state.training_cancel = Some(cancel_handle);
                     }
                     Err(e) => {
@@ -1668,9 +1647,9 @@ impl AppState {
         }
 
         // ── cockpit-training-pressed-wiring v0.1.0 T-D-N1 — TrainingExited clear ──
-        // Clear training-specific resources when the subprocess exits. The Wave C
-        // T-D-N9 lifecycle arm above already handles `training_activity_handle`;
-        // here we additionally clear the log channel so the recipe goes idle.
+        // Clear training-specific resources when the subprocess exits.
+        // `TrainingActivity::observe` (below) ends the activity; here we clear the
+        // log channel so the recipe goes idle.
         #[cfg(feature = "live")]
         if matches!(msg, Message::TrainingExited(_)) {
             self.training_log_rx = None;
@@ -1683,6 +1662,12 @@ impl AppState {
             self.training_log_rx = None;
             self.cockpit.lab_state.training_cancel = None;
         }
+
+        // cockpit-activity-status-bar T-D-N9 / bug-log #263: the Training activity's tick, Cancel
+        // and end, by the exit status (ui::lab::training_activity). Here, before `msg` moves
+        // into `update`; `update` has no early return before this line.
+        #[cfg(feature = "live")]
+        self.training_activity.observe(&msg);
 
         // bug-log #246: a Lab run's result is stored under the tuple the run was REQUESTED for
         // (captured at LabRunRequested), not the one on screen when it completes, and its fills
@@ -1825,33 +1810,6 @@ impl AppState {
             // header has its own "best of the bake-off" provenance).
             self.cockpit.pending_forward_promotion = None;
             return iced::Task::done(Message::ForwardPaperTradeStarted(budget, fx_note));
-        }
-
-        // ── cockpit-activity-status-bar T-D-N9 — Training activity handle ──────
-        // Approach A: handle held on the iced side; ticked via TrainingEventsRefreshed
-        // messages (1 Hz poller per cockpit-training-control R7).
-        #[cfg(feature = "live")]
-        {
-            // Tick on new training events.
-            if let Some(count) = training_events_count
-                && count > 0
-                && let Some(ref handle) = self.training_activity_handle
-            {
-                // Use the running total length of training_events as
-                // a monotonic progress counter.
-                let total_events = self.cockpit.lab_state.training_events.len() as u64;
-                handle.tick(total_events);
-            }
-            // End on cancel pressed: cancel the activity.
-            if training_cancel_pressed && let Some(handle) = self.training_activity_handle.take() {
-                handle.cancel();
-                // Drop emits End { Cancelled }.
-            }
-            // End on subprocess exited: success.
-            if training_exited {
-                // Drop emits End { Success } — no explicit call needed.
-                self.training_activity_handle = None;
-            }
         }
 
         // T-D1.3 / T-D1.5 (lab-end-to-end-v2) / bug-log #246: `lab_run_mirror.observe` above

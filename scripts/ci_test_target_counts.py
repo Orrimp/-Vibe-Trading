@@ -38,13 +38,14 @@ THE COUNTS ARE DECLARED, NOT MEASURED OFF THE SUBJECT. Each one was read off
 the source at the stage that ships it: the `#[test]` / `#[tokio::test]` items
 that survive the leg's cfg set. Both legs build ui's default features (`live`,
 `yahoo`, `binance`, `live-fx`); Windows adds `fixtures`, which no declared file
-has a cfg on. Seven declared files are OS-gated at file level (ADR-0057 D2, pixels
+has a cfg on. Eight declared files are OS-gated at file level (ADR-0057 D2, pixels
 are macOS-canonical), so each declares its count on macOS and 0 on Windows:
 `activity_tape_failed_hold_render` (bug-log `#217`),
 `plan_export_button_render` and `forward_plan_populated_render` (bug-log `#223`
 and `#222`), `lab_custom_range_render` (bug-log `#230`) and
 `lab_run_mirror_render` (bug-log `#246`) are
-`#![cfg(target_os = "macos")]`; `lab_stop_render` (bug-log `#215`) is
+`#![cfg(target_os = "macos")]`; `lab_stop_render` (bug-log `#215`) and
+`training_exit_render` (bug-log `#263`) are
 `#![cfg(all(target_os = "macos", feature = "live"))]`; and `lab_run_activity_render`
 (bug-log `#224`) is `#![cfg(all(target_os = "macos", feature = "yahoo", feature =
 "binance"))]`. One more,
@@ -52,8 +53,10 @@ and `#222`), `lab_custom_range_render` (bug-log `#230`) and
 on its 4 pixel items only, so Windows lists 4 fewer. The rows make the macOS-only
 AD-10 proofs' counts a measurement instead of a silent zero. No other declared
 file puts a `target_os`, `unix` or `windows` cfg on a test item (the `cfg(unix)` /
-`cfg(windows)` lines left in two of them gate `use` imports only), so every other
-row carries the same number for both legs.
+`cfg(windows)` lines left in two of them gate `use` imports only, and
+`tests/training_stub/mod.rs`, which `activity_tape_training_run` and
+`training_exit_render` include, gates the body of its `exit_with` helper; bug-log
+`#263`), so every other row carries the same number for both legs.
 
 PER LEG, ON PURPOSE. The table still names both legs on every row, with no
 default and no inheritance. Each column is a claim of its own (the E2/E3 ports
@@ -153,10 +156,14 @@ DECLARED: dict[str, dict] = {
     },
     # ── Wave E3 (Windows port; `fixtures` gates removed; lab_run_engine) ─────
     "activity_tape_training_run": {
-        "macos": 3,
-        "windows": 3,
-        "why": "Both tests were `#[cfg(unix)]` until Wave E3, which dropped the "
-               "gates and added `stub_child_is_rejected_by_libtest` (2 -> 3).",
+        "macos": 14,
+        "windows": 14,
+        "why": "A1-A6, E1-E3, K1, K2, W1, `stub_child_is_rejected_by_libtest` and the "
+               "`#[ignore]`d `training_stub::training_stub_child` (which `--list` "
+               "includes), bug-log #263 (3 -> 14): the production `TrainingActivity` on a "
+               "real bus, a real child posting its exit through the recipe body, the kill "
+               "posting none, the binary's wiring; `live` file gate, no OS cfg on any test "
+               "item; 2 -> 3 at Wave E3, when both tests lost their `#[cfg(unix)]`.",
     },
     "audit_filter_chip_emits_filter_changed": {
         "macos": 3,
@@ -396,11 +403,22 @@ DECLARED: dict[str, dict] = {
                "`--list` includes. `#![cfg(target_os = \"macos\")]` (ADR-0057 D2), so "
                "Windows lists 0 by design.",
     },
+    # ── bug-log #263 (the cockpit awaits its training child; ADR-0034, ADR-0042 amended) ──
+    "training_exit_render": {
+        "macos": 6,
+        "windows": 0,
+        "why": "T1-T4, the AD-10 pixel proof that a training run that exits 1 draws a red "
+               "Training row and either exit returns the Train panel to Train (no Cancel), with "
+               "the held run's Cancel as the negative control, + the `#[ignore]` `measure` and "
+               "the included `#[ignore]`d `training_stub::training_stub_child`, which `--list` "
+               "includes. `#![cfg(all(target_os = \"macos\", feature = \"live\"))]` "
+               "(ADR-0057 D2), so Windows lists 0 by design.",
+    },
 }
 
 # Non-vacuity floor for the declaration itself: deleting rows must be deliberate.
 # Raise it when a row is added; lowering it is a decision, not a fix.
-MIN_DECLARED = 31
+MIN_DECLARED = 32
 
 # ── Parsing ───────────────────────────────────────────────────────────────────
 

@@ -63,8 +63,10 @@
 //!
 //! ## The channel
 //!
-//! Every test sends over a std `sync_channel::<TrainingLogLine>(16)`.
-//! Production's is `sync_channel::<TrainingLogLine>(256)` (`cockpit_live.rs`,
+//! Every test sends over a std `sync_channel::<TrainingOutput>(16)`, each line as
+//! `TrainingOutput::Line(TrainingLogLine { .. })` (bug-log `#263`; no test here sends an
+//! exit, which `lab::training_log::tests` U3 relays). Production's is
+//! `sync_channel::<TrainingOutput>(256)` (`cockpit_live.rs`,
 //! `trainer::spawn_training_run`); no test here buffers more than three lines,
 //! so the depth is unobservable. Every send is checked (`SyncSender::send`
 //! returns the failure): what a test counts as sent did enter the channel.
@@ -106,14 +108,15 @@
 //! E1-P16. All three edit `crates/ui/src/lab/training_log.rs`. E1-P15's OLD
 //! (the four lines `self.rx` ... `.take()`) lies inside E1-P14's (the whole
 //! `let rx_opt = {` block), so apply them one at a time, each to a byte-exact
-//! HEAD copy. E1-P16 emits unused-import warnings (`SmolStr`, `StreamExt`)
-//! while applied; never run clippy with a probe applied.
+//! HEAD copy. E1-P16 emits an unused-import warning (`StreamExt`; the module
+//! imports no `SmolStr` since bug-log `#263`) while applied; never run clippy with
+//! a probe applied.
 //!
 //! | # | symbol (file) | quoted line today | mutation | expected RED |
 //! |---|---|---|---|---|
-//! | E1-P14 | `<TrainingLogRecipe as Recipe>::stream` (`crates/ui/src/lab/training_log.rs`; story-designated, wave row E1: "training_log.rs:83-88 take-removal") | the `let rx_opt = {` block (`let _guard = self.rt_handle.enter();`, `self.rx`, `.lock()`, `.unwrap_or_else(std::sync::PoisonError::into_inner)`, `.take()`, `};`) | replace the block with `let rx_opt: Option<std::sync::mpsc::Receiver<TrainingLogLine>> = None;` (the recipe never takes; its stream is `stream_impl(None)`) | `training_log_recipe_stream_takes_receiver_once`, at "training log recipe: `Recipe::stream` took the receiver (cell None right after stream() returns)" (the cell still holds `Some`) |
-//! | E1-P15 | `<TrainingLogRecipe as Recipe>::stream` | `self.rx` / `.lock()` / `.unwrap_or_else(std::sync::PoisonError::into_inner)` / `.take()` (inside the `let rx_opt = {` block) | take, then re-arm the cell with a DEAD receiver: `let taken = cell.take(); *cell = Some(std::sync::mpsc::channel::<TrainingLogLine>().1); taken` | `training_log_recipe_stream_takes_receiver_once`, ONLY at "training log recipe: `Recipe::stream` took the receiver (cell None right after stream() returns)" (the cell holds the dead receiver). Past that line the test would stay green (reasoned): the taken receiver still relays, and the salt-2 recipe takes the dead receiver, whose sender is already dropped, so its bridge's `recv()` errs, the closure returns and that stream ENDS |
-//! | E1-P16 | `ui::lab::training_log::stream_impl` (the old P1, re-cited onto the post-`#196` body) | `Box::pin(lines.map(` ... `))`, the last line of `stream_impl` | → `drop(lines);` then `Box::pin(futures::stream::empty())` (the relay yields nothing and ends at once) | all four tests: `sentinel_log_line_emitted_before_subprocess_spawn`, at `.expect("stream must not be empty when receiver has a pending message")`; `stream_impl_some_relays_every_line_none_relays_nothing`, at "training log: stream_impl(Some(rx)) relays every line in order, then the stream ENDS" (left `[]`); `log_stream_survives_recipe_drop`, at "stream must yield exactly the 2 pre-queued lines before EOF" (left `0`); `training_log_recipe_stream_takes_receiver_once`, at "training log recipe: the three lines are relayed in order, then the stream ENDS" (left `[]`) |
+//! | E1-P14 | `<TrainingLogRecipe as Recipe>::stream` (`crates/ui/src/lab/training_log.rs`; story-designated, wave row E1: "training_log.rs:83-88 take-removal") | the `let rx_opt = {` block (`let _guard = self.rt_handle.enter();`, `self.rx`, `.lock()`, `.unwrap_or_else(std::sync::PoisonError::into_inner)`, `.take()`, `};`) | replace the block with `let rx_opt: Option<std::sync::mpsc::Receiver<TrainingOutput>> = None;` (the recipe never takes; its stream is `stream_impl(None)`) | `training_log_recipe_stream_takes_receiver_once`, at "training log recipe: `Recipe::stream` took the receiver (cell None right after stream() returns)" (the cell still holds `Some`) |
+//! | E1-P15 | `<TrainingLogRecipe as Recipe>::stream` | `self.rx` / `.lock()` / `.unwrap_or_else(std::sync::PoisonError::into_inner)` / `.take()` (inside the `let rx_opt = {` block) | take, then re-arm the cell with a DEAD receiver: `let taken = cell.take(); *cell = Some(std::sync::mpsc::channel::<TrainingOutput>().1); taken` | `training_log_recipe_stream_takes_receiver_once`, ONLY at "training log recipe: `Recipe::stream` took the receiver (cell None right after stream() returns)" (the cell holds the dead receiver). Past that line the test would stay green (reasoned): the taken receiver still relays, and the salt-2 recipe takes the dead receiver, whose sender is already dropped, so its bridge's `recv()` errs, the closure returns and that stream ENDS |
+//! | E1-P16 | `ui::lab::training_log::stream_impl` (the old P1, re-cited onto the post-`#196` body) | `Box::pin(lines.map(` ... `}))`, the last expression of `stream_impl` (four lines since bug-log `#263`) | → `drop(lines);` then `Box::pin(futures::stream::empty())` (the relay yields nothing and ends at once) | all four tests: `sentinel_log_line_emitted_before_subprocess_spawn`, at `.expect("stream must not be empty when receiver has a pending message")`; `stream_impl_some_relays_every_line_none_relays_nothing`, at "training log: stream_impl(Some(rx)) relays every line in order, then the stream ENDS" (left `[]`); `log_stream_survives_recipe_drop`, at "stream must yield exactly the 2 pre-queued lines before EOF" (left `0`); `training_log_recipe_stream_takes_receiver_once`, at "training log recipe: the three lines are relayed in order, then the stream ENDS" (left `[]`) |
 //!
 //! The tests each probe leaves GREEN (reasoned): under E1-P14 and E1-P15, the
 //! three `stream_impl` tests, which never call `Recipe::stream` and so cannot
@@ -185,7 +188,7 @@ use futures::{FutureExt, StreamExt};
 use iced::advanced::subscription::{EventStream, Recipe};
 use smol_str::SmolStr;
 use tokio::time::timeout;
-use ui::lab::trainer::TrainingLogLine;
+use ui::lab::trainer::{TrainingLogLine, TrainingOutput};
 use ui::lab::training_log::{TrainingLogRecipe, stream_impl};
 use ui::state::Message;
 
@@ -208,12 +211,12 @@ fn sent_texts() -> Vec<&'static str> {
 
 /// Send every line of [`LINES`], each send CHECKED (`SyncSender::send` returns
 /// the failure; the channel is empty and deep enough, so none blocks).
-fn send_lines(tx: &std::sync::mpsc::SyncSender<TrainingLogLine>, what: &str) {
+fn send_lines(tx: &std::sync::mpsc::SyncSender<TrainingOutput>, what: &str) {
     for (text, is_stderr) in LINES {
-        tx.send(TrainingLogLine {
+        tx.send(TrainingOutput::Line(TrainingLogLine {
             text: SmolStr::new(text),
             is_stderr,
-        })
+        }))
         .unwrap_or_else(|e| panic!("{what}: the checked send of {text:?} failed: {e}"));
     }
 }
@@ -291,7 +294,7 @@ async fn drain_to_end(stream: &mut BoxStream<'static, Message>, what: &str) -> V
 /// Test double for the `std::sync::mpsc` channel that the real
 /// `spawn_training_run` produces.
 ///
-/// Holds the `SyncSender<TrainingLogLine>` so test code can drive lines into
+/// Holds the `SyncSender<TrainingOutput>` so test code can drive lines into
 /// the stream, and the `Receiver` in an `Arc<Mutex<Option<_>>>` shaped like
 /// production's cell. `take_rx()` is the TEST's own hand-off of that receiver
 /// to `stream_impl`; it is not production's take, which only
@@ -303,17 +306,17 @@ async fn drain_to_end(stream: &mut BoxStream<'static, Message>, what: &str) -> V
 struct MockTrainingLogChannel {
     /// The sender half. Tests drive this; the channel closes when ALL sender
     /// clones are dropped.
-    pub tx: std::sync::mpsc::SyncSender<TrainingLogLine>,
+    pub tx: std::sync::mpsc::SyncSender<TrainingOutput>,
     /// The receiver, in a cell shaped like the one production stores on
     /// `AppState`.
-    pub rx_opt: Arc<Mutex<Option<std::sync::mpsc::Receiver<TrainingLogLine>>>>,
+    pub rx_opt: Arc<Mutex<Option<std::sync::mpsc::Receiver<TrainingOutput>>>>,
 }
 
 impl MockTrainingLogChannel {
     /// Depth [`CHANNEL_DEPTH`] (16), as the lib's
     /// `stream_yields_lines_and_terminates` unit test uses.
     fn new() -> Self {
-        let (tx, rx) = std::sync::mpsc::sync_channel::<TrainingLogLine>(CHANNEL_DEPTH);
+        let (tx, rx) = std::sync::mpsc::sync_channel::<TrainingOutput>(CHANNEL_DEPTH);
         Self {
             tx,
             rx_opt: Arc::new(Mutex::new(Some(rx))),
@@ -325,16 +328,16 @@ impl MockTrainingLogChannel {
         &self,
         text: &str,
         is_stderr: bool,
-    ) -> Result<(), std::sync::mpsc::SendError<TrainingLogLine>> {
-        self.tx.send(TrainingLogLine {
+    ) -> Result<(), std::sync::mpsc::SendError<TrainingOutput>> {
+        self.tx.send(TrainingOutput::Line(TrainingLogLine {
             text: SmolStr::new(text),
             is_stderr,
-        })
+        }))
     }
 
     /// Take the `Receiver` out of the mock's cell, to hand it to
     /// `stream_impl`. Returns `None` if it was already taken.
-    fn take_rx(&self) -> Option<std::sync::mpsc::Receiver<TrainingLogLine>> {
+    fn take_rx(&self) -> Option<std::sync::mpsc::Receiver<TrainingOutput>> {
         self.rx_opt
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -423,7 +426,7 @@ async fn sentinel_log_line_emitted_before_subprocess_spawn() {
 /// `training_log_recipe_stream_takes_receiver_once`, not here.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn stream_impl_some_relays_every_line_none_relays_nothing() {
-    let (tx, rx) = std::sync::mpsc::sync_channel::<TrainingLogLine>(CHANNEL_DEPTH);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<TrainingOutput>(CHANNEL_DEPTH);
     send_lines(&tx, "training log");
 
     let mut some = stream_impl(Some(rx));
@@ -536,7 +539,7 @@ async fn log_stream_survives_recipe_drop() {
 /// there one line earlier, so that would hold by construction.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn training_log_recipe_stream_takes_receiver_once() {
-    let (tx, rx) = std::sync::mpsc::sync_channel::<TrainingLogLine>(CHANNEL_DEPTH);
+    let (tx, rx) = std::sync::mpsc::sync_channel::<TrainingOutput>(CHANNEL_DEPTH);
     let cell = Arc::new(Mutex::new(Some(rx)));
     send_lines(&tx, "training log recipe");
 

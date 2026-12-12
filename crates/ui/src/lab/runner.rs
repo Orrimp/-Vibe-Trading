@@ -1521,7 +1521,7 @@ pub fn spawn_lab_run(
     // path: the exact wire shape of a real run that produced nothing. Both
     // siblings answer the same case with `Err`:
     //     spawn_bakeoff       -> Err(LEADERBOARD_RUN_NEEDS_LIVE)   (leaderboard/runner.rs:246)
-    //     spawn_training_run  -> Err("training not supported ...")  (lab/trainer.rs:363)
+    //     spawn_training_run  -> Err("training not supported ...")  (lab/trainer.rs, its non-live stub)
     // Two of three bailed; one returned a plausible value. That is the same
     // discriminator that separated harmless `backtest/candle` (all off-arms
     // bail) from bug-log #81 (`backtest/realdata` returns a bare `None`).

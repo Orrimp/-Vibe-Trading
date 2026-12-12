@@ -1429,9 +1429,10 @@ pub type BakeoffProgressCell =
 pub type LabProgressCell =
     Arc<std::sync::Mutex<Option<tokio::sync::mpsc::Receiver<backtest::progress::Progress>>>>;
 
-/// The training-log channel (a std receiver); `TrainingLogRecipe` takes it once.
+/// The training-output channel (a std receiver: a run's log lines, then its exit, bug-log
+/// `#263`); `TrainingLogRecipe` takes it once.
 pub type TrainingLogCell =
-    Arc<std::sync::Mutex<Option<std::sync::mpsc::Receiver<crate::lab::trainer::TrainingLogLine>>>>;
+    Arc<std::sync::Mutex<Option<std::sync::mpsc::Receiver<crate::lab::trainer::TrainingOutput>>>>;
 
 /// Whether the cockpit holds one recipe's input (its receiver cell or handle).
 ///

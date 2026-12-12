@@ -610,3 +610,34 @@ not panic.
   by construction).
 - Subscription precedent: `crates/ui/src/cockpit_live.rs::subscription_for`
   (recipe identity via `with_id`, side-thread tokio runtime bridge).
+
+## Changelog
+
+- 2026-12-12 (bug-log `#263` fix): amendment — the cockpit awaits its training
+  child. D4's "The cockpit detects SIGKILL via its own `Child::wait()`
+  ExitStatus (`R9.4`)" was never built: nothing awaited the child, so
+  `Message::TrainingExited` had no producer. The Train panel kept Cancel after
+  `train_tcn` exited on its own, and Train did nothing until Cancel was
+  pressed. Now `lab::trainer::spawn_training_child`, which `spawn_training_run`
+  calls, hands the child to a waiter task on the runtime: once the child exits
+  and both pipe pumps reach EOF, the waiter sends `TrainingOutput::Exited(status)`
+  as the run channel's last item, and `TrainingLogRecipe` relays it as
+  `Message::TrainingExited(status)` after every log line (so a failed run's
+  last stderr lines survive the binary's clear of the log channel). Q2's
+  SIGKILL-on-drop is kept by another mechanism: `TrainingHandle` is the
+  waiter's kill switch (a oneshot), and dropping it (a Cancel, or the cockpit
+  closing) makes the waiter `start_kill` (SIGKILL on Unix, `TerminateProcess`
+  on Windows), reap the child, and send no exit; `kill_on_drop(true)` covers a
+  runtime that shuts down first. The kill now lands on the waiter's next wake
+  instead of inside `Drop`. Still not built: the status strip's
+  "Failed: …" (D4); the panel returns to Idle (bug-log sibling, open). A stale
+  exit can clear a new run only if an exit the old stream had already handed to
+  iced is delivered after the next Train press (the Train button has no
+  `on_press` while a run is held, so a Cancel and a Train cannot share one event
+  batch; REASONED, accepted; a run id on `TrainingExited` would close it). Enforced by: ci.yml's `cargo test -p ui` steps (both legs), through
+  `tests/activity_tape_training_run.rs` E1-E3 and K1/K2 (a real child: the
+  exit is posted last, and a kill posts none) and the lib's
+  `lab::trainer::tests` U1, U2, U4 (the exit waits for every pump) and
+  `cancel_handle_drop_kills_child`; the declared counts are in
+  `scripts/ci_test_target_counts.py`. D1-D10 otherwise unchanged; UI-only;
+  anchors 119/119.

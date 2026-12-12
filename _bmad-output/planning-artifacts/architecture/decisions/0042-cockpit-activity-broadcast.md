@@ -443,3 +443,27 @@ approach because:
   counts are declared in `scripts/ci_test_target_counts.py` (10 on both legs;
   5 on macOS, 0 on Windows). D1.1–D1.5 unchanged; the tape and the widget unchanged; UI-only; anchors
   119/119.
+- 2026-12-12 (bug-log `#263` fix): amendment — what the Training activity
+  ends with. D1.3's outcomes for the binary's `Training` producer, read off
+  the child's exit status by `ui::lab::trainer::training_exit_outcome`: a zero
+  exit gives `Success`; a non-zero exit gives
+  `Failed("train_tcn exited with code <n>")`; no code (a signal, on Unix)
+  gives `Failed("train_tcn was stopped by a signal")`; a Cancel gives
+  `Cancelled` at the press, and a later exit ends nothing (one End per run).
+  Before this fix the activity never ended on a natural exit (nothing posted
+  `TrainingExited`; ADR-0034 § Changelog), and the binary's arm would have
+  ended it `Success` whatever the status (Drop's default). The Training Tick's
+  `current` is now the held run's cumulative `TrainingEventsRefreshed` row
+  count; it used to be the Lab's all-runs ring length, capped at 1024. No
+  production producer feeds those rows yet (ADR-0048 Known residuals,
+  `TrainingPoller` K1), so no drawn value changes. The lifecycle moved into
+  `ui::lab::training_activity::TrainingActivity` (`hold`, `observe`); the
+  binary's two calls are pinned at the source level (W1), because `AppState`
+  cannot be built in a test (ADR-0048 K3 #6). Enforced by: ci.yml's
+  `cargo test -p ui` steps (both legs; the pixel target on the macOS leg
+  only), through the lib's U1-U3, `tests/activity_tape_training_run.rs`
+  (A1-A6, E1-E3, W1) and `tests/training_exit_render.rs` (T1-T4, AD-10,
+  macOS); the two targets' counts are declared in
+  `scripts/ci_test_target_counts.py` (14 on both legs; 6 on macOS, 0 on
+  Windows). D1.1–D1.5 unchanged; the tape and the widget unchanged; UI-only;
+  anchors 119/119.
