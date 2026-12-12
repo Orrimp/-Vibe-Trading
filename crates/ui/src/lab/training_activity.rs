@@ -2,7 +2,9 @@
 //! iced side), moved out of `bin/cockpit_live.rs` by bug-log `#263` so that a test drives the
 //! code the binary runs (`AppState` cannot be built in a test, ADR-0048 K3 #6). The binary hands
 //! [`TrainingActivity::hold`] the handle `spawn_training_run` started and calls
-//! [`TrainingActivity::observe`] once per message.
+//! [`TrainingActivity::observe`] once per message the door at the top of its `update` admits:
+//! every message but a `LabRunRequested` while a Lab run is in flight, which it drops first
+//! (bug-log `#279`).
 //!
 //! A launch the OS refuses never reaches `hold`: `spawn_training_run` ends the activity it
 //! started through `end_failed_launch` before it returns the `Err` (bug-log `#283`). So every

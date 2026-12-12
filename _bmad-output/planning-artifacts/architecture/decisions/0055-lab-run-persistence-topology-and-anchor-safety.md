@@ -5,7 +5,7 @@ status: accepted
 date: 2026-06-12
 supersedes: none
 superseded-by: none
-updated: 2026-11-30
+updated: 2026-12-12
 ---
 
 # ADR-0055: Lab run persistence topology & anchor-safety
@@ -690,7 +690,10 @@ the chart's markers for any stored run.
   pair's symbol, the committed `range` (ADR-0105 D3, never the Custom editor's draft) and
   `data_source`. It is taken from the state `runner::lab_run_config` builds the run from, and held
   by `ui::lab::run_mirror::LabRunMirror`, which the live binary calls once per message, as one
-  unconditional statement before `update`.
+  unconditional statement before `update`. *(2026-12-12, bug-log `#279`: "once per message" now
+  reads "once per message the binary's door admits": every message but a `LabRunRequested` while
+  a Lab run is in flight, which `cockpit_live` drops as its `update`'s first statement, before
+  `observe`. The call itself is still one unconditional statement before `update`.)*
 - **D10.2** `LabRunCompleted(Ok)` stores the result under that tuple, whatever is on screen, with
   prev ← last. `Err` stores nothing (R2.3). Both release the tuple, and a completion with no
   captured tuple stores nothing.
@@ -715,6 +718,12 @@ the chart's markers for any stored run.
   the second's handle, cancelling the second unless it already finished; a second run that ends
   `Ok` after that is not stored (before D10 it was stored under the tuple on screen). Filed as
   bug-log `#279`, whose fix is an in-flight guard in the binary, not a change to D10.
+  *(2026-12-12, bug-log `#279`: now a guard. `cockpit_live`'s `update` drops a `LabRunRequested`
+  while a Lab run is in flight as its first statement, through
+  `ui::lab::runner::is_lab_run_request_while_in_flight` (in flight is `Cockpit::lab_run_inflight`,
+  from an accepted request to its completion, a Stop included). So no second run is built,
+  spawned or started, and `LabRunMirror` keeps the in-flight run's tuple. `state::update`'s arm
+  ignores it too. D10.1 is qualified above; D10.2-D10.5 unchanged.)*
 
 **Enforced by.**
 
@@ -722,7 +731,11 @@ the chart's markers for any stored run.
   D10.1's wiring (W1: the call's position, the markers return's position, nothing of the old store
   left) and D10.3's readers and one definition (W2) at the source level.
 - `cargo test -p ui --test lab_run_mirror_render` (macOS, AD-10): D10.3-D10.5 at the pixel layer
-  (L1-L7).
+  (L1-L9; L8, L9: a batched second request does not re-key the run).
+- `cargo test -p ui --test lab_run_request_guard`: the guard at the event layer (U1, U2, D1, D2,
+  G1-G4), the premise through the Lab view in iced_test's Simulator (B1, B2), and the binary's
+  door at the source level by position, as `update`'s only early return before its observers
+  (W1).
 - D10.1's committed range: `lab_custom_range_render` F6 (probe T246-P14).
 
 The probes and their measured red sets are in bug-log `#246`. D1-D9 unchanged; anchor-neutral,
@@ -730,6 +743,15 @@ The probes and their measured red sets are in bug-log `#246`. D1-D9 unchanged; a
 
 ## Changelog
 
+- 2026-12-12 (orchestrator, bug-log `#279` fix): **D10's one-run premise is a guard; D10.1's
+  'once per message' is qualified.** `cockpit_live`'s `update` drops a `LabRunRequested` while a
+  Lab run is in flight as its first statement, through
+  `ui::lab::runner::is_lab_run_request_while_in_flight` (in flight is `Cockpit::lab_run_inflight`,
+  from an accepted request to its completion, a Stop included), so a batched double-click builds,
+  spawns and starts one run and `LabRunMirror` keeps its tuple; `state::update`'s arm ignores the
+  request too. D10.1's "once per message" reads "once per message the binary's door admits".
+  Pinned by `lab_run_request_guard.rs` (11 tests) and `lab_run_mirror_render.rs` L8, L9. No other
+  decision changes; no ADR added. Anchor-neutral, 119/119.
 - 2026-11-30 (orchestrator, bug-log `#246` fix): **D10, a Lab run's result belongs to the tuple
   it was requested for.** The amendment "2026-11-30 (bug-log `#246`)" above: the tuple is
   captured at `LabRunRequested` (`LabState::tuple()`, held by `ui::lab::run_mirror::LabRunMirror`,

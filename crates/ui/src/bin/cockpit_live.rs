@@ -1066,7 +1066,8 @@ struct AppState {
         >,
     >,
 
-    /// Salt bumped on every `LabRunRequested` so `LabProgressRecipe::hash`
+    /// Salt bumped for every run the binary spawns (an accepted `LabRunRequested` with a
+    /// strategy and a pair; bug-log `#279`) so `LabProgressRecipe::hash`
     /// returns a fresh identity per run (iced de-duplicates subscriptions by hash).
     #[cfg(feature = "live")]
     lab_progress_recipe_salt: u64,
@@ -1074,19 +1075,24 @@ struct AppState {
     // ── cockpit-activity-status-bar v0.1.0 Wave C — T-D-N8 / T-D-N9 ─────────
     /// The in-flight Lab run's `LabRun` activity (T-D-N8; bug-log `#224`), started on
     /// `LabRunRequested` and then ticked, cancelled or ended by `LabRunActivity::observe`,
-    /// which this wrapper calls once per message.
+    /// which this wrapper calls once per message the door at the top of `update` admits: every
+    /// message but a `LabRunRequested` while a Lab run is in flight, which it drops first
+    /// (bug-log `#279`).
     #[cfg(feature = "live")]
     lab_run_activity: ui::lab::run_activity::LabRunActivity,
 
     /// The tuple of the Lab run in flight and the store of its result under that tuple
-    /// (bug-log `#246`): `LabRunMirror::observe`, which this wrapper calls once per message,
-    /// captures the tuple at `LabRunRequested` and stores the `RunReportMirror` under it at
-    /// `LabRunCompleted`.
+    /// (bug-log `#246`): `LabRunMirror::observe` captures the tuple at `LabRunRequested` and
+    /// stores the `RunReportMirror` under it at `LabRunCompleted`. This wrapper calls it once per
+    /// message the door at the top of `update` admits: every message but a `LabRunRequested`
+    /// while a Lab run is in flight, which it drops first (bug-log `#279`).
     lab_run_mirror: ui::lab::run_mirror::LabRunMirror,
 
     /// The in-flight training run's `Training` activity (T-D-N9; bug-log `#263`): handed the
     /// handle `spawn_training_run` started on `TrainingPressed`, then ticked, cancelled or ended
-    /// by the exit status by `TrainingActivity::observe`, which this wrapper calls once per message.
+    /// by the exit status by `TrainingActivity::observe`, which this wrapper calls once per message
+    /// the door at the top of `update` admits: every message but a `LabRunRequested` while a Lab
+    /// run is in flight, which it drops first (bug-log `#279`).
     #[cfg(feature = "live")]
     training_activity: ui::lab::training_activity::TrainingActivity,
 
@@ -1380,6 +1386,18 @@ impl AppState {
     }
 
     fn update(&mut self, msg: Message) -> iced::Task<Message> {
+        // bug-log #279: a Lab Run press while a Lab run is in flight is dropped here, before
+        // anything reads it (`ui::lab::runner::is_lab_run_request_while_in_flight`). iced applies
+        // every message of one event batch before it builds the view again, so a double-click
+        // can deliver a second `LabRunRequested` before the Run button is rebuilt disabled;
+        // built and spawned, its cancel handle replaced (and so cancelled) the first run's, and
+        // the run mirror took its tuple. This is `update`'s only early return before the
+        // observers below; `tests/lab_run_request_guard.rs` W1 pins it as the first statement.
+        // It also skips `ui::state::update`'s dirty check and flush for this one message, which
+        // changes nothing; a write already due lands on the next message.
+        if ui::lab::runner::is_lab_run_request_while_in_flight(&self.cockpit, &msg) {
+            return iced::Task::none();
+        }
         // Capture the tx_id before delegating so we can dispatch the
         // async fetch after `update` mutates the model.
         let tx_id = match &msg {
@@ -1665,7 +1683,9 @@ impl AppState {
 
         // cockpit-activity-status-bar T-D-N9 / bug-log #263: the Training activity's tick, Cancel
         // and end, by the exit status (ui::lab::training_activity). Here, before `msg` moves
-        // into `update`; `update` has no early return before this line.
+        // into `update`; `update`'s only early return before this line is the bug-log #279 door
+        // at its top, which drops nothing but a `LabRunRequested` while a Lab run is in flight, a
+        // message this observer ignores.
         #[cfg(feature = "live")]
         self.training_activity.observe(&msg);
 
@@ -1681,7 +1701,9 @@ impl AppState {
 
         // cockpit-activity-status-bar T-D-N8 / bug-log #224: the LabRun activity's tick, Stop
         // and end, by the run's classified outcome (ui::lab::run_activity). Here, before `msg`
-        // moves into `update`; `update` has no early return before this line.
+        // moves into `update`; `update`'s only early return before this line is the bug-log #279
+        // door at its top, which drops nothing but a `LabRunRequested` while a Lab run is in
+        // flight, a message this observer ignores.
         #[cfg(feature = "live")]
         self.lab_run_activity.observe(&msg);
 

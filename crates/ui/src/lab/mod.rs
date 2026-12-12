@@ -39,7 +39,8 @@ pub mod progress;
 #[cfg(feature = "live")]
 pub mod run_activity;
 /// bug-log `#246` (ADR-0055 D10) — a Lab run's in-memory result, keyed to the tuple the run was
-/// requested for; the binary calls `LabRunMirror::observe` once per message. Ungated.
+/// requested for; the binary calls `LabRunMirror::observe` once per message but a
+/// `LabRunRequested` while a Lab run is in flight (bug-log `#279`). Ungated.
 pub mod run_mirror;
 pub mod runner;
 pub mod state;

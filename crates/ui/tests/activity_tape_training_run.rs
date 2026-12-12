@@ -926,8 +926,11 @@ const COCKPIT_LIVE_SRC: &str = include_str!("../src/bin/cockpit_live.rs");
 /// W1 — the binary drives its `Training` activity through `ui::lab::training_activity` (bug-log
 /// `#263`, `#190` wiring): `training_activity.observe(&msg)` once, with nothing but
 /// straight-line code (no `{`, `}` or `return`) between it and `ui::live::update_and_dispatch_explain(`,
-/// so every message reaches it (a count alone would stay green with the call moved into a
-/// branch); `training_activity.hold(activity_handle)` once; and no `training_activity_handle`,
+/// so it is reached by every message the bug-log `#279` door admits (all but a `LabRunRequested`
+/// while a Lab run is in flight, which this observer ignores; `lab_run_request_guard.rs` W1 pins
+/// that the door is `update`'s only early return before the observers; a count alone would stay
+/// green with the call moved into a branch); `training_activity.hold(activity_handle)` once; and
+/// no `training_activity_handle`,
 /// no `ActivityHandle` and no `r#` (a raw identifier could spell either past a substring
 /// match). The straight-line clause names nothing of `#224`'s W1 needle, so the two guards are
 /// independent. `#224`'s recipe: comments and literals blanked by `source_guard::code_only`,
@@ -999,8 +1002,8 @@ fn the_binary_drives_its_training_activity_through_the_ui_type() {
     k.assert(
         "W1 (bug-log #263): cockpit_live.rs must drive its Training activity through \
          ui::lab::training_activity::TrainingActivity (hold on TrainingPressed, observe(&msg) \
-         once per message, straight-line before update), not hold or end a handle itself, where \
-         no test can see it",
+         once per message the #279 door admits, straight-line before update), not hold or end a \
+         handle itself, where no test can see it",
     );
 }
 

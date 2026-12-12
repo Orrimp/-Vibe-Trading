@@ -398,13 +398,14 @@ DECLARED: dict[str, dict] = {
                "any item, so both legs list the same.",
     },
     "lab_run_mirror_render": {
-        "macos": 8,
+        "macos": 10,
         "windows": 0,
         "why": "L1-L7, the AD-10 pixel proof that a run completed under its own tuple draws "
                "its KPI strip, curve, Re-run and fills, and that the same run after a mid-run "
-               "strategy or pair change draws none of it, + the `#[ignore]` `measure`, which "
-               "`--list` includes. `#![cfg(target_os = \"macos\")]` (ADR-0057 D2), so "
-               "Windows lists 0 by design.",
+               "strategy or pair change draws none of it; L8, L9 (bug-log #279): the same run "
+               "after a batched second request draws as if the request never came (8 -> 10); "
+               "+ the `#[ignore]` `measure`, which `--list` includes. "
+               "`#![cfg(target_os = \"macos\")]` (ADR-0057 D2), so Windows lists 0 by design.",
     },
     # ── bug-log #263 (the cockpit awaits its training child; ADR-0034, ADR-0042 amended) ──
     "training_exit_render": {
@@ -420,11 +421,27 @@ DECLARED: dict[str, dict] = {
                "`#![cfg(all(target_os = \"macos\", feature = \"live\"))]` "
                "(ADR-0057 D2), so Windows lists 0 by design.",
     },
+    # ── bug-log #279 (a Lab Run press while a run is in flight starts nothing; ADR-0055 D10 amended) ──
+    "lab_run_request_guard": {
+        "macos": 11,
+        "windows": 11,
+        "why": "U1, U2, B1, B2, D1, D2, G1-G4, W1: the production door (in flight = "
+               "Cockpit::lab_run_inflight, not the cancel handle, with or without a stored "
+               "run); a double click on the production Lab view in one Simulator tree delivers "
+               "two run requests and a rebuilt view none; state::update ignores the second "
+               "(one run_started, the progress kept); the binary's order replayed with the "
+               "production door, LabRunMirror, LabRunActivity and update gives one spawn, one "
+               "LabRun Start and one held tuple, from idle and on a Re-run, and a press after "
+               "the completion starts a second run for Re-run, Retry and Run again; the "
+               "binary's door at the source level, by position, as update's only early return "
+               "before its observers. `live` file gate (agent); no OS cfg on any item, so both "
+               "legs list the same.",
+    },
 }
 
 # Non-vacuity floor for the declaration itself: deleting rows must be deliberate.
 # Raise it when a row is added; lowering it is a decision, not a fix.
-MIN_DECLARED = 32
+MIN_DECLARED = 33
 
 # ── Parsing ───────────────────────────────────────────────────────────────────
 

@@ -152,7 +152,9 @@ impl RunState {
 ///
 /// - `state` — current `RunState` (drives label + disabled logic).
 /// - `run_handle_present` — when `true` a run is in-flight and the button
-///   is disabled (at-most-one-in-flight per Design § 4).
+///   is disabled. The button alone does not enforce one run at a time: one
+///   event batch can deliver a second press before the view is rebuilt, which
+///   `cockpit_live` drops and `state::update` ignores (bug-log `#279`).
 /// - `mode` — active theme mode.
 ///
 /// Emits `Message::LabRunRequested` on press when enabled.

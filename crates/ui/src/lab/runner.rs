@@ -14,10 +14,11 @@
 //!                                └──> Message::LabRunCompleted(Result<RunReport>)
 //! ```
 //!
-//! - At most one in-flight run at a time (`run_inflight` token in `LabState`).
-//! - Cancellation: clicking Run while a run is in flight drops the previous
-//!   `oneshot::Sender<()>`, which signals the task to abort at the next bar
-//!   boundary.
+//! - At most one in-flight run at a time: `Cockpit::lab_run_inflight`, set by an accepted
+//!   `LabRunRequested` and cleared by its `LabRunCompleted`. A `LabRunRequested` while it is set
+//!   starts nothing ([`is_lab_run_request_while_in_flight`], bug-log `#279`).
+//! - Cancellation: the Stop button drops the run's `RunCancelHandle` (`LabState::run_cancel`),
+//!   which the engine sees at its next poll.
 //! - The iced thread is **never blocked** — the run lives on the side-thread
 //!   tokio runtime.
 //!
@@ -232,6 +233,30 @@ pub fn lab_run_config(lab: &crate::lab::state::LabState) -> Option<LabRunConfig>
         sma_fast_len: lab.sma_fast_len,
         sma_slow_len: lab.sma_slow_len,
     })
+}
+
+/// Whether `msg` is a Lab Run press that arrives while a Lab run is in flight (bug-log `#279`):
+/// `LabRunRequested` while `Cockpit::lab_run_inflight` is set, read before `msg` is applied. A
+/// run is in flight from the `LabRunRequested` that started it to its `LabRunCompleted`, `Ok` or
+/// `Err`. A Stop does not end it: the run's cancel handle (`LabState::run_cancel`) is dropped at
+/// the press and the run completes later, so in flight is the flag the Run button is disabled
+/// by, not the handle.
+///
+/// iced applies every message of one event batch before it builds the view again
+/// (`LabState::classify_custom_edit`'s doc, bug-log `#230`), so two clicks on the enabled Run
+/// button that reach one batch deliver two `LabRunRequested` before the button is rebuilt
+/// disabled. `cockpit_live` returns on such a message as the first statement of its `update`:
+/// no run is built or spawned, no `LabRun` activity is started, `LabRunMirror` keeps the tuple
+/// of the run in flight, and `state::update`, whose arm ignores the message too, is not reached,
+/// so its dirty check and `flush_if_due` are skipped for this one message: harmless, because the
+/// message changes nothing and a write already due lands on the next message (the 500 ms toast
+/// tick is always on).
+#[must_use]
+pub fn is_lab_run_request_while_in_flight(
+    cockpit: &crate::state::Cockpit,
+    msg: &crate::state::Message,
+) -> bool {
+    matches!(msg, crate::state::Message::LabRunRequested) && cockpit.lab_run_inflight
 }
 
 /// Outcome of the in-process run for `iced::Task::perform`.

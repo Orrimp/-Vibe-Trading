@@ -5,7 +5,9 @@
 //! file pinned agent's `ActivityHandle` API under a label it wrote itself and never ran the
 //! binary's producer, which lived in `AppState` (not constructible in a test, ADR-0048 K3 #6).
 //! The fix moved the producer into `ui::lab::run_activity::LabRunActivity` (`start`, `observe`);
-//! the binary calls `start` on `LabRunRequested` and `observe(&msg)` once per message, and this
+//! the binary calls `start` on `LabRunRequested` and `observe(&msg)` once per message the door at
+//! the top of its `update` admits (every message but a `LabRunRequested` while a Lab run is in
+//! flight, which it drops first; bug-log `#279`), and this
 //! file drives that type on a real `agent::EventBus` sender, draining the subscriber after each
 //! step (a lagged receiver is a `HARNESS:` panic).
 //!
@@ -570,8 +572,11 @@ const COCKPIT_LIVE_SRC: &str = include_str!("../src/bin/cockpit_live.rs");
 /// `#190` wiring): it calls `lab_run_activity.observe(&msg)` once and `lab_run_activity.start(`
 /// once, and its production code names no `ActivityKind`, no `lab_activity_handle` and no `r#`
 /// (a raw identifier could spell either past a substring match). The `observe` statement is the
-/// one right before `ui::live::update_and_dispatch_explain(`, which every message reaches: a
-/// count alone would stay green with the call moved into a branch that some messages skip.
+/// one right before `ui::live::update_and_dispatch_explain(`, which every message the bug-log
+/// `#279` door admits reaches (all but a `LabRunRequested` while a Lab run is in flight, which
+/// this observer ignores; `lab_run_request_guard.rs` W1 pins that the door is `update`'s only
+/// early return before the observers): a count alone would stay green with the call moved into
+/// a branch that some messages skip.
 #[test]
 fn the_binary_drives_its_lab_run_activity_through_the_ui_type() {
     let code = source_guard::code_only(COCKPIT_LIVE_SRC);
@@ -624,7 +629,8 @@ fn the_binary_drives_its_lab_run_activity_through_the_ui_type() {
         ok,
         "W1 (bug-log #224): cockpit_live.rs must drive its LabRun activity through \
          ui::lab::run_activity::LabRunActivity (start on LabRunRequested, observe(&msg) once per \
-         message), not hold or end a handle itself, where no test can see it:\n  {}",
+         message the #279 door admits), not hold or end a handle itself, where no test can see \
+         it:\n  {}",
         report.join("\n  ")
     );
 }

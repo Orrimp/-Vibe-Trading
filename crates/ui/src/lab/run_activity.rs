@@ -1,7 +1,9 @@
 //! The binary's `LabRun` activity (cockpit-activity-status-bar T-D-N8, approach A: held on the
 //! iced side), moved out of `bin/cockpit_live.rs` by bug-log `#224` so that a test drives the
 //! code the binary runs (`AppState` cannot be built in a test, ADR-0048 K3 #6). The binary calls
-//! [`LabRunActivity::start`] on `LabRunRequested` and [`LabRunActivity::observe`] once per message.
+//! [`LabRunActivity::start`] on `LabRunRequested` and [`LabRunActivity::observe`] once per message
+//! the door at the top of its `update` admits: every message but a `LabRunRequested` while a Lab
+//! run is in flight, which it drops first (bug-log `#279`).
 use trading_core::ActivityOutcome;
 
 use crate::lab::runner::{LabRunConfig, LabRunResult, preload_notice};
@@ -15,8 +17,10 @@ pub struct LabRunActivity {
 
 impl LabRunActivity {
     /// Start the run's `LabRun` activity, labelled `Backtest <strategy> · <symbol> · <window>`.
-    /// A handle still held is dropped here and ends `Success`, as before `#224`. That is
-    /// unreachable while the Run button is disabled during a run (`run_button.rs:175-176`).
+    /// A handle still held is dropped here and ends `Success`, as before `#224`. `cockpit_live`
+    /// never calls `start` with one held: it drops a `LabRunRequested` while a run is in flight
+    /// before anything reads it (bug-log `#279`). The disabled Run button alone did not ensure
+    /// that, because one event batch can deliver a second press before the view is rebuilt.
     pub fn start(&mut self, sender: &agent::activity::ActivitySender, cfg: &LabRunConfig) {
         let label = crate::strings::fmt_lab_run_activity_label(
             &cfg.strategy_id,

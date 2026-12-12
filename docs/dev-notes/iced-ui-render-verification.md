@@ -172,7 +172,11 @@ TEMPORARY diagnostic build — revert before shipping.
   (`iced_winit-0.14.0/src/lib.rs:1214-1231`; `iced_test`'s `Simulator` likewise runs every
   `simulate` against the one tree it was built with), so never capture a decision in a
   view closure: a later keystroke of the same batch would be decided against the model as
-  drawn, which an earlier keystroke of the batch has already changed. Data a closure carries
+  drawn, which an earlier keystroke of the batch has already changed. A control the view
+  disables after a press is such a decision: the view is built again only after `update` has
+  applied the whole batch (one winit `AboutToWait`), so two presses whose events reach the same
+  `AboutToWait` both hit the control as it was built enabled, and `update` must refuse the
+  second itself (the Lab's Run, bug-log `#279`). Data a closure carries
   goes stale the same way (the Lab's fields carry the other field's text as drawn; ADR-0105
   D3 records the residual). A `Simulator` replays such a batch headless:
   `widgets::date_range::tests` K4 types four keystrokes into one tree and applies them

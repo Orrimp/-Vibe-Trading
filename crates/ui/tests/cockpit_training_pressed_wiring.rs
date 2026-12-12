@@ -38,8 +38,10 @@
 //!   `training_log_rx` and `training_cancel` (the block under
 //!   `if matches!(msg, Message::TrainingExited(_)) {`), then drives the
 //!   PRODUCTION `ui::lab::training_activity::TrainingActivity::observe` (since
-//!   bug-log `#263`; the binary calls it once per message, pinned at the source
-//!   level by `activity_tape_training_run.rs` W1) and the production
+//!   bug-log `#263`; the binary calls it once per message the door at the top of
+//!   its `update` admits: every message but a `LabRunRequested` while a Lab run is
+//!   in flight, which it drops first (bug-log `#279`); pinned at the source level by
+//!   `activity_tape_training_run.rs` W1) and the production
 //!   `ui::state::update(TrainingExited)`, which owns the `training_inflight` clear.
 //!
 //! Before Wave E2, tests 2 and 4 were tautological: the sim (test 2) and the

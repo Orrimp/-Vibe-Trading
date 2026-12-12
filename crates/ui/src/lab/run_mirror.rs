@@ -2,8 +2,9 @@
 //! (bug-log `#246`, ADR-0055 D10). Moved out of `bin/cockpit_live.rs`, which keyed it to the tuple
 //! on screen when the run COMPLETED, so that a test drives the code the binary runs (`AppState`
 //! cannot be built in a test, ADR-0048 K3 #6; the bug-log `#224` `run_activity` shape). The
-//! binary calls [`LabRunMirror::observe`] once per message, before `state::update`, and
-//! dispatches the message it returns.
+//! binary calls [`LabRunMirror::observe`] once per message the door at the top of its `update`
+//! admits (every message but a `LabRunRequested` while a Lab run is in flight, which it drops
+//! first; bug-log `#279`), before `state::update`, and dispatches the message it returns.
 use std::sync::Arc;
 
 use time::OffsetDateTime;
@@ -31,14 +32,11 @@ impl LabRunMirror {
     /// Both completions release the tuple; a completion with none stores nothing. Every other
     /// message is ignored. `now` is called only when a result is stored.
     ///
-    /// One tuple is held. A second `LabRunRequested` before a completion overwrites it with the
-    /// tuple on screen at that message (in a batched double-click, the same one), and the first
-    /// completion to arrive takes it; the other run's completion then finds none and stores
-    /// nothing. The live binary does not guard `LabRunRequested` while a run is in flight
-    /// (bug-log `#279`): a batched double-click on Run spawns two runs, the second's cancel handle
-    /// replaces the first's, so the first normally ends cancelled and takes the tuple, and its
-    /// completion clears the second's handle; a second run that ends `Ok` after that is not
-    /// stored.
+    /// One tuple is held, and a second `LabRunRequested` before a completion would overwrite it
+    /// with the tuple on screen at that message; the first completion to arrive would take it.
+    /// `cockpit_live` never passes one: it drops a `LabRunRequested` while a run is in flight
+    /// before calling `observe` (`runner::is_lab_run_request_while_in_flight`, bug-log `#279`),
+    /// so the held tuple is the in-flight run's from its request to its completion.
     #[must_use]
     pub fn observe(
         &mut self,

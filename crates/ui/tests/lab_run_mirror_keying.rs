@@ -14,10 +14,13 @@
 //! ## What this file drives
 //!
 //! [`step`] replays the binary's order (`bin/cockpit_live.rs`, pinned by W1): `observe` once per
-//! message, as one unconditional statement before `update`; then `update`; then, when `observe`
-//! returned a message, that message through `step` again, as iced runs the binary's returned
-//! `Task::done` through `AppState::update`. The test calls no clock: `observe`'s clock is
-//! `OffsetDateTime::UNIX_EPOCH`, a constant.
+//! message the `#279` door admits, as one unconditional statement before `update`; then `update`;
+//! then, when `observe` returned a message, that message through `step` again, as iced runs the
+//! binary's returned `Task::done` through `AppState::update`. The test calls no clock:
+//! `observe`'s clock is `OffsetDateTime::UNIX_EPOCH`, a constant. Since bug-log `#279` the binary
+//! first drops a `LabRunRequested` while a run is in flight. No sequence here sends one, so
+//! [`step`] omits that door; `lab_run_request_guard.rs` and `lab_run_mirror_render.rs` (L8, L9)
+//! replay it.
 //!
 //! Base ([`configured`]): `Cockpit::new()`, then `LabSelectPrimaryStrategy(v0.sma)`,
 //! `LabSelectPair(Binance, BTCUSDT)` and `LabSelectRange(Preset(H1_2024))` through `update`;
@@ -614,9 +617,12 @@ fn needle_report(production: &str, line_of: &[usize], needles: &[(&str, usize)])
 
 /// W1 — the binary stores Lab run results through `ui::lab::run_mirror::LabRunMirror` (`#190`
 /// wiring). The call is one unconditional statement directly before `#224`'s
-/// `lab_run_activity.observe(&msg);`, which `#224` W1 pins directly before `update`, so every
-/// message reaches it: a count alone would stay green with the call moved into a branch that
-/// some messages skip. The markers `return` is a top-level statement directly before the
+/// `lab_run_activity.observe(&msg);`, which `#224` W1 pins directly before `update`, so it is
+/// reached by every message the bug-log `#279` door admits (all but a `LabRunRequested` while a
+/// Lab run is in flight, which the door keeps from it so that the held tuple stays the in-flight
+/// run's; `lab_run_request_guard.rs` W1 pins that the door is `update`'s only early return before
+/// the observers): a count alone would stay green with the call moved into a branch that some
+/// messages skip. The markers `return` is a top-level statement directly before the
 /// `select_strategy_id` statement, not inside a branch. Nothing of the old store is left: no
 /// `RunReportMirror`, `last_run_report`, `prev_run_report` or `LabTuple`, neither deleted
 /// capture, and no `r#` (a raw identifier could spell any of them past a substring match).
@@ -650,8 +656,9 @@ fn the_binary_stores_lab_run_results_through_the_ui_type() {
     );
     k.assert(
         "W1 (bug-log #246): cockpit_live.rs must store a Lab run's result through \
-         ui::lab::run_mirror::LabRunMirror::observe, called once per message right before \
-         update, and return its markers at the top level, holding no store of its own",
+         ui::lab::run_mirror::LabRunMirror::observe, called once per message the #279 door \
+         admits right before update, and return its markers at the top level, holding no store \
+         of its own",
     );
 }
 

@@ -1,5 +1,6 @@
 //! bug-log `#246` (ADR-0055 D10) — a Lab run's result is drawn only under the tuple it was
-//! requested for, at the rendered-PIXEL layer (AD-10).
+//! requested for, at the rendered-PIXEL layer (AD-10); since bug-log `#279`, also after a second
+//! run request batched while the run is in flight (L8, L9).
 //!
 //! ## What this file drives
 //!
@@ -9,7 +10,10 @@
 //! `ui::force_chart_utc_for_tests()`. Every message goes through [`step`], the binary's order:
 //! the production `ui::lab::run_mirror::LabRunMirror::observe`, then the production
 //! `ui::state::update`, then the returned markers message through `step` again (iced runs the
-//! binary's `Task::done` through `AppState::update`). The test calls no clock: `observe`'s
+//! binary's `Task::done` through `AppState::update`). Since bug-log `#279` the binary first
+//! drops a `LabRunRequested` while a Lab run is in flight, through the production
+//! `ui::lab::runner::is_lab_run_request_while_in_flight` as its `update`'s first statement, and
+//! `step` does too; only DP and DB send such a request. The test calls no clock: `observe`'s
 //! clock is `OffsetDateTime::UNIX_EPOCH`, and no frame draws `generated_at`.
 //!
 //! [`lab`]: `test_support::charts_screen_cockpit()`, `Screen::Lab`, strategy `v0.sma`, pair
@@ -45,6 +49,8 @@
 //! | PX | `lab()` + Requested + `LabSelectPair(ETH)` + Completed(Ok(S_eth_prev)) + Requested + Completed(Ok(S_eth_last)) | = P1; PX and P2 differ only in whether the first Requested comes before or after `LabSelectPair(ETH)` |
 //! | RN | `lab()` + Requested + Completed(Ok(S without bars)) | EA's price axis (the chart falls back to the buffer's bars); R and RN differ in the summary's bars only |
 //! | RP | `lab()` + Requested + Completed(Ok(S without a position curve)) | EA's position strip; R and RP differ in the summary's position curve only |
+//! | DP | `lab()` + Requested + `LabSelectPair(ETH)` + Requested + Completed(Ok(S)) (bug-log `#279`: the second request, in flight, is dropped at the door) | = EP (as MP) |
+//! | DB | `lab()` + Requested + `LabSelectPair(ETH)` + Requested + `LabSelectPair(BTC)` + Completed(Ok(S)) | = R (as B) |
 //!
 //! ## The bands
 //!
@@ -115,6 +121,8 @@
 //! | L5 `a_run_after_a_stale_run_draws_no_delta_badge` | BODY(PX) = BODY(P1), 0 px; and the Run row of P2 differs from P1's (≥ [`BADGE_DIFF_FLOOR`]: the badge is drawn when the first run was requested for the same tuple) |
 //! | L6 `the_bands_hold_the_lab` | scope (`#188`): EA, ES and EP's BODY hold ink, and EA's KPI, CHART and RUN bands what L1-L5 compare |
 //! | L7 `a_run_completed_under_its_own_tuple_draws_its_fills` | BODY(R) = BODY(RD), 0 px (the chart draws exactly S's 2 triangles), and BODY(R0) ≠ BODY(RD) (≥ [`FILLS_DIFF_FLOOR`]: the detector) |
+//! | L8 `a_second_run_request_after_a_mid_run_pair_change_leaves_the_run_undrawn` | bug-log `#279`, the negative control: BODY(DP) = BODY(EP), 0 px |
+//! | L9 `a_second_run_request_after_a_mid_run_pair_change_draws_the_run_when_its_pair_comes_back` | bug-log `#279`, the populated state: BODY(DB) = BODY(R), 0 px |
 //! | `measure` (`#[ignore]`) | prints what the bands and floors were read from, and writes the PNGs |
 //!
 //! **Pairs (`#161`).** R/MS and R/MP differ in one message and expect populated against
@@ -122,16 +130,20 @@
 //! in the first run's requested tuple and expect no badge against a badge; R/R0 differ only in
 //! the summary's fills and expect RD-equal against RD-different; R/RN differ only in the
 //! summary's bars and expect a changed price axis against EA's; R/RP differ only in the
-//! position curve and expect a drawn position strip against EA's. Range and source changes are
-//! pinned at the event layer only (`lab_run_mirror_keying.rs` M4, M5).
+//! position curve and expect a drawn position strip against EA's; DP/DB differ in one message
+//! (`LabSelectPair(BTC)` before the completion) and expect EP-equal against R-equal. Range and
+//! source changes are pinned at the event layer only (`lab_run_mirror_keying.rs` M4, M5). L8 and
+//! L9 add no band or floor: L1 measures R against EA and L6 the bands, and under the fix DP's
+//! cockpit is MP's and DB's is B's, which L3 and L4 hold at 0 px.
 //!
 //! The T-T4 probes (T246-P1..P19, H1..H3) and their measured red sets are recorded in bug-log
-//! `#246`.
+//! `#246`; those of L8 and L9 (T279-P1, P2, P11, H2-H4) in `lab_run_request_guard.rs` and
+//! bug-log `#279`.
 //!
 //! ## macOS gate (ADR-0057 § D2)
 //!
 //! Real-renderer pixel assertions are macOS-canonical. `scripts/ci_test_target_counts.py`
-//! declares this target at 8 on macOS (7 tests + the ignored `measure`, which `--list`
+//! declares this target at 10 on macOS (9 tests + the ignored `measure`, which `--list`
 //! includes) and 0 on Windows.
 //!
 //! PNGs: set `UI_DUMP_PNG` to a directory (else the OS temp dir is used):
@@ -230,17 +242,19 @@ enum Frame {
     Px,
     Rn,
     Rp,
+    Dp,
+    Db,
 }
 
 impl Frame {
     /// The bands that move with the pair (module doc).
     fn layout(self) -> Layout {
         match self {
-            Frame::Ep | Frame::Mp | Frame::P1 | Frame::P2 | Frame::Px => ETH_LAYOUT,
+            Frame::Ep | Frame::Mp | Frame::P1 | Frame::P2 | Frame::Px | Frame::Dp => ETH_LAYOUT,
             _ => BTC_LAYOUT,
         }
     }
-    const ALL: [Frame; 14] = [
+    const ALL: [Frame; 16] = [
         Frame::Ea,
         Frame::R,
         Frame::Rd,
@@ -255,6 +269,8 @@ impl Frame {
         Frame::Px,
         Frame::Rn,
         Frame::Rp,
+        Frame::Dp,
+        Frame::Db,
     ];
     fn name(self) -> &'static str {
         match self {
@@ -272,6 +288,8 @@ impl Frame {
             Frame::Px => "px",
             Frame::Rn => "rn",
             Frame::Rp => "rp",
+            Frame::Dp => "dp",
+            Frame::Db => "db",
         }
     }
 }
@@ -372,8 +390,13 @@ fn lab() -> Cockpit {
     c
 }
 
-/// One message in the binary's order (module doc); a returned markers message is fed back.
+/// One message in the binary's order (module doc): the bug-log `#279` door first, then
+/// `observe`, then `update`; a returned markers message is fed back.
 fn step(c: &mut Cockpit, m: &mut LabRunMirror, msg: Message) {
+    // bug-log #279: the binary's door, its `update`'s first statement.
+    if ui::lab::runner::is_lab_run_request_while_in_flight(c, &msg) {
+        return;
+    }
     let mk = m.observe(&mut c.lab_state, &msg, || OffsetDateTime::UNIX_EPOCH);
     ui::state::update(c, msg);
     match mk {
@@ -436,6 +459,8 @@ fn build(frame: Frame) -> Cockpit {
         ],
         Frame::Rn => vec![req(), done(s_no_bars())],
         Frame::Rp => vec![req(), done(s_no_position())],
+        Frame::Dp => vec![req(), to_eth(), req(), done(s(2))],
+        Frame::Db => vec![req(), to_eth(), req(), to_btc(), done(s(2))],
     };
     let mut c = lab();
     let mut m = LabRunMirror::default();
@@ -859,6 +884,35 @@ fn a_run_completed_under_its_own_tuple_draws_its_fills() {
     );
 }
 
+/// L8 — bug-log `#279`, the negative control: Run, a pair change and Run again in one batch,
+/// then the completion. The second request is dropped at the binary's door, so the run stays
+/// keyed to BTCUSDT and nothing of it is drawn under ETHUSDT: BODY(DP) = BODY(EP), as MP.
+#[test]
+fn a_second_run_request_after_a_mid_run_pair_change_leaves_the_run_undrawn() {
+    harness();
+    let (ep, dp) = (render(Frame::Ep), render(Frame::Dp));
+    assert_clauses(
+        "L8 (bug-log #279): a second run request after a mid-run pair change must not re-key the \
+         run to the new pair",
+        &[body_equal_clause(("DP", &dp), ("EP", &ep), ETH_LAYOUT)],
+    );
+}
+
+/// L9 — bug-log `#279`, the populated state, production-reachable (Run, ETH and Run in one
+/// batch, then BTC before the run completes): the run is still keyed to BTCUSDT, so it draws as
+/// an undisturbed run once its pair is back: BODY(DB) = BODY(R), as B. L8's twin with one more
+/// message (`#161`).
+#[test]
+fn a_second_run_request_after_a_mid_run_pair_change_draws_the_run_when_its_pair_comes_back() {
+    harness();
+    let (r, db) = (render(Frame::R), render(Frame::Db));
+    assert_clauses(
+        "L9 (bug-log #279): a run whose second, batched request came after a pair change must \
+         draw as R when its pair comes back",
+        &[body_equal_clause(("DB", &db), ("R", &r), BTC_LAYOUT)],
+    );
+}
+
 /// Prints what the bands and floors were read from, and writes every frame's PNG.
 #[test]
 #[ignore = "measurement: run by hand to re-derive the bands and floors (ADR-0092)"]
@@ -890,6 +944,8 @@ fn measure() {
         (Frame::Ep, Frame::Ea),
         (Frame::Rn, Frame::Ea),
         (Frame::Rp, Frame::Ea),
+        (Frame::Dp, Frame::Ep),
+        (Frame::Db, Frame::R),
     ] {
         let (x, y) = (get(a), get(b));
         let layout = b.layout();

@@ -5,7 +5,7 @@ status: accepted
 date: 2026-09-24
 supersedes: none
 superseded-by: none
-updated: 2026-11-30
+updated: 2026-12-12
 ---
 
 # ADR-0096: The cockpit records what it did, with a denominator
@@ -168,3 +168,18 @@ binaries' boot, and by nothing else.**
 - Probes P259-1..17 are in bug-log `#259`.
 
 **Unchanged:** D1-D5, D7, D8, the vocabulary, the file format, the README, retention.
+
+## Amendment 2026-12-12 (bug-log `#279`)
+
+**To D1.** A `LabRunRequested` while a Lab run is in flight is not a run. `state::update` logs no
+`run_started` for it and changes nothing, and `cockpit_live` drops it before `update` (ADR-0055
+D10's 2026-12-12 note). So the Lab's `run_started` / `run_finished` pair is one per accepted
+request; with a strategy and a pair selected (the only state in which the Run button is enabled),
+one per run spawned. An accepted request with no selection still logs a `run_started` with no run
+(bug-log `#300`, unreachable from the Run button). Before, a batched double-click logged two of
+each, for two runs that cancelled each other.
+
+**Pinned by.** `lab_run_request_guard.rs` D1 and D2 (through `update`) and G1-G3 (in the binary's
+order, with a capture as the session log).
+
+**Unchanged:** D2-D8, the vocabulary, the file format, the README, retention.

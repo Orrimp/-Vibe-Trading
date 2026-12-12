@@ -1031,7 +1031,8 @@ pub struct Cockpit {
 
     /// `true` while a Lab backtest run is in-flight (T-D-14 / M2.5).
     /// The Run button greys out while this is set; cleared on
-    /// `LabRunCompleted`.
+    /// `LabRunCompleted`. A `LabRunRequested` while it is set changes nothing, and
+    /// `cockpit_live` drops it before `update` (bug-log `#279`).
     pub lab_run_inflight: bool,
 
     // ── cockpit-toast-queue v0.1.0 — bounded queue ───────────────────────────
@@ -2340,6 +2341,7 @@ pub enum Message {
     LabSetSmaSlow(String),
     /// Operator pressed "Run backtest". Fires `lab::runner::spawn_lab_run`
     /// on the binary side (M2.5 / T-D-14). Pure state marks `run_inflight`.
+    /// Ignored while a Lab run is in flight (bug-log `#279`).
     LabRunRequested,
     /// Async backtest-run result (M2.5 / T-D-14).
     /// Carries `Ok(RunSummary)` on success, `Err(message)` on failure.
@@ -3574,6 +3576,14 @@ fn update_state_machine(model: &mut Cockpit, msg: Message) {
         // Wave 2 (M2.5 / T-D-14) — run-inflight tracking.
         // Pure state: the binary side wires the Task::perform.
         Message::LabRunRequested => {
+            // bug-log #279: a request while a Lab run is in flight is not a run. It logs no
+            // `RunStarted` and clears nothing of the run in flight. The Run button is disabled
+            // while `lab_run_inflight` is set, but one batch of messages built from one view can
+            // deliver a second press before the view is rebuilt; `cockpit_live` drops such a
+            // message before `update` (`lab::runner::is_lab_run_request_while_in_flight`).
+            if model.lab_run_inflight {
+                return;
+            }
             // 6-11 AC1 — a run and the inputs that DEFINE it. Without the inputs a log
             // line saying "a run started" cannot be matched to what it produced, which
             // is most of the value.
@@ -3669,9 +3679,11 @@ fn update_state_machine(model: &mut Cockpit, msg: Message) {
             ));
             // T-D-N10: the equity cache is cleared above, in pure state (bug-log #208).
             // `update` builds no `RunReportMirror`: the tuple a result is keyed to is the one
-            // its run was REQUESTED for, which `lab::run_mirror::LabRunMirror` holds, and the
-            // live binary calls it once per message (bug-log #246). So the fixtures binary and
-            // the tests that replay `LabRunCompleted` through `update` see no mirror.
+            // its run was REQUESTED for, which `lab::run_mirror::LabRunMirror` holds (bug-log
+            // #246). Only the live binary calls it, so the fixtures binary and the tests that
+            // replay `LabRunCompleted` through `update` see no mirror. It calls it once per
+            // message the door at the top of its `update` admits: every message but a
+            // `LabRunRequested` while a Lab run is in flight, which it drops first (bug-log #279).
         }
         // T-D3.4 / R6.3 — Stop button: pure state is unchanged (inflight stays
         // true until LabRunCompleted arrives). The binary-side wrapper drops

@@ -384,7 +384,11 @@ SHA assertion.
   *(2026-12-12, bug-log `#263`: the Training producer is pinned too —
   `ui::lab::training_activity::TrainingActivity`; `activity_tape_training_run.rs`
   A1-A6, E1-E3 and K1/K2 (a real child) at the event layer, W1 at the source level,
-  `training_exit_render.rs` at the pixel layer (AD-10, macOS))*;
+  `training_exit_render.rs` at the pixel layer (AD-10, macOS))*
+  *(2026-12-12, bug-log `#279`: the Lab run's in-flight guard is pinned:
+  `ui::lab::runner::is_lab_run_request_while_in_flight`; `lab_run_request_guard.rs` U1, U2,
+  D1, D2 and G1-G4 at the event layer, W1 at the source level, `lab_run_mirror_render.rs` L8,
+  L9 at the pixel layer (AD-10, macOS))*;
   a cancelled Yahoo preload ends `Failed("operator cancelled")`,
   not `Cancelled`, and `lab_runner_cancel_e2e.rs` pins it as it is
   *(fixed 2026-11-24, bug-log `#215`: it ends `Cancelled` and the Lab state

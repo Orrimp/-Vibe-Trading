@@ -11,8 +11,9 @@
 //!
 //! ## Salt-bump per run
 //!
-//! `LabProgressRecipe::hash()` mixes in a `salt: u64` that is bumped on
-//! every `LabRunRequested`. This ensures iced treats each new run as a
+//! `LabProgressRecipe::hash()` mixes in a `salt: u64` that is bumped for
+//! every run the binary spawns (an accepted `LabRunRequested` with a strategy
+//! and a pair; bug-log `#279`). This ensures iced treats each new run as a
 //! distinct subscription and calls `stream()` again (otherwise iced
 //! de-duplicates by hash and reuses the old — now closed — stream).
 //!

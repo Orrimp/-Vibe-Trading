@@ -7,8 +7,8 @@
 //! `#[path = "source_guard/mod.rs"] mod source_guard;` (precedent:
 //! `tests/yahoo_arm_support/mod.rs`). Included by `forward_launch_config.rs`,
 //! `activity_tape_lab_run.rs`, `session_log_replays_66_a4.rs` (bug-log `#259`, its W1),
-//! `lab_run_mirror_keying.rs` (bug-log `#246`, W1/W2) and `activity_tape_training_run.rs`
-//! (bug-log `#263`, its W1).
+//! `lab_run_mirror_keying.rs` (bug-log `#246`, W1/W2), `activity_tape_training_run.rs`
+//! (bug-log `#263`, its W1) and `lab_run_request_guard.rs` (bug-log `#279`, its W1).
 //!
 //! A guard that reads a source file with `include_str!` and matches needles in it must not
 //! match its needles inside comments or literals (bug-log `#238`: a source scan that matched its
