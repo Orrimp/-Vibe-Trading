@@ -85,11 +85,21 @@ disk, a read-only directory) keeps the change pending and is retried at most onc
 per debounce, about every 0.5 to 1 s, until one lands. The first failure of a
 streak is logged as a `warn!` and the write that ends it as an `info!` (bug-log
 `#262`). Nothing on screen says a save is failing (bug-log `#270`), so a change
-still pending when the window closes is lost. On a full disk the previous
-session can be lost too: the writer overwrites the file in place, truncating it
-first, so a write that fails part-way can leave it truncated, and if the window
-closes before a retry lands, the next launch reads it as corrupt, keeps it aside
-and starts fresh (bug-log `#271`).
+still pending when the window closes is lost. A write never touches the saved
+file in place: it writes `cockpit-lab-state.json.tmp` beside it, flushes it to
+the disk, and renames it over the saved file, so a save that fails part-way (a
+full disk) or a cockpit killed mid-write leaves the last save that landed
+(bug-log `#271`). A flush the disk refuses refuses the save, which is retried as
+above; only a filesystem that cannot flush at all is skipped. One gap remains on
+network mounts (NFS, SMB): a write error such a filesystem reports only when the
+file is closed is not seen, so a short file can still be saved there. Because
+each save is a new file, a hard link to the saved file keeps the old contents, a
+symlink at its path (a dotfiles-managed config, say) is replaced by a regular
+file, and the file's permissions become the defaults. A saved file in a
+directory the cockpit cannot create files in, or a leftover
+`cockpit-lab-state.json.tmp` it cannot open (a directory, a read-only file, a
+file another user owns), stops every save: each is refused and retried as above
+until the directory is fixed or the leftover removed.
 
 **If the file cannot be read** — a schema version this cockpit does not
 understand, or bytes that do not parse — the cockpit does three things, in this
@@ -109,6 +119,11 @@ back into place:
 ```bash
 ls -l ~/.config/trading/cockpit-lab-state.json*
 ```
+
+A `cockpit-lab-state.json.tmp` there is a write in flight or one killed before
+its rename. It is never read, it may be partial, and the next save truncates and
+reuses it if it can open it (if it cannot, saves stop: remove it); do not copy
+it into place (bug-log `#271`).
 
 There is **no migration** between schema versions: version 1 is the only version
 there has ever been, so every mismatch is a fail-loud. A future version 2

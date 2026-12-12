@@ -5,7 +5,7 @@ status: accepted
 date: 2026-09-24
 supersedes: none
 superseded-by: none
-updated: 2026-11-30
+updated: 2026-12-12
 ---
 
 # ADR-0094: The Lab session persists, and the cockpit says whether it came back
@@ -245,8 +245,9 @@ it cleared the mark on a failed write too.
 A save that keeps failing is a pending mark and one log line. Nothing on screen says so, and a
 change still pending at window close is lost (§ D7). On a full disk the failed write may already
 have truncated the saved file (`write_sync` overwrites it in place, bug-log `#271`), so a close
-during the failure can lose the previous session too. Surfacing a failing save is bug-log `#270`,
-open, and needs its own pixel proof (AD-10).
+during the failure can lose the previous session too. *(2026-12-12, bug-log `#271`: superseded; a
+write no longer touches the saved file in place, see the `#271` amendment below.)* Surfacing a
+failing save is bug-log `#270`, open, and needs its own pixel proof (AD-10).
 
 **Cost, declared.** While a write keeps failing, the iced thread makes one attempt per debounce. A
 filesystem that takes D to fail therefore blocks the UI for D out of every D + 0.5 to 1 s; before
@@ -276,3 +277,117 @@ the file's bytes. No view reads the writer, so no pixel moves.
 The `#250` amendment's sentence "A write that FAILS clears the mark … bug-log `#262`, open" (in
 its **Scope** paragraph) is superseded by this section. Probes P262-1..13 and H1 are recorded in
 bug-log `#262`.
+
+## Amendment 2026-12-12 (bug-log `#271`)
+
+**To § D2 (how a write lands).** `write_sync` no longer writes the saved file in place.
+- It writes the encoded session to `<name>.tmp` beside the file, opened with `File::create`
+  (truncating), so a write reuses a name an earlier attempt could not remove or a kill left
+  behind, as long as `File::create` can open it (below).
+- It flushes that file (`sync_all`: `F_FULLFSYNC` on macOS, `fsync` on other Unix,
+  `FlushFileBuffers` on Windows), closes it, and renames it over the saved file.
+- A flush error refuses the write: the temporary file is removed, the saved file stays as it was,
+  and `#262` retries. `EIO`, `ENOSPC` and `EDQUOT` from `fsync` are how a network or write-back
+  filesystem (NFS, SMB) reports a write the disk refused after `write` succeeded into its cache, and
+  renaming then would publish a short file. Only a filesystem that cannot flush at all is
+  best-effort: `ErrorKind::Unsupported`, a raw `ENOTSUP` / `EOPNOTSUPP` (from the `libc` crate:
+  macOS 45 and 102, Linux 95; std maps only `EOPNOTSUPP` to `Unsupported`), and
+  `ErrorKind::InvalidInput` (`EINVAL`: a file that cannot be synced). Those are logged at `debug!`
+  and the write goes on: std 1.94.1 has no fallback when a filesystem refuses `F_FULLFSYNC`
+  (`library/std/src/sys/fs/unix.rs:1381-1393`), and the writer before this amendment never
+  flushed. The policy is the pure private `flush_refusal_is_best_effort`.
+- `std::fs::rename` replaces an existing file on both legs in the pinned std. On Unix that is
+  `rename(2)`. On Windows it is `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING`, falling back on
+  `ERROR_ACCESS_DENIED` to `SetFileInformationByHandle(FileRenameInfoEx)` with
+  `FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS`
+  (`library/std/src/sys/fs/windows.rs:1311-1379`).
+
+So a write that fails part-way, whether the write or the flush reports it, or a process killed
+during it, leaves the last write that landed. Every failure after the temporary file exists removes
+it (best-effort), and the write's own error is returned. `#262`'s retry is unchanged. A path with no
+file name is refused with `InvalidInput` before any directory is created.
+
+**Not covered, declared.** std closes the file by `drop` and discards any `close(2)` error. A
+network or write-back filesystem that reports a refused write only at close (after a flush it
+accepted, or one it cannot do) can still have a short file renamed into place. On a local disk a
+full disk is reported by the write itself (REASONED).
+
+**To § D4 (restore), by consequence only.** `restore` is unchanged and reads only the saved file.
+A write killed before its rename leaves `<name>.tmp`, which is never read: the session that comes
+back is the last write that landed. A first write killed mid-way therefore reads as "Fresh
+session" where it read as "could not be read"; both are pixel-pinned states (§ D6).
+
+**Durability, declared.**
+- Where the flush succeeds, a power loss or OS crash cannot leave the name pointing at data that
+  never reached the disk.
+- The directory is not flushed. After an OS crash the rename itself can be rolled back, which
+  restores the previous save: the loss § D7 already accepts at a close, never a partial file. std
+  offers no directory flush on Windows.
+- Where the filesystem cannot flush (an SMB mount on macOS that refuses `F_FULLFSYNC` with
+  `ENOTSUP`, REASONED), durability after a power loss is what it was before this amendment.
+
+**Cost, declared.** One `sync_all` per write on the iced thread, at most once per `DEBOUNCE_MS`
+and only after a change. On macOS that is `F_FULLFSYNC`, which flushes the device's whole write
+cache, so its cost tracks other processes' pending writes. Measured on the macOS dev box (20
+consecutive writes of a cold-start session into a temporary directory, min / median / max): idle
+4.6 / 5.2 / 30.0 ms, and 4.7 / 9.1 / 148.9 ms under a concurrent `dd` write load, against 0.045 /
+0.061 / 0.240 ms idle and 0.046 / 0.088 / 0.550 ms loaded before this amendment. The idle figure
+is not a bound. Design § 5.3's "10 ms at most per write" predates this amendment.
+
+**Behaviour changes, declared; none is a supported use.**
+- Each save is a new file: a hard link to the saved file keeps the old bytes.
+- A symlink at the path is replaced by a regular file (a dotfiles-managed symlink stops pointing
+  at its target).
+- The file's permissions are the process default, not the old file's.
+- A saved file in a directory the cockpit cannot create files in (a writable file in a read-only
+  directory; on Windows an ACL that allows writing the file but not creating one) is no longer
+  saved: every write is refused and retried (`#262`), and nothing on screen says so (`#270`).
+- A `<name>.tmp` that `File::create` cannot open (a directory, a read-only file, a file another
+  user owns, say from a killed `sudo` run) refuses every save the same way until it is removed by
+  hand.
+- A saved file mounted on its own (a bind mount) is no longer saved: the rename fails
+  (`EXDEV`/`EBUSY`), with the same retry.
+- On Unix a read-only saved file in a writable directory is now replaced. On Windows this is
+  UNMEASURED: std's fallback comment says it moves the file "while ignoring the readonly
+  attribute" (`windows.rs:1314-1315`), but the flags it sets are only
+  `FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS` (`:1345-1346`).
+- On Windows the rename needs every other opener of the saved file to allow `FILE_SHARE_DELETE`
+  (the in-place write needed `FILE_SHARE_WRITE`), so a backup or sync agent or an antivirus that
+  holds it with `FILE_SHARE_READ` only makes the save fail, and `#262` retries. The cockpit cannot
+  block itself: `restore` closes the file before any write (REASONED; UNMEASURED on Windows).
+- The replace needs room for a second copy while the old file is still allocated, so on a
+  100%-full disk without copy-on-write a save the in-place write would have landed is refused: the
+  old file stays intact, and a change still pending at close is lost (§ D7; REASONED).
+- Two `cockpit_live` processes on one config directory share `<name>.tmp`. Their race on the saved
+  file existed before, but its window is now wider: the flush sits between one process's
+  truncating `File::create(<name>.tmp)` and its rename, so the other's `File::create` can empty
+  the temporary file just before it is renamed, and after the rename the other's open handle
+  writes into the published file. The window is the whole replace, about 85 times the in-place
+  write at the median (M1: 5.2 ms against 0.061 ms idle; 9.1 ms against 0.088 ms under load).
+  Bug-log `#293`.
+
+**Unchanged.** The schema and the bytes, when a write lands, the `#262` retry and its logging,
+`restore`, and the three restore outcomes and their pixels (§ D6).
+
+**Pinned by** `lab::persistence::tests`:
+- A1 `a_write_refused_part_way_leaves_the_old_file_byte_identical_and_no_temp`: the body writer is
+  injected through the private `replace_atomically` and stops after half the bytes with
+  `StorageFull`; while in flight exactly one `<name>.tmp` is beside the file.
+- A2 `a_write_that_lands_replaces_the_old_file_whole_and_leaves_no_temp`, A1's twin.
+- A3 `write_sync_replaces_the_saved_file_and_never_rewrites_it_in_place`: a hard link taken before
+  the write keeps the old bytes, so `write_sync` is wired to the replace.
+- A4 `a_refused_rename_leaves_no_temp_and_the_retry_lands`: `#262`'s retry over a failure after the
+  temporary file was written.
+- A5 `a_path_with_no_file_name_is_refused_before_anything_is_created`.
+- A6 `a_killed_writes_leftover_is_never_read_and_the_next_write_reuses_it`: the leftover is longer
+  than the next write, so the reuse is pinned to truncate.
+- A7 `only_a_flush_the_filesystem_cannot_do_is_best_effort`: the classifier, two-sided
+  (`Unsupported`, `InvalidInput` and the raw `ENOTSUP` / `EOPNOTSUPP` best-effort; `StorageFull`,
+  `QuotaExceeded`, `Other` and the raw `EIO` / `ENOSPC` / `EDQUOT` not).
+- A8 `a_flush_error_refuses_the_write_unless_the_filesystem_cannot_flush`: through
+  `replace_atomically` with the flush injected, a `StorageFull` flush leaves the old file
+  byte-identical and no temporary file; an `Unsupported` flush lands the write.
+
+Not pinned: that production passes `sync_all` itself (probe P271-5 stays green; a flush is
+unobservable without a power loss), the `close(2)` errors std drops, and closing the file before
+the rename. Probes P271-1..15 and H1 are recorded in bug-log `#271`.

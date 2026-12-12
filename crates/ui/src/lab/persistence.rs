@@ -9,6 +9,13 @@
 //! - **JSON via `serde_json`** — machine-written, machine-read, human-inspectable.
 //!   Pretty-printed for operator readability (< 1 KB file, 10 ms cost at
 //!   most per write — Design § 5.3).
+//! - **Atomic replace** (bug-log `#271`) — a write goes to `<name>.tmp` beside the file, is
+//!   flushed and renamed over the file, so a write that fails part-way or is killed leaves the
+//!   last write that landed. A flush error refuses the write unless the filesystem cannot flush at
+//!   all. Not covered: a write error that a network or write-back filesystem reports only at
+//!   close, which std drops. A write killed before its rename leaves `<name>.tmp`, which nothing
+//!   reads and the next write truncates and reuses when it can open it. The flush (`F_FULLFSYNC`
+//!   on macOS) can cost more than Design § 5.3's 10 ms.
 //! - **XDG path** — `$XDG_CONFIG_HOME/trading/cockpit-lab-state.json`, defaulting
 //!   to `~/.config/trading/`. macOS keeps the same path (not `~/Library/…`)
 //!   for symmetry with Linux (Design § 5.2).
@@ -25,7 +32,7 @@
 //!
 //! Everything here runs on the iced thread. `state::update` calls `mark_dirty`
 //! and `flush_if_due`, and a due flush writes the file synchronously
-//! (`write_sync`, under 1 KB). Nothing is spawned.
+//! (`write_sync`: under 1 KB, one flush, one rename). Nothing is spawned.
 
 use std::path::{Path, PathBuf};
 
@@ -403,18 +410,125 @@ pub fn cold_start_defaults() -> LabState {
 
 // ── Disk I/O helpers ──────────────────────────────────────────────────────────
 
-/// Write `state` to `path` synchronously.
-/// Creates parent directories if they don't exist.
+/// A write's temporary file is the saved file's name plus this, beside it (bug-log `#271`).
+const TEMP_SUFFIX: &str = ".tmp";
+
+/// Write `state` to `path` synchronously and atomically (bug-log `#271`).
+///
+/// The JSON goes to `<name>.tmp` beside `path`, is flushed to the device, and the temporary file
+/// is renamed over `path`. So a write that fails part-way (a full disk, reported by the write or
+/// by the flush) or a process killed during it leaves the previous session where it was. A flush
+/// error refuses the write unless it says the filesystem cannot flush at all
+/// (`flush_refusal_is_best_effort`). Not covered: a write error that a network or write-back
+/// filesystem reports only when the file is closed, because std drops `close(2)` errors; such a
+/// write can still publish a short file. Creates parent directories if they don't exist.
 ///
 /// # Errors
-/// Returns `std::io::Error` on filesystem failures.
+/// Returns `std::io::Error` on filesystem failures. `path` is then as it was, and the temporary
+/// file is removed; should that removal fail too, the next write truncates and reuses its name.
+/// A `<name>.tmp` that `File::create` cannot open (a directory, a read-only file, a file another
+/// user owns) refuses every write until it is removed by hand; `#262` retries, and nothing on
+/// screen says so (bug-log `#270`).
 pub fn write_sync(state: &LabState, path: &Path) -> std::io::Result<()> {
     let json = encode(state)
         .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+    replace_atomically(path, json.as_bytes(), write_and_sync)
+}
+
+/// The production body writer: every byte, then `sync_all` (`F_FULLFSYNC` on macOS, `fsync` on
+/// other Unix, `FlushFileBuffers` on Windows), so the rename never names data the disk does not
+/// hold yet (bug-log `#271`).
+fn write_and_sync(file: &mut std::fs::File, bytes: &[u8]) -> std::io::Result<()> {
+    write_then_flush(file, bytes, std::fs::File::sync_all)
+}
+
+/// Every byte, then `flush`. A flush error is returned, so the write is refused, the temporary
+/// file removed and `path` left as it was: `EIO`, `ENOSPC` and `EDQUOT` from `fsync` are how a
+/// network or write-back filesystem reports a write the disk refused after `write` succeeded into
+/// its cache (bug-log `#271`, review R1). Only a filesystem that cannot flush at all
+/// (`flush_refusal_is_best_effort`) is logged at `debug!` and the write goes on: std has no
+/// fallback when a filesystem refuses `F_FULLFSYNC`, and the writer before bug-log `#271` never
+/// flushed. `flush` is the seam the tests fail.
+fn write_then_flush(
+    file: &mut std::fs::File,
+    bytes: &[u8],
+    flush: impl FnOnce(&std::fs::File) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    use std::io::Write as _;
+    file.write_all(bytes)?;
+    match flush(file) {
+        Err(e) if flush_refusal_is_best_effort(&e) => {
+            debug!(error = %e, "lab-state flush not supported here; replacing without it");
+            Ok(())
+        }
+        other => other,
+    }
+}
+
+/// Raw `errno` values that say the filesystem cannot flush (bug-log `#271`, review R1), from the
+/// `libc` crate: `ENOTSUP` and `EOPNOTSUPP` (macOS 45 and 102, Linux 95 for both). std maps only
+/// `EOPNOTSUPP` to `ErrorKind::Unsupported`, so macOS's `ENOTSUP` needs the raw check. Windows
+/// reports Win32 codes, not `errno`, so it lists none and relies on the `ErrorKind`s.
+#[cfg(unix)]
+const FLUSH_UNSUPPORTED_ERRNO: [i32; 2] = [libc::ENOTSUP, libc::EOPNOTSUPP];
+/// See the Unix definition: Windows reports Win32 codes, so only the `ErrorKind`s apply there.
+#[cfg(not(unix))]
+const FLUSH_UNSUPPORTED_ERRNO: [i32; 0] = [];
+
+/// Does this flush error say the filesystem cannot flush at all, so the write may go on without
+/// it? `ErrorKind::Unsupported`, a raw `ENOTSUP` / `EOPNOTSUPP`, and `ErrorKind::InvalidInput`
+/// (`EINVAL`: a file that cannot be synced) are. Anything else, `EIO`, `ENOSPC` (`StorageFull`)
+/// and `EDQUOT` (`QuotaExceeded`) above all, is a write the disk refused (bug-log `#271`, review
+/// R1). Pure, so the policy is pinned without a filesystem that fails.
+fn flush_refusal_is_best_effort(e: &std::io::Error) -> bool {
+    use std::io::ErrorKind;
+    let unsupported_errno = e
+        .raw_os_error()
+        .is_some_and(|code| FLUSH_UNSUPPORTED_ERRNO.contains(&code));
+    let best_effort_kind = matches!(e.kind(), ErrorKind::Unsupported | ErrorKind::InvalidInput);
+    best_effort_kind || unsupported_errno
+}
+
+/// `<name>.tmp` beside `path`, or `InvalidInput` when `path` has no file name. One fixed name: a
+/// write that could not remove it, or was killed before its rename, leaves at most this one file,
+/// which nothing reads and the next write truncates and reuses, if `File::create` can open it.
+fn temp_path(path: &Path) -> std::io::Result<PathBuf> {
+    let Some(name) = path.file_name() else {
+        return Err(std::io::Error::from(std::io::ErrorKind::InvalidInput));
+    };
+    let mut temp = name.to_os_string();
+    temp.push(TEMP_SUFFIX);
+    Ok(path.with_file_name(temp))
+}
+
+/// Replace `path` with `bytes` in one step (bug-log `#271`). `write_body` writes them to
+/// `temp_path(path)`; only if it succeeds is the closed temporary file renamed over `path`
+/// (`std::fs::rename`, which replaces an existing file on both legs: `rename(2)` on Unix,
+/// `MoveFileExW` with `MOVEFILE_REPLACE_EXISTING` on Windows in std 1.94.1). On any failure after
+/// the temporary file exists it is removed, so a refused write leaves `path` as it was and
+/// nothing beside it (`#187`), and the write's own error is returned. The temporary file's name
+/// is computed first, so a path without a file name refuses before any directory is created.
+/// `write_body` is the seam the tests fail part-way; production passes `write_and_sync`. The file
+/// is closed by `drop`, which discards any `close(2)` error.
+fn replace_atomically(
+    path: &Path,
+    bytes: &[u8],
+    write_body: impl FnOnce(&mut std::fs::File, &[u8]) -> std::io::Result<()>,
+) -> std::io::Result<()> {
+    let temp = temp_path(path)?;
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    std::fs::write(path, json.as_bytes())
+    let mut file = std::fs::File::create(&temp)?;
+    let written = write_body(&mut file, bytes);
+    drop(file); // closed before the rename, and before any removal
+    let replaced = written.and_then(|()| std::fs::rename(&temp, path));
+    if replaced.is_err() {
+        // Best-effort: should the removal fail too, the next write truncates and reuses this
+        // name if it can open it, and nothing ever reads it.
+        let _ = std::fs::remove_file(&temp);
+    }
+    replaced
 }
 
 /// Read and decode a `LabState` from `path`, reporting what happened.
@@ -1437,5 +1551,365 @@ mod tests {
             "precondition: the panel loaded open"
         );
         assert_eq!(encode(&state).unwrap(), SESSION_250);
+    }
+
+    /// bug-log `#271` — the names in `dir`, sorted: what a write leaves beside the saved file.
+    fn names_in(dir: &Path) -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    /// bug-log `#271` A1 — a write refused part-way (the body writer stops after half the bytes with
+    /// the error a full disk gives, `StorageFull`). While it is in flight the bytes go to one
+    /// temporary file beside the saved one, `<name>.tmp`. After the refusal the saved file is
+    /// byte-identical, no temporary file is left (`#187`), the write's own error is returned, and
+    /// `restore` still reads the old session. A2 is its twin: the same layout and bytes, a writer that
+    /// lands.
+    #[test]
+    fn a_write_refused_part_way_leaves_the_old_file_byte_identical_and_no_temp() {
+        use std::io::Write as _;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("cockpit-lab-state.json");
+        let old = make_test_state();
+        write_sync(&old, &path).expect("the first write lands");
+        let old_bytes = std::fs::read(&path).unwrap();
+        let new_bytes = encode(&cold_start_defaults()).unwrap().into_bytes();
+        assert_ne!(
+            old_bytes, new_bytes,
+            "precondition: the two sessions differ"
+        );
+        let mut wrote = 0;
+        let mut in_flight = Vec::new();
+        let result = replace_atomically(&path, &new_bytes, |file, bytes| {
+            let half = &bytes[..bytes.len() / 2];
+            file.write_all(half)?;
+            wrote = half.len();
+            in_flight = names_in(tmp.path()); // what a kill at this moment would leave
+            Err(std::io::Error::from(std::io::ErrorKind::StorageFull))
+        });
+        assert!(
+            (1..new_bytes.len()).contains(&wrote),
+            "witness: the write failed part-way, not before it began"
+        );
+        assert_eq!(
+            in_flight,
+            ["cockpit-lab-state.json", "cockpit-lab-state.json.tmp"],
+            "the write in flight goes to one temporary file beside the saved one, `<name>.tmp` (bug-log #271)"
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            old_bytes,
+            "the old file is byte-identical after a write refused part-way (bug-log #271)"
+        );
+        assert_eq!(
+            names_in(tmp.path()),
+            ["cockpit-lab-state.json"],
+            "a refused write leaves no temporary file (#187)"
+        );
+        assert_eq!(
+            result.map_err(|e| e.kind()),
+            Err(std::io::ErrorKind::StorageFull),
+            "the write's own error is returned"
+        );
+        let (back, outcome) = restore(&path);
+        assert!(
+            matches!(outcome, RestoreOutcome::Restored { .. }),
+            "got {outcome:?}"
+        );
+        assert_eq!(
+            back.strategy, old.strategy,
+            "the next launch restores the old session"
+        );
+    }
+
+    /// bug-log `#271` A2, A1's twin — the same saved file and bytes, the production body writer: the
+    /// write lands, replaces the file whole, and leaves nothing beside it.
+    #[test]
+    fn a_write_that_lands_replaces_the_old_file_whole_and_leaves_no_temp() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("cockpit-lab-state.json");
+        write_sync(&make_test_state(), &path).expect("the first write lands");
+        let new = cold_start_defaults();
+        let new_bytes = encode(&new).unwrap().into_bytes();
+        assert_ne!(
+            std::fs::read(&path).unwrap(),
+            new_bytes,
+            "precondition: the two sessions differ"
+        );
+        replace_atomically(&path, &new_bytes, write_and_sync)
+            .expect("a write that lands returns Ok");
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            new_bytes,
+            "a write that lands replaces the file whole"
+        );
+        assert_eq!(
+            names_in(tmp.path()),
+            ["cockpit-lab-state.json"],
+            "and leaves no temporary file"
+        );
+        let (back, outcome) = restore(&path);
+        assert!(
+            matches!(outcome, RestoreOutcome::Restored { .. }),
+            "got {outcome:?}"
+        );
+        assert_eq!(
+            back.strategy, new.strategy,
+            "the next launch restores the new session"
+        );
+    }
+
+    /// bug-log `#271` A3 — `write_sync` replaces the saved file rather than rewriting it in place: a
+    /// hard link taken to the old file before the write still reads the old bytes after it, while
+    /// the path reads the new ones. HEAD's `std::fs::write` truncated that same file, so the link
+    /// read the new bytes (red at Step 0). Hard links exist on APFS and NTFS, so both legs run it.
+    #[test]
+    fn write_sync_replaces_the_saved_file_and_never_rewrites_it_in_place() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("cockpit-lab-state.json");
+        let new = cold_start_defaults();
+        write_sync(&make_test_state(), &path).expect("the first write lands");
+        let old_bytes = std::fs::read(&path).unwrap();
+        let new_bytes = encode(&new).unwrap().into_bytes();
+        assert_ne!(
+            old_bytes, new_bytes,
+            "precondition: the two sessions differ"
+        );
+        let held = tmp.path().join("held-link");
+        std::fs::hard_link(&path, &held).expect("a second name for the old file itself");
+        write_sync(&new, &path).expect("the second write lands");
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            new_bytes,
+            "the path holds the new session whole"
+        );
+        assert_eq!(
+            std::fs::read(&held).unwrap(),
+            old_bytes,
+            "the old file is untouched: replaced, not rewritten in place (bug-log #271)"
+        );
+        assert_eq!(
+            names_in(tmp.path()),
+            ["cockpit-lab-state.json", "held-link"],
+            "and nothing else is beside it"
+        );
+    }
+
+    /// bug-log `#271` A4 — `#262`'s retry over the atomic writer's own late failure: the rename is
+    /// refused (the saved path is a non-empty directory), so the attempt fails AFTER its temporary
+    /// file was written. The temporary file is removed (`#187`) and the mark kept; once the path is
+    /// free the retry one debounce later lands and leaves only the saved file.
+    #[test]
+    fn a_refused_rename_leaves_no_temp_and_the_retry_lands() {
+        use std::time::{Duration, Instant};
+        let ms = Duration::from_millis;
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("cockpit-lab-state.json");
+        std::fs::create_dir(&path).unwrap();
+        std::fs::write(path.join("keep"), b"makes the directory non-empty").unwrap();
+        let state = make_test_state();
+        // CLOCK-OK: an origin only; every instant below is t0 plus a fixed offset (ADR-0046 K5).
+        let t0 = Instant::now();
+        let mut d = PersistenceDebouncer::default();
+        d.mark_dirty_at(t0);
+        let t1 = t0 + ms(DEBOUNCE_MS);
+        d.flush_if_due_at(&state, &path, t1, || t1);
+        assert!(
+            path.join("keep").is_file(),
+            "witness: the rename was refused, the directory stands"
+        );
+        assert!(
+            d.is_dirty(),
+            "a refused rename keeps the mark (bug-log #262)"
+        );
+        assert_eq!(d.failed_writes, 1, "and counts as a failed write");
+        assert_eq!(
+            names_in(tmp.path()),
+            ["cockpit-lab-state.json"],
+            "a refused rename leaves no temporary file (bug-log #271, #187)"
+        );
+        std::fs::remove_dir_all(&path).unwrap();
+        let t2 = t1 + ms(DEBOUNCE_MS);
+        d.flush_if_due_at(&state, &path, t2, || t2);
+        assert!(!d.is_dirty(), "the retry lands and clears the mark");
+        assert_eq!(
+            names_in(tmp.path()),
+            ["cockpit-lab-state.json"],
+            "and leaves only the saved file"
+        );
+        let (back, outcome) = restore(&path);
+        assert!(
+            matches!(outcome, RestoreOutcome::Restored { .. }),
+            "got {outcome:?}"
+        );
+        assert_eq!(back.strategy, state.strategy);
+    }
+
+    /// bug-log `#271` A5 — a path with no file name is refused with `InvalidInput` before anything is
+    /// created: the temporary file's name is computed before any directory is made (`#187`). HEAD
+    /// created the parent directory first, then failed (red at Step 0).
+    #[test]
+    fn a_path_with_no_file_name_is_refused_before_anything_is_created() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("sub").join("..");
+        assert!(
+            path.file_name().is_none(),
+            "precondition: the path has no file name"
+        );
+        let result = write_sync(&make_test_state(), &path);
+        assert!(
+            names_in(tmp.path()).is_empty(),
+            "a path with no file name is refused before anything is created (bug-log #271, #187)"
+        );
+        assert_eq!(
+            result.map_err(|e| e.kind()),
+            Err(std::io::ErrorKind::InvalidInput),
+            "refused as invalid input"
+        );
+    }
+
+    /// bug-log `#271` A6 — a first write killed before its rename leaves only `<name>.tmp`, here
+    /// longer than the next write (a whole session plus 4 KiB that is not JSON). `restore` reads a
+    /// fresh session, never a failure and never the leftover; the next write truncates and reuses
+    /// that name, so only the saved file is left, it holds exactly the new bytes (review R3: a
+    /// reuse without truncation would leave the leftover's tail), and it restores.
+    #[test]
+    fn a_killed_writes_leftover_is_never_read_and_the_next_write_reuses_it() {
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("cockpit-lab-state.json");
+        let saved = make_test_state();
+        let new_bytes = encode(&saved).unwrap().into_bytes();
+        let mut leftover = new_bytes.clone();
+        leftover.extend(std::iter::repeat_n(b'#', 4096));
+        assert!(
+            leftover.len() > new_bytes.len(),
+            "precondition: the leftover is longer than the next write"
+        );
+        std::fs::write(tmp.path().join("cockpit-lab-state.json.tmp"), &leftover).unwrap();
+        let (_, outcome) = restore(&path);
+        assert_eq!(
+            outcome,
+            RestoreOutcome::Fresh,
+            "a killed first write reads as a fresh session, never a failure"
+        );
+        write_sync(&saved, &path).expect("the next write lands over a killed write's leftover");
+        assert_eq!(
+            names_in(tmp.path()),
+            ["cockpit-lab-state.json"],
+            "and reuses its name: only the saved file is left (bug-log #271)"
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            new_bytes,
+            "the reused name was truncated: the saved file is exactly the new session (bug-log #271 R3)"
+        );
+        let (back, outcome) = restore(&path);
+        assert!(
+            matches!(outcome, RestoreOutcome::Restored { .. }),
+            "got {outcome:?}"
+        );
+        assert_eq!(back.strategy, saved.strategy);
+    }
+
+    /// bug-log `#271` A7 (review R1) — which flush errors let a write go on without the flush:
+    /// only a filesystem that cannot flush at all (`Unsupported`, a raw `ENOTSUP` / `EOPNOTSUPP`,
+    /// `InvalidInput`). A full disk or quota (`StorageFull`, `QuotaExceeded`), a raw `EIO` and any
+    /// other error refuse the write. Two-sided in the error (`#161`).
+    #[test]
+    fn only_a_flush_the_filesystem_cannot_do_is_best_effort() {
+        use std::io::{Error, ErrorKind};
+        for kind in [ErrorKind::Unsupported, ErrorKind::InvalidInput] {
+            assert!(
+                flush_refusal_is_best_effort(&Error::from(kind)),
+                "{kind:?}: a flush this filesystem cannot do is best-effort"
+            );
+        }
+        for code in FLUSH_UNSUPPORTED_ERRNO {
+            assert!(
+                flush_refusal_is_best_effort(&Error::from_raw_os_error(code)),
+                "raw errno {code} (ENOTSUP / EOPNOTSUPP) is best-effort"
+            );
+        }
+        for kind in [
+            ErrorKind::StorageFull,
+            ErrorKind::QuotaExceeded,
+            ErrorKind::Other,
+        ] {
+            assert!(
+                !flush_refusal_is_best_effort(&Error::from(kind)),
+                "{kind:?}: a flush that reports a refused write refuses the write (bug-log #271 R1)"
+            );
+        }
+        #[cfg(unix)]
+        for code in [libc::EIO, libc::ENOSPC, libc::EDQUOT] {
+            assert!(
+                !flush_refusal_is_best_effort(&Error::from_raw_os_error(code)),
+                "raw errno {code} (EIO / ENOSPC / EDQUOT) refuses the write (bug-log #271 R1)"
+            );
+        }
+        #[cfg(target_vendor = "apple")]
+        assert_ne!(
+            Error::from_raw_os_error(libc::ENOTSUP).kind(),
+            ErrorKind::Unsupported,
+            "witness: std does not map macOS ENOTSUP to Unsupported, so the raw check accepts it"
+        );
+    }
+
+    /// bug-log `#271` A8 (review R1) — through `replace_atomically` and the production
+    /// `write_then_flush`, with the flush injected: every byte written, then a flush that reports a
+    /// full disk (`StorageFull`) refuses the write, leaves the old file byte-identical and no
+    /// temporary file. Its twin, the same bytes and a flush the filesystem cannot do
+    /// (`Unsupported`), lands the write whole.
+    #[test]
+    fn a_flush_error_refuses_the_write_unless_the_filesystem_cannot_flush() {
+        use std::io::{Error, ErrorKind};
+        let tmp = tempfile::tempdir().unwrap();
+        let path = tmp.path().join("cockpit-lab-state.json");
+        write_sync(&make_test_state(), &path).expect("the first write lands");
+        let old_bytes = std::fs::read(&path).unwrap();
+        let new_bytes = encode(&cold_start_defaults()).unwrap().into_bytes();
+        assert_ne!(
+            old_bytes, new_bytes,
+            "precondition: the two sessions differ"
+        );
+        let full = replace_atomically(&path, &new_bytes, |file, bytes| {
+            write_then_flush(file, bytes, |_| Err(Error::from(ErrorKind::StorageFull)))
+        });
+        assert_eq!(
+            full.map_err(|e| e.kind()),
+            Err(ErrorKind::StorageFull),
+            "a flush that reports a full disk refuses the write (bug-log #271 R1)"
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            old_bytes,
+            "the old file is byte-identical after a refused flush (bug-log #271 R1)"
+        );
+        assert_eq!(
+            names_in(tmp.path()),
+            ["cockpit-lab-state.json"],
+            "a refused flush leaves no temporary file (#187)"
+        );
+        let unsupported = replace_atomically(&path, &new_bytes, |file, bytes| {
+            write_then_flush(file, bytes, |_| Err(Error::from(ErrorKind::Unsupported)))
+        });
+        assert!(
+            unsupported.is_ok(),
+            "a flush the filesystem cannot do is best-effort: the write lands, got {unsupported:?}"
+        );
+        assert_eq!(
+            std::fs::read(&path).unwrap(),
+            new_bytes,
+            "and replaces the file whole"
+        );
+        assert_eq!(
+            names_in(tmp.path()),
+            ["cockpit-lab-state.json"],
+            "and leaves no temporary file"
+        );
     }
 }
