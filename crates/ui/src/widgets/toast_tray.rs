@@ -11,9 +11,9 @@
 //! pub fn view(queue: &VecDeque<ToastEntry>, mode: ThemeMode) -> Element<'_, Message>
 //! ```
 //!
-//! Returns a 0×0 [`Container`] wrapping [`Space`] when the queue is empty
-//! so the [`iced::widget::Stack`] layer in `shell.rs` is structurally present
-//! but pixel-silent (mirrors `journal_transaction_modal` empty-layer pattern).
+//! Returns a [`Container`] wrapping [`Space`], `Length::Fill` both ways and
+//! drawing nothing, when the queue is empty, so the [`iced::widget::Stack`]
+//! layer in `shell.rs` is structurally present but pixel-silent.
 //!
 //! ## Severity → Lumen token mapping (zero new tokens, per ADR-0046 § Decision)
 //!
@@ -28,7 +28,11 @@
 //!
 //! The outer `Container` is aligned to `Bottom + Right` of its parent cell.
 //! `padding.bottom` = 28 px clears the 24 px activity tape plus a 4 px gap,
-//! satisfying Q4=(a) "above the activity tape".
+//! satisfying Q4=(a) "above the activity tape". Each card is as tall as its
+//! message plus `CARD_MSG_PADDING` above and below, and its stripe as tall as
+//! the card, so the column of cards is only as tall as its cards and the
+//! alignment above places it in the corner (bug-log `#298`: until then the
+//! stripe's `Length::Fill` height made every card the height of the window).
 //!
 //! ## Zero string literals discipline
 //!
@@ -79,12 +83,21 @@ fn severity_color(severity: ToastSeverity) -> color::ModeColor {
 /// Render a single toast card.
 ///
 /// Layout: `Row [ 4 px severity stripe | message text | × button ]`
-/// inside a `Container` with `PANEL_RAISED` background, `radius::R4`
-/// corners, and `space::S` (8 px) internal padding.
+/// inside a `Container` with `PANEL_RAISED` background and `radius::R4`
+/// corners; the 8 px padding is the message container's (`CARD_MSG_PADDING`).
+///
+/// The row is `Length::Shrink` high (bug-log `#298`): the card is as tall as
+/// its message plus `CARD_MSG_PADDING` above and below, and the stripe,
+/// `Length::Fill` high with a `Fixed` width, is as tall as the card.
 fn toast_card(entry: &ToastEntry, mode: ThemeMode) -> crate::Element<'_> {
     let stripe_color = severity_color(entry.severity).current(mode);
     let id: ToastId = entry.id;
 
+    // `Length::Fill` high: the CARD's height, not the window's, because `card_row` below is
+    // `Length::Shrink` high (bug-log #298). The `Fixed` width is load-bearing: under a `Shrink`
+    // row iced 0.14 lays a `Fill`-high child out after the others, at the row's content height,
+    // only when its width is `Fixed` (`layout::flex`, passes 2 and 4); a `Shrink` width would
+    // make it as tall as the × button.
     let stripe = Container::new(Space::new().width(Length::Fixed(TOAST_BORDER_STRIPE_PX)))
         .width(Length::Fixed(TOAST_BORDER_STRIPE_PX))
         .height(Length::Fill)
@@ -116,6 +129,9 @@ fn toast_card(entry: &ToastEntry, mode: ThemeMode) -> crate::Element<'_> {
         right: CARD_BTN_PAD_H,
     });
 
+    // bug-log #298: `Row::push` gives the row each child's `Fill` (iced 0.14 `Length::enclose`),
+    // so without the `height` below the stripe made the row, the card and the tray's column the
+    // height of the window, and the tray's bottom-right alignment had nothing to align.
     let card_row = Row::new()
         .push(stripe)
         .push(
@@ -131,7 +147,8 @@ fn toast_card(entry: &ToastEntry, mode: ThemeMode) -> crate::Element<'_> {
         )
         .push(Container::new(dismiss_btn).align_y(Alignment::Center))
         .align_y(Alignment::Center)
-        .width(Length::Fixed(TOAST_CARD_WIDTH_PX));
+        .width(Length::Fixed(TOAST_CARD_WIDTH_PX))
+        .height(Length::Shrink);
 
     Container::new(card_row)
         .width(Length::Fixed(TOAST_CARD_WIDTH_PX))
@@ -153,7 +170,8 @@ fn toast_card(entry: &ToastEntry, mode: ThemeMode) -> crate::Element<'_> {
 
 /// Render the full toast tray as a Stack overlay layer.
 ///
-/// - Empty queue → 0×0 `Container<Space>` (pixel-silent, structurally present).
+/// - Empty queue → a `Length::Fill` `Container<Space>` that draws nothing
+///   (pixel-silent, structurally present).
 /// - Non-empty queue → bottom-right aligned `Column` of toast cards,
 ///   newest entry at the BOTTOM (matches macOS Notifications direction),
 ///   with `TOAST_TRAY_BOTTOM_OFFSET_PX` clearance above the activity tape.

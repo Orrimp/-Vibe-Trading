@@ -187,3 +187,31 @@ ToastTick(Instant),                            // NEW — auto-dismiss sweep tri
     `crates/ui/tests/activity_tape_failed_hold_render.rs` (macOS, ADR-0057 D2;
     declared 4 / 0 in `scripts/ci_test_target_counts.py`). UI-only; anchors
     119/119.
+- 2026-12-12 (bug-log `#298` fix): amendment. A toast card is now as tall
+  as its message. § Decision's render policy ("stacked vertical Lumen cards
+  in the bottom-right corner, above the 24 px activity tape") held for no
+  card from the initial accept until this fix. Each card's 4 px severity
+  stripe is `Length::Fill` high. iced 0.14's `Row::push` gives the row each
+  child's `Fill` (`iced_widget-0.14.2/src/row.rs:131-145`,
+  `Length::enclose`), and `Container::new` and `Column::push` carry it up.
+  So the card's row, the card and the tray's column took the window's
+  height. Every toast was drawn as a 320 px panel from the top of the window
+  to the status bar, its message centred, and stacked toasts split that
+  height.
+  - **Decision.** `widgets::toast_tray`'s card row is
+    `height(Length::Shrink)`. iced then lays the stripe out after the
+    message, at the row's content height
+    (`iced_core-0.14.0/src/layout/flex.rs`, passes 2 and 4). The stripe
+    stays `Fill` high, and its `Fixed` 4 px width is load-bearing. So a card
+    is its message's lines plus 8 px above and below, and its stripe is as
+    tall as the card. Placement, order (newest at the bottom), the cap, the
+    tokens and dismissal are unchanged.
+  - **Rejected.** A `Shrink`-high stripe: its `Space` resolves to 0 px
+    (`layout::atomic`), so the stripe vanishes. A container border:
+    `iced::Border` has one width and one colour for all four sides. A fixed
+    card height: the two-line failed-launch toast would overflow it.
+  - **Proof.** Rendered pixels (AD-10):
+    `crates/ui/tests/toast_tray_render.rs` T1-T4. It is macOS-only
+    (ADR-0057 D2), run by ci.yml's macOS `cargo test -p ui` step, and
+    declared 5 / 0 in `scripts/ci_test_target_counts.py`. UI-only; anchors
+    119/119.

@@ -70,12 +70,16 @@
 //! | X0 | 0 / 803 / 0 | 0 / 1158 / 0 | 1921 / 3881 |
 //! | X1 | 55 / 1003 / 936 (a red "Training" row) | 0 / 1158 / 0 | 1921 / 3881 |
 //! | L0 (`#283`) | 0 / — / — (timing-dependent; 803 / 0 in each of three runs) | 100 / 1191 / 1746 (R's: "Training…" and Cancel) | 611 / 0 |
-//! | L1 (`#283`) | 55 / 1003 / 936 (a red "Training" row, X1's) | 336 / 1158 / 26880 (the toast card crosses the band) | 1259 / 51840 (the toast card) |
+//! | L1 (`#283`; re-measured after bug-log `#298`) | 55 / 1003 / 936 (a red "Training" row, X1's) | 0 / 1158 / 0 (E's: the toast card lies below the band) | 2545 / 12150 (the card's rows `[1122, 1160)`) |
 //!
-//! L0 and L1 were measured on the fixed tree, three runs alike; L1's `DOWN_500` above the bar
-//! (rows `[0, H − 24)`, the toast's stripe) is 5767. No floor is derived from L0's STATUS
-//! foreground or difference: with the frame rendered past the tape's 200 ms floor, its
-//! in-flight row would draw.
+//! L0 and L1 were measured on the fixed tree, three runs alike. L1's row was re-measured after
+//! bug-log `#298` (2026-12-12, HEAD `b2d2f38f` plus that fix, three runs alike): the toast is
+//! now a bottom-right card above the bar, rows `[1122, 1172)`, so it no longer crosses
+//! CONTROLS. L1's `DOWN_500` above the bar (rows `[0, H − 24)`) is 1790: E's own 1594 plus the
+//! card's 4 px stripe, 4 × 49 = 196 in the stripe's columns. Before `#298` it was 5767, the
+//! full-height stripe's 4688 plus the 1079 of E's 1594 that the card left uncovered. No floor
+//! is derived from L0's STATUS foreground or difference: with the frame rendered past the
+//! tape's 200 ms floor, its in-flight row would draw.
 //!
 //! **Clock.** X1's red row is stamped by `ActivityTape::apply`'s own clock read at `boot`, and
 //! its elapsed label is wall-clock, so it is only counted; so is L1's (`#283`), beside the

@@ -183,3 +183,12 @@ TEMPORARY diagnostic build — revert before shipping.
   through `update`. Select an empty field by its placeholder (the `&str` selector matches
   a text input by `text()`, which is the placeholder while the value is empty), and tap
   `End` after the click so the cursor position does not depend on where the click landed.
+- `Row::push` / `Column::push` give the container each child's `Fill`
+  (`Length::enclose`, `iced_widget-0.14.2/src/row.rs:131-145`), and `Container::new`
+  carries it up (`container.rs:87-97`). One `Fill`-high decoration (a severity stripe, a
+  rule) makes its row, and every container above it, as tall as the window. Set
+  `height(Length::Shrink)` on the row after the pushes: iced then lays a `Fill`-high child
+  with a `Fixed` width out last, at the row's content height
+  (`iced_core-0.14.0/src/layout/flex.rs`, passes 2 and 4). A `Shrink` width loses that:
+  the child is as tall as the children laid out before it. Bug-log `#298`;
+  `tests/toast_tray_render.rs`.
