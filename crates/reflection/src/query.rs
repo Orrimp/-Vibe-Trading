@@ -108,31 +108,18 @@ pub async fn list_recent_lesson_cards(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::store::sqlite::SqliteReflectionStore;
     use time::OffsetDateTime;
 
-    /// Build a fresh in-memory SQLite pool with migrations + N test cards.
+    /// An in-memory store (the crate's one in-memory constructor, bug-log #281)
+    /// holding the given cards, inserted by raw SQL with a fixed embedding blob.
     ///
-    /// Inserts cards with `closed_at` timestamps at `base_secs + i*100` for
-    /// `i = 0..count`. Card ids are `"card_<i>"`. All other fields use
-    /// valid fixed values. Returns the raw `SqlitePool`.
-    async fn build_test_pool(cards: &[(&str, i64)]) -> sqlx::SqlitePool {
-        use sqlx::ConnectOptions;
-        use sqlx::sqlite::{SqliteConnectOptions, SqlitePoolOptions};
-
-        let opts = SqliteConnectOptions::new()
-            .filename(":memory:")
-            .create_if_missing(true)
-            .disable_statement_logging();
-        let pool = SqlitePoolOptions::new()
-            .max_connections(1)
-            .acquire_timeout(std::time::Duration::from_secs(10))
-            .connect_with(opts)
+    /// Each `(card_id, secs)` becomes a card closed `secs` seconds after the
+    /// UNIX epoch. All other fields use valid fixed values.
+    async fn build_test_store(cards: &[(&str, i64)]) -> SqliteReflectionStore {
+        let store = SqliteReflectionStore::in_memory()
             .await
-            .expect("pool");
-        sqlx::migrate!("./migrations")
-            .run(&pool)
-            .await
-            .expect("migrate");
+            .expect("in-memory store");
 
         for (card_id, secs) in cards {
             let ts = OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(*secs);
@@ -160,11 +147,11 @@ mod tests {
             .bind("Win")
             .bind(embedding)
             .bind(Option::<&str>::None)
-            .execute(&pool)
+            .execute(store.pool())
             .await
             .expect("insert card");
         }
-        pool
+        store
     }
 
     /// H4 falsification — `list_recent_lesson_cards` returns the N most-recent
@@ -183,9 +170,11 @@ mod tests {
             ("card_d", 400),
             ("card_e", 500),
         ];
-        let pool = build_test_pool(cards).await;
+        let store = build_test_store(cards).await;
 
-        let result = list_recent_lesson_cards(&pool, 3).await.expect("query ok");
+        let result = list_recent_lesson_cards(store.pool(), 3)
+            .await
+            .expect("query ok");
         assert_eq!(result.len(), 3, "should return exactly 3 cards (limit=3)");
 
         // Verify DESC order: card_e (500s) first, then card_d (400s), card_c (300s).
