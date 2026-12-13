@@ -35,19 +35,33 @@
 //! upstream source linked above. Behavioural drift from upstream is
 //! intentional and limited to the FPS constant.
 //!
-//! ## Determinism (Brief B H-arch-9 carry-through)
+//! ## Determinism (bug-log `#303`; ADR-0057 D4)
 //!
-//! Upstream Spinner's `state()` uses `Instant::now()` to seed the
-//! widget-local `last_update` field. Per the architect's H-arch-9
-//! verdict on Brief B
-//! ([`iced-aw-cherry-pick/feature.md#h-arch-9`](../../../spec/v1/iced-aw-cherry-pick/feature.md#h-arch-9--iced_awspinner-deterministic-render--resolved-pass-with-caveat)),
-//! this is test-unreachable because `iced_test` snapshot paths render
-//! at `t = 0.0` (no `RedrawRequested` events are delivered, so
-//! `state.t` never advances). We preserve the same shape exactly — no
-//! new wall-clock calls are introduced in this module, and
-//! `scripts/check_no_clocks_in_ui_tests.sh` continues to PASS because
-//! the tests in this file do not reference `Instant::now` /
-//! `SystemTime::now`.
+//! The phase `t` advances by the time BETWEEN two `RedrawRequested` events
+//! this widget's state receives, read off the instants the events carry.
+//! The first one a new state receives records its instant and leaves `t`
+//! at `0.0`, and still schedules the next redraw. So the widget reads no
+//! clock of its own (`state()` seeds `last_update: None`), and the first
+//! frame a state draws shows phase 0 however long its tree took to build or
+//! waited before that redraw.
+//!
+//! That is what keeps an in-flight frame byte-reproducible under the pixel
+//! harnesses: `iced_test` DOES deliver `RedrawRequested(Instant::now())`
+//! before it draws (`iced_test-0.14.0` `src/simulator.rs:202-210` and
+//! `src/emulator.rs:462-471`), and each `iced_test::screenshot` draws a tree
+//! its own Emulator builds, so its redraw is the state's first. Until bug-log
+//! `#303` the state was seeded with `Instant::now()` (upstream
+//! `iced_aw::Spinner`'s shape) under a `CLOCK-OK` reason that said no such
+//! event is delivered; the snapshot's redraw then advanced `t` by the time
+//! between the tree's build and the snapshot, and two renders of one
+//! in-flight cockpit differed (7 and 12 px in the bug-log `#279` session).
+//!
+//! In the live window every later redraw advances `t` as upstream does, so
+//! the spinner still turns once per `rate` at [`ThrottledSpinner::FRAMES_PER_SECOND`];
+//! only its first frame is drawn at phase 0 rather than a few milliseconds
+//! in. Two redraws of one state differ by the time between them, by design.
+//! Pinned by this module's phase tests and `tests/throttled_spinner_render.rs`
+//! S1-S3 (AD-10), whose S3 draws a state after two redraws at chosen instants.
 
 use iced::advanced::layout::{Limits, Node};
 use iced::advanced::mouse::Cursor;
@@ -128,11 +142,12 @@ impl ThrottledSpinner {
     }
 }
 
-/// Internal widget state — animation phase + last redraw timestamp.
-/// Shape preserved verbatim from upstream `iced_aw::Spinner` so the
-/// H-arch-9 caveat about `Instant::now()` reachability stays accurate.
+/// Internal widget state — animation phase + the instant of the last
+/// `RedrawRequested` it received. Upstream `iced_aw::Spinner` seeds
+/// `last_update` with `Instant::now()`; here it is `None` until the first
+/// redraw (bug-log `#303`, module doc § Determinism).
 struct SpinnerState {
-    last_update: Instant,
+    last_update: Option<Instant>,
     t: f32,
 }
 
@@ -221,17 +236,11 @@ where
     }
 
     fn state(&self) -> State {
-        // SpinnerState seed mirrors upstream `iced_aw::Spinner::state`
-        // exactly so the H-arch-9 "Instant::now is test-unreachable"
-        // analysis carries through. iced_test snapshot paths never
-        // deliver `RedrawRequested`, so `state.t` and `state.last_update`
-        // stay at their seed values throughout snapshot rendering.
+        // No clock read (bug-log #303): the first `RedrawRequested` this state
+        // receives sets `last_update`, so the time spent before it never
+        // reaches `t`.
         State::new(SpinnerState {
-            // CLOCK-OK: the H-arch-9 analysis in the comment above this fn —
-            // snapshot paths never deliver `RedrawRequested`, so `state.t` and
-            // `state.last_update` hold their seed values for the whole render and
-            // no elapsed value reaches the pixels.
-            last_update: Instant::now(),
+            last_update: None,
             t: 0.0,
         })
     }
@@ -259,7 +268,10 @@ where
 
         {
             let state = state.state.downcast_mut::<SpinnerState>();
-            let duration = (*now - state.last_update).as_secs_f32();
+            // bug-log #303: the first redraw only records its instant (`t` stays put);
+            // every later one advances `t` by the time since the previous redraw.
+            let elapsed = state.last_update.map_or(Duration::ZERO, |last| *now - last);
+            let duration = elapsed.as_secs_f32();
             let increment = if self.rate == Duration::ZERO {
                 0.0
             } else {
@@ -281,7 +293,7 @@ where
             shell.request_redraw_at(window::RedrawRequest::At(
                 *now + Duration::from_millis(1000 / Self::FRAMES_PER_SECOND),
             ));
-            state.last_update = *now;
+            state.last_update = Some(*now);
         }
     }
 }
@@ -376,5 +388,98 @@ mod tests {
         let s = ThrottledSpinner::new();
         assert_eq!(s.width, Length::Fixed(20.0));
         assert_eq!(s.height, Length::Fixed(20.0));
+    }
+
+    // ── bug-log #303: the phase reads event time only, from the first redraw ──
+
+    /// A fresh state for `spinner`, as `UserInterface::build` creates it.
+    fn fresh(spinner: &ThrottledSpinner) -> Tree {
+        Tree::new(spinner as &dyn Widget<(), iced::Theme, ()>)
+    }
+
+    /// One `RedrawRequested(now)` through the production `update` on a visible
+    /// 20×20 layout; returns the redraw the spinner asked for.
+    fn redraw(
+        spinner: &mut ThrottledSpinner,
+        tree: &mut Tree,
+        now: Instant,
+    ) -> window::RedrawRequest {
+        let node = Node::new(Size::new(20.0, 20.0));
+        let mut messages: Vec<()> = Vec::new();
+        let mut shell = Shell::new(&mut messages);
+        <ThrottledSpinner as Widget<(), iced::Theme, ()>>::update(
+            spinner,
+            tree,
+            &Event::Window(window::Event::RedrawRequested(now)),
+            Layout::new(&node),
+            Cursor::Unavailable,
+            &(),
+            &mut iced::advanced::clipboard::Null,
+            &mut shell,
+            &Rectangle::with_size(Size::new(20.0, 20.0)),
+        );
+        shell.redraw_request()
+    }
+
+    fn state_of(tree: &Tree) -> &SpinnerState {
+        tree.state.downcast_ref::<SpinnerState>()
+    }
+
+    /// The phase tests' base instant.
+    fn base_instant() -> Instant {
+        // CLOCK-OK: an arbitrary base; the phase tests read only the literal
+        // durations added to it, never its value (bug-log #303).
+        Instant::now()
+    }
+
+    /// The pixel harnesses' case: a state's first redraw comes 250 ms after the
+    /// test's base instant, whatever happened before it. It records the
+    /// redraw's instant, leaves the phase at exactly 0 and still schedules the
+    /// next redraw 100 ms later (a spinner whose first redraw scheduled nothing
+    /// would never turn in the live window).
+    #[test]
+    #[allow(clippy::float_cmp)]
+    fn the_first_redraw_records_its_instant_and_leaves_the_phase_at_zero() {
+        let base = base_instant();
+        let mut s = ThrottledSpinner::new();
+        let mut tree = fresh(&s);
+        let seeded = state_of(&tree).last_update.is_none();
+        let asked = redraw(&mut s, &mut tree, base + Duration::from_millis(250));
+        let st = state_of(&tree);
+        assert!(
+            seeded
+                && st.t == 0.0
+                && st.last_update == Some(base + Duration::from_millis(250))
+                && asked == window::RedrawRequest::At(base + Duration::from_millis(350)),
+            "the first redraw must only record its instant: seeded without one {seeded}, \
+             t {} (want 0), last_update set {}, next redraw at +350 ms {}",
+            st.t,
+            st.last_update == Some(base + Duration::from_millis(250)),
+            asked == window::RedrawRequest::At(base + Duration::from_millis(350)),
+        );
+    }
+
+    /// The live window's case, the first test's twin with one redraw before:
+    /// a second redraw 250 ms after the first turns the spinner a quarter turn
+    /// (`rate` 1 s), so the spinner still animates.
+    #[test]
+    #[allow(clippy::float_cmp)]
+    fn a_later_redraw_advances_the_phase_by_the_time_since_the_previous_one() {
+        let base = base_instant();
+        let mut s = ThrottledSpinner::new();
+        let mut tree = fresh(&s);
+        let _ = redraw(&mut s, &mut tree, base);
+        let asked = redraw(&mut s, &mut tree, base + Duration::from_millis(250));
+        let st = state_of(&tree);
+        assert!(
+            st.t == 0.25
+                && st.last_update == Some(base + Duration::from_millis(250))
+                && asked == window::RedrawRequest::At(base + Duration::from_millis(350)),
+            "a second redraw 250 ms later must turn the spinner a quarter turn: t {} \
+             (want 0.25), last_update set {}, next redraw at +350 ms {}",
+            st.t,
+            st.last_update == Some(base + Duration::from_millis(250)),
+            asked == window::RedrawRequest::At(base + Duration::from_millis(350)),
+        );
     }
 }

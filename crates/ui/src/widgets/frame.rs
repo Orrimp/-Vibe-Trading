@@ -185,13 +185,15 @@ pub fn muted_body<'a, Message: 'a>(t: &'a str) -> Element<'a, Message> {
 ///
 /// ## Determinism
 ///
-/// The 1 Hz `rate` is preserved from the upstream Spinner default; the
-/// frame increment is driven by `RedrawRequested` (NOT wall-clock) per
-/// the architect's H-arch-9 RESOLVED-PASS verdict in
-/// [iced-aw-cherry-pick/feature.md § H-arch-9](../../../spec/v1/iced-aw-cherry-pick/feature.md#h-arch-9--iced_awspinner-deterministic-render--resolved-pass-with-caveat).
-/// `iced_test` snapshot paths render at `t = 0.0` because they do not
-/// fire `RedrawRequested` events, so `*_loading.snap` baselines stay
-/// deterministic — the throttle does not perturb this.
+/// The 1 Hz `rate` is preserved from the upstream Spinner default. The
+/// spinner's phase advances only by the time between two `RedrawRequested`
+/// events its state receives, read off the instants they carry, and the
+/// first one leaves it at 0 (bug-log `#303`, ADR-0057 D4,
+/// [`super::throttled_spinner`] § Determinism). `iced_test` delivers one
+/// `RedrawRequested` before it draws, so a harness frame of a freshly built
+/// tree draws phase 0 and is byte-reproducible
+/// (`tests/throttled_spinner_render.rs`). The `*_loading.snap` files are text
+/// summaries and draw no pixels.
 ///
 /// `mode` is passed explicitly so the text color tracks the runtime
 /// theme toggle (same shape as `panel(...)` / `active_row(...)`). Phase

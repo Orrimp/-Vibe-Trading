@@ -192,3 +192,22 @@ TEMPORARY diagnostic build — revert before shipping.
   (`iced_core-0.14.0/src/layout/flex.rs`, passes 2 and 4). A `Shrink` width loses that:
   the child is as tall as the children laid out before it. Bug-log `#298`;
   `tests/toast_tray_render.rs`.
+- `iced_test` delivers one `RedrawRequested(Instant::now())` before it draws
+  (`Simulator::snapshot`, `iced_test-0.14.0/src/simulator.rs:199-210`; `Emulator::screenshot`,
+  `src/emulator.rs:451-491`), so a widget that animates on that event is drawn wherever its
+  state got to. The tree state of a widget this crate implements reads time only off the events
+  it receives, and its first redraw does not advance it (`widgets::throttled_spinner`, ADR-0057
+  D4, bug-log `#303`). So an Emulator frame, which draws a freshly built tree, draws such a
+  widget's first-redraw state; a `Simulator` does that only on its FIRST snapshot:
+  `Simulator::snapshot(&mut self)` reuses the one `UserInterface` it holds
+  (`src/simulator.rs:32`, `:199-219`), so a second snapshot of one `Simulator` is the state's
+  second redraw and draws the wall time between the two calls. To test a time-driven widget,
+  put the wait between the tree's build and its redraw: `Emulator::run` (an `Expect` builds
+  and caches the tree), sleep,
+  `Emulator::screenshot`. `iced_test::screenshot`'s `duration` loop runs before its build
+  (`src/lib.rs:242-266`), and a sleep between two screenshots tests nothing. To draw a state
+  after a LATER redraw with no wall time in it, replay `Emulator::screenshot`'s sequence by hand
+  with chosen instants (`iced_test::runtime::UserInterface` build → `update(RedrawRequested(t))`
+  per instant → `draw` → `Headless::screenshot`; generic over `iced_test::program::Program`,
+  because `iced::Application` has inherent `settings`/`style` builders):
+  `tests/throttled_spinner_render.rs` `replay`.

@@ -38,13 +38,14 @@ THE COUNTS ARE DECLARED, NOT MEASURED OFF THE SUBJECT. Each one was read off
 the source at the stage that ships it: the `#[test]` / `#[tokio::test]` items
 that survive the leg's cfg set. Both legs build ui's default features (`live`,
 `yahoo`, `binance`, `live-fx`); Windows adds `fixtures`, which no declared file
-has a cfg on. Nine declared files are OS-gated at file level (ADR-0057 D2, pixels
+has a cfg on. Ten declared files are OS-gated at file level (ADR-0057 D2, pixels
 are macOS-canonical), so each declares its count on macOS and 0 on Windows:
 `activity_tape_failed_hold_render` (bug-log `#217`),
 `plan_export_button_render` and `forward_plan_populated_render` (bug-log `#223`
 and `#222`), `lab_custom_range_render` (bug-log `#230`),
-`lab_run_mirror_render` (bug-log `#246`) and `toast_tray_render` (bug-log
-`#298`) are `#![cfg(target_os = "macos")]`; `lab_stop_render` (bug-log `#215`) and
+`lab_run_mirror_render` (bug-log `#246`), `toast_tray_render` (bug-log
+`#298`) and `throttled_spinner_render` (bug-log `#303`) are
+`#![cfg(target_os = "macos")]`; `lab_stop_render` (bug-log `#215`) and
 `training_exit_render` (bug-log `#263`) are
 `#![cfg(all(target_os = "macos", feature = "live"))]`; and `lab_run_activity_render`
 (bug-log `#224`) is `#![cfg(all(target_os = "macos", feature = "yahoo", feature =
@@ -459,11 +460,23 @@ DECLARED: dict[str, dict] = {
                "which `--list` includes. `#![cfg(target_os = \"macos\")]` (ADR-0057 D2), so "
                "Windows lists 0 by design.",
     },
+    # ── bug-log #303 (a spinner's first redraw draws phase 0; ADR-0057 D4) ──
+    "throttled_spinner_render": {
+        "macos": 4,
+        "windows": 0,
+        "why": "S1-S3, the AD-10 pixel proof that an in-flight Lab draws the same whatever its "
+               "tree waited for its first redraw (BODY byte-identical after a 250 ms wait "
+               "between the build and the redraw; the dot at three o'clock in both frames) "
+               "and that a later redraw still turns the spinner and nothing else (a replay of "
+               "the Emulator's draw with two chosen redraw instants), + the `#[ignore]` "
+               "`measure`, which `--list` includes. `#![cfg(target_os = \"macos\")]` "
+               "(ADR-0057 D2), so Windows lists 0 by design.",
+    },
 }
 
 # Non-vacuity floor for the declaration itself: deleting rows must be deliberate.
 # Raise it when a row is added; lowering it is a decision, not a fix.
-MIN_DECLARED = 34
+MIN_DECLARED = 35
 
 # ── Parsing ───────────────────────────────────────────────────────────────────
 

@@ -42,7 +42,7 @@
 //! clock is `OffsetDateTime::UNIX_EPOCH`). The `LabRunCompleted` arm reads `SystemTime::now()` and
 //! stats the crate-relative `data/yahoo` (`cache_state::probe_summary`); `ActivitySender::start`
 //! and an `ActivityHandle` read `Instant::now()` and `now_ms()` (`agent::activity`); the in-flight
-//! Lab view's spinner reads `Instant::now()` (`widgets::throttled_spinner`, reached by B2's
+//! Lab view's spinner reads no clock (bug-log `#303`; `widgets::throttled_spinner`, built by B2's
 //! Simulator). No clause reads `cache_summary`, a `ts_ms`, a timestamp or the spinner. No test
 //! spawns a child, waits or writes a file.
 //!

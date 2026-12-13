@@ -69,6 +69,39 @@ box and its **own** baseline set, and is gated on hypothesis H1 of
 renders become font-deterministic across OSes). Any such feature MUST supersede or
 amend this ADR — it may not re-baseline the macOS set onto another OS.
 
+**D4 — Within the canonical box, no wall clock reaches a pixel through the tree state of a widget
+this crate implements (bug-log `#303`).** A `Widget` or `canvas::Program` defined in `crates/ui`
+whose tree state changes with time takes time only from the `RedrawRequested(Instant)` events it
+receives, never from a clock, and the first such event a new state receives records its instant
+without advancing it. `iced_test` delivers one `RedrawRequested(Instant::now())` before each draw
+(`iced_test-0.14.0` `src/simulator.rs:199-210`, `src/emulator.rs:451-491`) and each Emulator
+frame draws a freshly built tree, so such a widget draws its first-redraw state however long the
+tree waited; in the live window every later redraw advances it as before. A `Simulator` is not a
+fresh tree per snapshot: `Simulator::snapshot(&mut self)` updates and draws the one
+`UserInterface` it holds (`src/simulator.rs:32`, `:199-219`), so only its first snapshot is a
+state's first redraw, and a second snapshot of one `Simulator` draws the wall time between the
+two calls (no `crates/ui` code calls `Simulator::snapshot` today).
+`widgets::throttled_spinner` is the one such widget today (`last_update: Option<Instant>`, `None`
+until the first redraw), pinned by its phase tests and `crates/ui/tests/throttled_spinner_render.rs`
+S1-S3. D4 does not cover two other ways time reaches a frame, and neither is kept out of byte
+comparisons by D4. (1) A clock read in a `view`: `widgets::activity_tape::view`'s is kept out by a
+condition its own `CLOCK-OK` reason states; `screens/lab.rs:413` (`OffsetDateTime::now_utc()`,
+the cadence badge when the Lab's data source is Yahoo) carries no marker, because the lint's
+patterns do not match it (bug-log `#321`), and S1-S3's Lab keeps the default synthetic source,
+whose branch reads no clock.
+(2) Upstream iced widget state that reads the clock: `text_input` seeds its focus from it on
+interaction (`iced_widget-0.14.2` `src/text_input.rs:726-729`), which no harness frame draws
+because no harness frame focuses an input; `tooltip` reads `Instant::now()` on every redraw
+(`src/tooltip.rs:223`; `widgets::matrix` uses it, `:396`, `:480`), inert because its delay is
+zero (no `crates/ui` tooltip sets one) and `Emulator::screenshot` draws with
+`mouse::Cursor::Unavailable` (`iced_test-0.14.0` `src/emulator.rs:467`, `:479`), so no tooltip
+state leaves `Idle`. `scripts/check_no_clocks_in_ui_tests.sh`
+matches four named patterns (`SystemTime::now`, `Instant::now`, `thread_rng`,
+`UtcOffset::current_local_offset`) over `widgets/`, `screens/` and its named files (a pixel
+test it does not name is not read, bug-log `#322`); a
+`CLOCK-OK` reason that rests on "the harness delivers no `RedrawRequested`" is false for
+`iced_test` 0.14.
+
 ## Alternatives considered
 
 - **Fold the scope into ADR-0051's § Changelog** — rejected: ADR-0051's Changelog
@@ -111,3 +144,12 @@ amend this ADR — it may not re-baseline the macOS set onto another OS.
   M-T1 (feature.md § Design D6). Elevates the ADR-0043 § D5 / ADR-0051 § D5
   determinism scope to the UI render snapshot gate; locks the source-gating
   mechanism (Q2=(a)).
+- 2026-12-13 (bug-log `#303` fix): amendment, D4 added. The spinner seeded its state with
+  `Instant::now()` under a `CLOCK-OK` reason saying `iced_test` delivers no `RedrawRequested`;
+  it delivers one before every draw, so an in-flight frame drew the time between its tree's
+  build and that redraw (7 and 12 Run-row px between two renders of one cockpit, bug-log
+  `#279`). D4 states the rule the fix implements for the tree state of this crate's widgets
+  (the first redraw records, later ones advance) and names the two classes it does not cover
+  (after the fix's review: the unmarked `screens/lab.rs:413` read, bug-log `#321`; upstream
+  `tooltip`'s per-redraw read; a `Simulator`'s second snapshot; the lint's unread pixel tests,
+  bug-log `#322`).

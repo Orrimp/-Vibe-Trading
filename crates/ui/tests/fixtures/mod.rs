@@ -139,8 +139,8 @@ pub fn charts_screen_with_hovered_marker() -> Cockpit {
 /// The cockpit is set to `Screen::Trail` with `selected_audit_id = None`
 /// so the trail screen delegates to `screens::audit::view` (list mode).
 /// Seeded with 5 journal rows so the audit table renders `PanelState::Ready`
-/// (avoids the `ThrottledSpinner` whose frame counter is non-deterministic
-/// across consecutive `iced_test::screenshot` calls).
+/// (the steady state is the populated table; a Loading table would draw a
+/// `ThrottledSpinner`, which is deterministic since bug-log `#303`).
 #[must_use]
 pub fn trail_steady_state_cockpit() -> Cockpit {
     use ui::state::{AuditScreenState, Screen};
@@ -148,8 +148,8 @@ pub fn trail_steady_state_cockpit() -> Cockpit {
     cockpit.current_screen = Screen::Trail;
     // Ensure list mode (no row selected).
     cockpit.trail_screen_state = Default::default();
-    // Seed Ready rows — prevents the loading spinner (non-deterministic
-    // frame position) from appearing and invalidating the baseline.
+    // Seed Ready rows: the baseline is the populated list, not the Loading
+    // spinner (which draws phase 0 since bug-log #303).
     cockpit.audit_screen_state = AuditScreenState {
         rows: PanelState::Ready(ui::fixtures::fake_journal_rows(5)),
         total_count: Some(5),

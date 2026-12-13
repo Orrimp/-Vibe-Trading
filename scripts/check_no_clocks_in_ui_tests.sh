@@ -64,6 +64,7 @@
 #     IS that `populated_count == 0` makes the value irrelevant.
 #   - `throttled_spinner.rs:234` — its own H-arch-9 analysis: snapshot paths
 #     never deliver `RedrawRequested`, so the seed values stand.
+#     FALSE, and the read is gone (bug-log `#303`, RE-VERIFIED below).
 #   - `activity_tape.rs:63` — the one the first draft could not verify, now
 #     settled by reading the graph: `ActivityTape::apply` is the only mutator and
 #     is called from exactly one site (`state.rs:4043`) inside a message handler
@@ -146,6 +147,23 @@
 # status strips are only counted. It calls no clock itself: 81 files, 6
 # exemptions.
 #
+# RE-VERIFIED 2026-12-13 (bug-log `#303`). The `throttled_spinner.rs` reason above was
+# false: `iced_test` delivers `RedrawRequested(Instant::now())` before every draw
+# (`Simulator::snapshot`, `Emulator::screenshot`), and the spinner's phase
+# advanced by the time between its state's seed (the clock, at tree build) and
+# that redraw, so two renders of one in-flight Lab differed (7 and 12 RUN px,
+# bug-log `#279`). The seed is now `None` and the first redraw only records its
+# instant: the widget reads no clock and its marker is gone. Its phase tests
+# take one arbitrary base instant, marked, and read only the literal durations
+# added to it. `tests/throttled_spinner_render.rs` byte-compares an in-flight Lab
+# whose tree waited 250 ms for its redraw with one that did not, and replays the
+# Emulator's draw with two redraw instants it chooses from one marked base read
+# before the tree is built (a first redraw never advances the phase, so the
+# base's value never reaches a pixel). It is a NAMED_FILES entry so a rename or
+# an unmarked clock read reaches this gate: 82 files, 7 exemptions. These four
+# patterns are not every clock: `OffsetDateTime::now_utc` and `Timestamp::now`
+# are not matched (filed, bug-log `#321`).
+#
 # Acceptance criteria (V4):
 #   - Exits 0 on the clean tree.
 #   - Exits non-zero when a `SystemTime::now()` is injected.
@@ -207,7 +225,7 @@ SCAN_DIRS=(
 )
 
 # The harness's own files, which live outside those trees. Every entry MUST
-# exist — these ten are also what makes a mis-rooted run impossible to mistake
+# exist — these eleven are also what makes a mis-rooted run impossible to mistake
 # for a clean one. The sixth (bug-log `#217`) is the one pixel test that bakes a
 # clock reading into rendered state: `activity_tape.rs`'s exemption rests on
 # its seed being an hour AHEAD of the clock, so its `Instant::now()` carries a
@@ -217,6 +235,8 @@ SCAN_DIRS=(
 # eighth (bug-log `#224`) does the same for the binary's `LabRun` row. The ninth
 # (bug-log `#263`) does the same for the binary's `Training` row; the tenth is
 # the stub-child module it includes, which calls no clock.
+# The eleventh (bug-log `#303`) waits between a tree's build and its first redraw
+# and replays a draw with chosen redraw instants; its one clock read is marked.
 NAMED_FILES=(
   "crates/ui/src/test_support.rs"
   "crates/ui/tests/visual_snapshots.rs"
@@ -228,12 +248,13 @@ NAMED_FILES=(
   "crates/ui/tests/lab_run_activity_render.rs"
   "crates/ui/tests/training_exit_render.rs"
   "crates/ui/tests/training_stub/mod.rs"
+  "crates/ui/tests/throttled_spinner_render.rs"
 )
 
 # Non-vacuity floor. Measured 2026-11-10: 51 `widgets/*.rs` + 20 `screens/*.rs`
 # + 5 named = 76; since 2026-11-24 (bug-log `#217`) + 6 named = 77, then
 # (bug-log `#215`) + 7 named = 78, then (bug-log `#224`) + 8 named = 79,
-# then (bug-log `#263`) + 10 named = 81.
+# then (bug-log `#263`) + 10 named = 81, then (bug-log `#303`) + 11 named = 82.
 # The floor's job is to make "the glob returned nothing" or a
 # mis-rooted walk impossible to mistake for a pass — NOT to turn every deleted
 # widget into a gate failure, which is why it sits below the measurement rather
