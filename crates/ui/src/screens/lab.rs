@@ -30,7 +30,7 @@ use rust_decimal::Decimal;
 use trading_core::{FillView, PositionView, Side, Symbol};
 
 use crate::lab::equity_loader::route_equity_overlay;
-use crate::lab::state::{LabDataSource, StrategyFamily};
+use crate::lab::state::{LabDataSource, StrategyFamily, TrainingStatus};
 use crate::state::{Cockpit, Message, PanelState};
 use crate::strings::{
     CHART_POSITION_MIRROR_LABEL, CHART_POSITION_MIRROR_NONE, CHART_VOLUME_HISTOGRAM_LABEL,
@@ -934,8 +934,10 @@ fn derive_range_ms_for_badge(range: &crate::lab::state::DateRange, now_ms: i64) 
 /// - **Cancel** — visible only when in-flight.
 /// - **Clear log** — always visible when expanded.
 ///
-/// Status strip (R3.5, Tier 1): "Idle" / "Training…" / "Done" / "Failed: …"
-/// derived from `training_inflight` presence.
+/// Status strip (R3.5, Tier 1; bug-log `#285`):
+/// [`LabState::training_status`](crate::lab::state::LabState::training_status): "Training…"
+/// while a run is held, else how the last run ended ("Done", "Failed: <reason>",
+/// "Cancelled"), else "Idle".
 #[must_use]
 #[allow(clippy::too_many_lines)]
 fn training_panel(model: &Cockpit, mode: ThemeMode) -> crate::Element<'_> {
@@ -978,18 +980,21 @@ fn training_panel(model: &Cockpit, mode: ThemeMode) -> crate::Element<'_> {
             .height(Length::Fixed(TRAINING_PANEL_COLLAPSED_HEIGHT_PX))
             .into()
     } else {
-        // Status strip (Tier 1: Idle / Training… / Done / Failed: …).
-        let status_text = if inflight {
-            strings::TRAINING_STATUS_RUNNING.to_string()
-        } else {
-            strings::TRAINING_STATUS_IDLE.to_string()
+        // Status strip (R3.5 Tier 1, bug-log #285): "Training…" while a run is held, else the
+        // last run's end ("Done", "Failed: <reason>", "Cancelled"), else "Idle".
+        let status = model.lab_state.training_status();
+        let status_color = match status {
+            TrainingStatus::Running => accent,
+            TrainingStatus::Failed(_) => color::DOWN_500.current(mode),
+            TrainingStatus::Done => color::FG_2.current(mode),
+            TrainingStatus::Idle | TrainingStatus::Cancelled => fg3,
         };
 
         let status_strip =
-            iced::widget::text(status_text)
+            iced::widget::text(status.text())
                 .size(11)
                 .style(move |_| iced::widget::text::Style {
-                    color: Some(if inflight { accent } else { fg3 }),
+                    color: Some(status_color),
                 });
 
         // Buttons row.

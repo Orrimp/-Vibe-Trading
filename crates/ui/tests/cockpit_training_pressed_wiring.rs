@@ -11,7 +11,8 @@
 //!    dispatched through `update`, leaves an existing toast queue untouched (no
 //!    toast is emitted on success).
 //! 5. `spawn_failure_surfaces_toast` — invalid binary path surfaces an error toast
-//!    without panicking; handles remain `None`.
+//!    without panicking; handles remain `None`; the Train strip says the launch failed, with
+//!    its activity's reason, after the press has also reached `update` (bug-log `#285`).
 //! 6. `stub_child_is_rejected_by_libtest` — a platform measurement: libtest
 //!    rejects the stub child's argv shape (see "The stub child" below).
 //!
@@ -19,7 +20,7 @@
 //!
 //! Production: `ui::lab::trainer::spawn_training_run` (the real subprocess
 //! spawn, synchronous: it calls `rt_handle.block_on` internally) and the
-//! `ui::state::update` arms (`TrainingExited`, `ShowToast`,
+//! `ui::state::update` arms (`TrainingPressed`, `TrainingExited`, `ShowToast`,
 //! `ShowToastWithSeverity`).
 //!
 //! A TEST-LOCAL COPY, so an edit to the original is invisible here (story 2-63
@@ -27,13 +28,19 @@
 //! `AppState::update` interception (`crates/ui/src/bin/cockpit_live.rs`), which
 //! an integration test cannot link.
 //!
-//! - `simulate_training_pressed` copies the block under
+//! - `intercept_training_pressed` copies the block under
 //!   `if matches!(msg, Message::TrainingPressed) {`: the in-flight
 //!   short-circuit, the cancel pair, the 256-slot log channel, the salt bump,
 //!   the spawn, the hand-off of the activity to the PRODUCTION
-//!   `TrainingActivity::hold`, and the toast on a spawn error. It takes the
-//!   config as a parameter where the bin calls `let cfg = default_training_config();`.
-//!   The press half stays a copy (bug-log `#263`'s sibling, `#264`'s shape).
+//!   `TrainingActivity::hold`, and, on a spawn error, `LabState::training_launch_failed`
+//!   then the toast. It takes the config as a parameter where the bin calls
+//!   `let cfg = default_training_config();`. The press half stays a copy (bug-log `#263`'s
+//!   sibling, `#264`'s shape). `simulate_training_pressed` runs that copy and then, as the
+//!   binary does after its intercept (short-circuited or not), sends the press through the
+//!   PRODUCTION `ui::state::update` (its `TrainingPressed` arm), so a clear of the last run's
+//!   end added to that arm would erase the refused launch test 5 reads (bug-log `#285`'s
+//!   review, R1). `TrainingActivity::observe`, which the binary calls between the two,
+//!   ignores `TrainingPressed`.
 //! - `simulate_training_exited` copies the bin-only clears, in the bin's order:
 //!   `training_log_rx` and `training_cancel` (the block under
 //!   `if matches!(msg, Message::TrainingExited(_)) {`), then drives the
@@ -98,8 +105,8 @@
 //!
 //! | # | symbol (file) | quoted line today | mutation | expected RED |
 //! |---|---|---|---|---|
-//! | E2-P7 | `ui::state::update`, arm `Message::TrainingExited(_status)` (`crates/ui/src/state.rs`) | `// Subprocess has exited; clear the inflight handle.`, and the clear under it | replace the clear with a comment | `training_completed_clears_inflight_and_drops_activity`, at "TrainingExited through ui::state::update clears training_inflight". GREEN before Wave E2: the sim wrote `None` itself |
-//! | E2-P8 | `ui::state::update`, the same arm | `Message::TrainingExited(_status) => {` | add `model.toast_queue.clear();` as the arm's first statement | `k5_toast_non_clobber_run_completed_then_training_completed`, at "TrainingExited success must not touch the toast queue (K5)" (left 0, right 1). GREEN before Wave E2: the test never dispatched `TrainingExited` |
+//! | E2-P7 | `ui::state::update`, arm `Message::TrainingExited(status)` (`crates/ui/src/state.rs`) | `// Subprocess has exited; clear the inflight handle.`, and the `end_training_run` call under it (three lines as rustfmt lays it out) | replace the clear with a comment | `training_completed_clears_inflight_and_drops_activity`, at "TrainingExited through ui::state::update clears training_inflight". GREEN before Wave E2: the sim wrote `None` itself |
+//! | E2-P8 | `ui::state::update`, the same arm | `Message::TrainingExited(status) => {` | add `model.toast_queue.clear();` as the arm's first statement | `k5_toast_non_clobber_run_completed_then_training_completed`, at "TrainingExited success must not touch the toast queue (K5)" (left 0, right 1). GREEN before Wave E2: the test never dispatched `TrainingExited` |
 
 #![cfg(feature = "live")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -119,6 +126,7 @@ use agent::activity::{ActivityKind, ActivityPhase};
 use agent::config::BusConfig;
 use smol_str::SmolStr;
 use tokio::sync::broadcast::error::TryRecvError;
+use ui::lab::state::TrainingStatus;
 use ui::lab::trainer::{TrainingConfig, TrainingOutput};
 use ui::state::{Cockpit, Message, ToastSeverity, update};
 
@@ -184,12 +192,26 @@ impl TrainingSimState {
         }
     }
 
+    /// A press as the binary handles it: the copy of its intercept
+    /// ([`Self::intercept_training_pressed`]), then the press through the PRODUCTION
+    /// `update` (`update_and_dispatch_explain`, after the intercept, whether or not the
+    /// intercept short-circuited), whose `TrainingPressed` arm must leave a refused launch's
+    /// end recorded (bug-log `#285`, review R1). `TrainingActivity::observe`, which the binary
+    /// calls between the two, ignores the press.
+    ///
+    /// Returns the intercept's result.
+    fn simulate_training_pressed(&mut self, cfg: &TrainingConfig) -> Result<(), SmolStr> {
+        let result = self.intercept_training_pressed(cfg);
+        update(&mut self.cockpit, Message::TrainingPressed);
+        result
+    }
+
     /// The copy of the TrainingPressed interception in `AppState::update`.
     ///
     /// Returns `Ok(())` if the spawn succeeded (or the press was a no-op because
     /// a run is in flight), `Err(SmolStr)` if the interception set a toast
     /// (i.e., the spawn path hit an error).
-    fn simulate_training_pressed(&mut self, cfg: &TrainingConfig) -> Result<(), SmolStr> {
+    fn intercept_training_pressed(&mut self, cfg: &TrainingConfig) -> Result<(), SmolStr> {
         use ui::lab::trainer::{cancellation_pair, spawn_training_run};
 
         // Short-circuit if already in-flight.
@@ -217,6 +239,7 @@ impl TrainingSimState {
                 Ok(())
             }
             Err(e) => {
+                self.cockpit.lab_state.training_launch_failed(&e);
                 update(
                     &mut self.cockpit,
                     Message::ShowToastWithSeverity(
@@ -468,6 +491,13 @@ fn spawn_failure_surfaces_toast() {
     assert!(
         toast.contains("Training failed"),
         "toast must contain 'Training failed'; got: {toast}"
+    );
+    let error = result.as_ref().expect_err("HARNESS: asserted Err above");
+    assert_eq!(
+        sim.cockpit.lab_state.training_status(),
+        TrainingStatus::Failed(&format!("train_tcn failed to launch: {error}")),
+        "the Train strip says the launch failed, with the reason its Training activity ended \
+         with, after the press reached update's TrainingPressed arm (bug-log #285, review R1)"
     );
 
     // All handles must remain None.

@@ -78,14 +78,15 @@
 //! the edit, run `cargo test -p ui --test training_log_state_gating` (the named
 //! tests go RED), restore from the snapshot THEN `touch` it, and re-run: the
 //! GREEN counts only if that run shows `Compiling ui` and the file's SHA-256
-//! equals the pre-probe one. The clear itself,
-//! `model.lab_state.training_inflight = None;`, occurs in BOTH arms of
-//! `crates/ui/src/state.rs`, so each row quotes the comment line above it,
-//! which is unique.
+//! equals the pre-probe one. Since bug-log `#285` the clear is a call of
+//! `LabState::end_training_run` in BOTH arms of `crates/ui/src/state.rs` (with
+//! a different outcome each; three lines as rustfmt lays it out, `model` /
+//! `.lab_state` / `.end_training_run(…);`), so each row quotes the comment line
+//! directly above it, which is unique, and the mutation replaces the whole call.
 //!
 //! | # | symbol (file) | quoted line today | mutation | expected RED |
 //! |---|---|---|---|---|
-//! | E2-P7 (was P3) | `ui::state::update`, arm `Message::TrainingExited(_status)` (`crates/ui/src/state.rs`) | `// Subprocess has exited; clear the inflight handle.`, and the clear under it | replace the clear with a comment | `training_log_panel_visibility_gated_on_inflight`, at "training_inflight must be None after TrainingExited (Cancel button must disappear)", and `training_log_panel_clears_on_completion`, at "training_inflight must be None after TrainingExited(success)" |
+//! | E2-P7 (was P3) | `ui::state::update`, arm `Message::TrainingExited(status)` (`crates/ui/src/state.rs`) | `// Subprocess has exited; clear the inflight handle.`, and the clear under it | replace the clear with a comment | `training_log_panel_visibility_gated_on_inflight`, at "training_inflight must be None after TrainingExited (Cancel button must disappear)", and `training_log_panel_clears_on_completion`, at "training_inflight must be None after TrainingExited(success)" |
 //! | E2-P9 (was P4) | `ui::state::update`, arm `Message::TrainingCancelPressed` | `// Drop the handle — its waiter SIGKILLs and reaps the child (bug-log #263).`, and the clear under it | replace the clear with a comment | `training_log_panel_state_after_cancellation`, at "training_inflight must be None immediately after TrainingCancelPressed" |
 //!
 //! Both probes were red here before Wave E2 too, on macOS: this file always

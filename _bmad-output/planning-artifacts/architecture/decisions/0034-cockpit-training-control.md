@@ -641,3 +641,44 @@ not panic.
   `cancel_handle_drop_kills_child`; the declared counts are in
   `scripts/ci_test_target_counts.py`. D1-D10 otherwise unchanged; UI-only;
   anchors 119/119.
+- 2026-12-12 (bug-log `#285` fix): amendment — the Train panel's status strip
+  draws how the last run ended. R3.5's Tier 1 strip is built: "Training…"
+  while a run is held; otherwise the last run's end, "Done" (exit 0, `FG_2`),
+  "Failed: <reason>" in `DOWN_500` or "Cancelled"; "Idle" before any run this
+  session. Before this fix it drew only "Idle" or "Training…", so a failed
+  `train_tcn` returned the panel to "Idle". The end is kept in `LabState`
+  (`training_last_outcome`, the `trading_core::ActivityOutcome` the run's
+  `Training` activity ends with, ADR-0042 § Changelog `#263`/`#283`) and read
+  through `LabState::training_status`. It is the first end of the held run:
+  `TrainingExited` records `training_exit_outcome(status)` and
+  `TrainingCancelPressed` records `Cancelled`, each only while a run is held
+  (`LabState::end_training_run`), so an exit relayed after a Cancel leaves
+  "Cancelled"; a launch the OS refuses records `Failed` with the spawn error
+  (`LabState::training_launch_failed`, the binary's launch `Err` arm, beside
+  its toast). The end is replaced by the next run's end and never cleared: not
+  at Train (the binary's launch runs before `update`'s `TrainingPressed` arm,
+  so a clear there would erase a refused launch; a held run reads "Training…"
+  anyway), not on a Lab tuple change (`default_training_config` reads nothing
+  from the Lab), and not saved (a cold start reads "Idle"). D4 as built: a run
+  killed by a signal draws "Failed: train_tcn was stopped by a signal" (the
+  signal is not named), a non-zero exit "Failed: train_tcn exited with code
+  <n>", and the Cancel's own SIGKILL "Cancelled". D10's "the status strip
+  displays the error" now holds for the error the code has, the OS's spawn
+  error ("Failed: train_tcn failed to launch: <it>"); the rest of D10 (the
+  paths tried, a `cargo run` tier) stays bug-log `#297`'s. R3.5's Tier 2
+  ("Training (epoch N / M, t=Ts)", "Done: <model revision>") stays unbuilt:
+  nothing feeds the panel the rows (bug-log `#284`). The `#263` entry's
+  stale-exit residual now also draws the old run's end until the next. Only
+  `cockpit_live` (feature `live`) records an end: the fixtures `cockpit`
+  binary has no `TrainingPressed` intercept (its `update` forwards the press
+  to `update`'s no-op arm), so a Train press there spawns nothing and its
+  strip stays "Idle" (pre-existing; unchanged by this fix). Enforced by:
+  ci.yml's `cargo test -p ui` steps (both legs; the pixel target on the macOS
+  leg only), through the lib's `lab::state::tests` (U1-U5),
+  `tests/activity_tape_training_run.rs` (E1-E3, S1-S4, L3, W2),
+  `tests/cockpit_training_pressed_wiring.rs` (`spawn_failure_surfaces_toast`:
+  the refused launch's end survives the press's `update`) and
+  `tests/training_exit_render.rs` (T1-T4, T7, T8, AD-10, macOS); the two
+  targets' counts are declared in `scripts/ci_test_target_counts.py` (23 on
+  both legs; 10 on macOS, 0 on Windows). D1-D10 otherwise unchanged; UI-only;
+  anchors 119/119.

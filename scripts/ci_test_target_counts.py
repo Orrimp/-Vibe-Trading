@@ -156,8 +156,8 @@ DECLARED: dict[str, dict] = {
     },
     # ── Wave E3 (Windows port; `fixtures` gates removed; lab_run_engine) ─────
     "activity_tape_training_run": {
-        "macos": 17,
-        "windows": 17,
+        "macos": 23,
+        "windows": 23,
         "why": "A1-A6, E1-E3, K1, K2, W1, `stub_child_is_rejected_by_libtest` and the "
                "`#[ignore]`d `training_stub::training_stub_child` (which `--list` "
                "includes), bug-log #263 (3 -> 14): the production `TrainingActivity` on a "
@@ -166,7 +166,12 @@ DECLARED: dict[str, dict] = {
                "refuses ends its Training activity Failed once, one with no runtime starts "
                "none, one that spawns starts it and is held; 14 -> 17); `live` file gate, no "
                "OS cfg on any test item; 2 -> 3 at Wave E3, when both tests lost their "
-               "`#[cfg(unix)]`.",
+               "`#[cfg(unix)]`; S1-S4, L3, W2 (bug-log #285: the Train panel's status records "
+               "the first end of a held run, Done / Failed with the exit's reason / Cancelled, "
+               "and nothing for an exit after a Cancel or with no run held; a held run says "
+               "Training whatever the last end, and its own end replaces it; a refused "
+               "launch's strip reason is its activity's; the binary records it as its launch "
+               "Err arm's first statement; 17 -> 23).",
     },
     "audit_filter_chip_emits_filter_changed": {
         "macos": 3,
@@ -409,13 +414,17 @@ DECLARED: dict[str, dict] = {
     },
     # ── bug-log #263 (the cockpit awaits its training child; ADR-0034, ADR-0042 amended) ──
     "training_exit_render": {
-        "macos": 8,
+        "macos": 10,
         "windows": 0,
         "why": "T1-T4, the AD-10 pixel proof that a training run that exits 1 draws a red "
                "Training row and either exit returns the Train panel to Train (no Cancel), with "
                "the held run's Cancel as the negative control; T5/T6 (bug-log #283: a launch "
                "that cannot spawn draws a red Training row beside its toast, one that spawns "
-               "draws none, its held run's Cancel the populated control; 6 -> 8), + the "
+               "draws none, its held run's Cancel the populated control; 6 -> 8); T7/T8 "
+               "(bug-log #285: a cancelled run draws Cancelled, neither Done nor red nor "
+               "Training, after a late exit; a failed run and a refused launch each draw their "
+               "own red reason with the header and button row unmoved; T1/T2 now pin the strip, "
+               "Failed red and Done FG_2, neither drawn as Training; 8 -> 10), + the "
                "`#[ignore]` `measure` and the included `#[ignore]`d "
                "`training_stub::training_stub_child`, which `--list` includes. "
                "`#![cfg(all(target_os = \"macos\", feature = \"live\"))]` "

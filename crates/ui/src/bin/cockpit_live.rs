@@ -1647,6 +1647,9 @@ impl AppState {
                         self.cockpit.lab_state.training_cancel = Some(cancel_handle);
                     }
                     Err(e) => {
+                        // bug-log #285: the Train panel's status strip says the launch failed,
+                        // with the reason its Training activity ended with.
+                        self.cockpit.lab_state.training_launch_failed(&e);
                         // Surface the error via toast (R1.1 step 7 / R-NR.4 / R3.2).
                         // cockpit-toast-queue v0.1.0 T-D-N8: route through the message
                         // dispatcher with Danger severity instead of direct field write.

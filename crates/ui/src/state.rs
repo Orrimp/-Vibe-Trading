@@ -2404,9 +2404,11 @@ pub enum Message {
     TrainingLogLine(SmolStr),
     /// The `train_tcn` subprocess exited (success or failure): posted by the run's waiter as
     /// the log channel's last item (`lab::trainer`, bug-log `#263`). After a Cancel only when the
-    /// child had already exited and its waiter had taken the exit branch: harmless today (every
-    /// clear is idempotent and `TrainingActivity::observe` already took the handle); a run id on
-    /// this message would close it (bug-log `#263` residuals).
+    /// child had already exited and its waiter had taken the exit branch: harmless: every clear
+    /// is idempotent, `TrainingActivity::observe` already took the activity, and
+    /// `LabState::end_training_run` records only the first end of a held run, so the strip keeps
+    /// "Cancelled" (bug-log `#285`); a run id on this message would close it (bug-log `#263`
+    /// residuals).
     TrainingExited(std::process::ExitStatus),
     /// Operator toggled the Train panel collapsed/expanded header chip.
     TrainingPanelToggled,
@@ -3734,17 +3736,27 @@ fn update_state_machine(model: &mut Cockpit, msg: Message) {
             // `update` wrapper which calls `lab::trainer::spawn_training_run`
             // before forwarding. Here we just ensure state is consistent.
             // (No-op if already in-flight — button is disabled in that case.)
+            // It does not clear the last run's end (bug-log #285): the binary's launch, which
+            // records a refused launch, runs before this arm, and a held run reads "Training…"
+            // anyway.
         }
         Message::TrainingCancelPressed => {
+            // A held run ends Cancelled on the Train panel's status strip (bug-log #285).
             // Drop the handle — its waiter SIGKILLs and reaps the child (bug-log #263).
-            model.lab_state.training_inflight = None;
+            model
+                .lab_state
+                .end_training_run(trading_core::ActivityOutcome::Cancelled);
         }
         Message::TrainingLogLine(line) => {
             crate::widgets::training_log::push_line(&mut model.lab_state.training_log, line);
         }
-        Message::TrainingExited(_status) => {
+        Message::TrainingExited(status) => {
+            // The first end of a held run is the status strip's (bug-log #285): an exit relayed
+            // after a Cancel finds no run held and records nothing.
             // Subprocess has exited; clear the inflight handle.
-            model.lab_state.training_inflight = None;
+            model
+                .lab_state
+                .end_training_run(crate::lab::trainer::training_exit_outcome(status));
         }
         Message::TrainingPanelToggled => {
             model.lab_state.training_panel_collapsed = !model.lab_state.training_panel_collapsed;

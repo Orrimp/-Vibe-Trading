@@ -137,6 +137,15 @@
 # count (0) is read. No byte comparison is added. It calls no clock itself: 81
 # files, 6 exemptions.
 #
+# RE-VERIFIED 2026-12-12 (bug-log `#285`). `tests/training_exit_render.rs` split
+# the Train panel's controls band into its header chip, status strip and button
+# row and gained frame C (a held run cancelled, then a late exit), built through
+# `program_from_build`; C replays no activity event, so it draws no tape row. Its
+# byte comparisons are now X0's EMPTY status bar and the header chip and button
+# row of X0, X1, C and L1 against the idle frame's, which draw no time; the
+# status strips are only counted. It calls no clock itself: 81 files, 6
+# exemptions.
+#
 # Acceptance criteria (V4):
 #   - Exits 0 on the clean tree.
 #   - Exits non-zero when a `SystemTime::now()` is injected.

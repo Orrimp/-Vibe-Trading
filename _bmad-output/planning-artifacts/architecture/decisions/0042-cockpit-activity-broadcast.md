@@ -493,3 +493,10 @@ approach because:
   counts are declared in `scripts/ci_test_target_counts.py` (17 on both legs;
   8 on macOS, 0 on Windows). D1.1–D1.5 unchanged; the tape and the widget
   unchanged; UI-only; anchors 119/119.
+- 2026-12-12 (bug-log `#285` fix): pointer — the `Training` activity's
+  `Failed` reasons recorded above (`#263`'s exit reasons, `#283`'s launch
+  reason) are now drawn, from the same `ActivityOutcome`, by the Train panel's
+  status strip as "Failed: <reason>" (ADR-0034 § Changelog, `#285`). The
+  `#283` entry's "is not drawn" is dated and stays; the tape still draws only
+  the kind label (bug-log `#295`). D1.1-D1.5, the tape and the widget
+  unchanged; anchors 119/119.

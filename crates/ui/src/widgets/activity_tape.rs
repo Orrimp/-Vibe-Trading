@@ -98,13 +98,15 @@ pub fn view(tape: &ActivityTape) -> crate::Element<'_> {
     //   It dispatches `ActivityEventReceived`, so its failed row (X1, the
     //   binary's `Training` row after a non-zero exit) is stamped with the wall
     //   clock the same way, and it is only counted. It byte-compares only X0's
-    //   EMPTY status bar against E's (a `Success` row is dropped at once) and
-    //   the Train panel's controls band, which draws no time. Since bug-log
-    //   `#283` it also renders two launch frames: L1's failed row is
-    //   wall-clock-stamped the same way and only counted (beside the launch's
-    //   Danger toast, which draws no time); L0 may draw an in-flight row past
-    //   the 200 ms floor, of which only the `DOWN_500` count (0) is read. No
-    //   byte comparison is added.
+    //   EMPTY status bar against E's (a `Success` row is dropped at once) and,
+    //   since bug-log `#285`, the Train panel's header chip and button row of
+    //   X0, X1, C and L1, which draw no time (its status strips are only
+    //   counted). Since bug-log `#283` it also renders two launch frames: L1's
+    //   failed row is wall-clock-stamped the same way and only counted (beside
+    //   the launch's Danger toast, which draws no time); L0 may draw an
+    //   in-flight row past the 200 ms floor, of which only the `DOWN_500` count
+    //   (0) is read. `#283` added no byte comparison; `#285` adds L1's and C's
+    //   header chip and button row.
     //
     // ⚠️ THE CONDITION, NOT THE CALL, IS WHAT MAKES THIS SAFE. The label renders
     // `format_elapsed(now.saturating_duration_since(state.started_at))` INTO

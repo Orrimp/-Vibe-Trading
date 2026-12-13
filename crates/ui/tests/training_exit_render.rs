@@ -4,7 +4,11 @@
 //! panel kept Cancel and the row stayed in flight until Cancel was pressed. Since bug-log
 //! `#283` it also renders what a training LAUNCH draws: a launch the OS refuses draws a red
 //! `Training` row beside the binary's Danger toast (before `#283` the launch's activity ended
-//! `Success` and the bar drew nothing), and a launch that spawns draws none.
+//! `Success` and the bar drew nothing), and a launch that spawns draws none. Since bug-log
+//! `#285` it also renders what the Train panel's status strip says once a run has ended:
+//! "Done" for an exit 0, "Failed: <reason>" in red for an exit 1 or a refused launch, and
+//! "Cancelled" for a cancelled run whose exit arrives late (before `#285` every one of them
+//! returned the strip to "Idle").
 //!
 //! ## What this file drives
 //!
@@ -22,7 +26,10 @@
 //! clone trap; `TrainingHandle` is not `Clone`, so the run's own handle sits in a `Cell` the
 //! build takes once): `lab_idle()` holding the run's handle in `training_inflight` (as the
 //! binary's `TrainingPressed` leaves it), then `replay`: the Start as `ActivityEventReceived`,
-//! each relayed message through the production `update`, then the rest of the events.
+//! each relayed message through the production `update`, then the rest of the events. The
+//! last run's end (bug-log `#285`) is `LabState`'s private `training_last_outcome`, written
+//! only by the production `update` arms and the binary's launch `Err` statement, and NOT
+//! cloned: every frame builds its cockpit inside `boot`, and nothing seeds the end.
 //!
 //! **Frames.** 1600×1200 at scale 1.0, Dark. 1200, not the `#224` 900: the expanded Train
 //! panel does not fit a 1600×900 Lab (bug-log `#249`'s note of 2026-12-12). `lab_idle()` is
@@ -32,15 +39,23 @@
 //! - **E** = `lab_idle()`;
 //! - **R** = E holding a `"hold"` child's handle (a run in flight; its stdin and runtime outlive
 //!   the screenshot, and the handle drops with the program, which kills the child);
-//! - **X0** = `replayed("0")`; **X1** = `replayed("1")`.
+//! - **X0** = `replayed("0")`; **X1** = `replayed("1")`;
+//! - **C** (bug-log `#285`) = R's build, then `TrainingCancelPressed` and `TrainingExited` with
+//!   code 1 (the exit a child that had already exited relays after a Cancel, `#263`'s
+//!   residual), each through the production `update` ([`cancelled_shot`]). It replays no
+//!   activity event, so it draws no tape row.
 //!
 //! **The launch frames (bug-log `#283`).** `launched(binary)` runs the PRODUCTION
 //! `spawn_training_run` of `binary` with a real bus (and, on `Ok`, the PRODUCTION
 //! `TrainingActivity::hold`), reads the launch's events while the activity is held, then builds
 //! the state the binary's `TrainingPressed` leaves inside `program_from_build`: `lab_idle()`
-//! holding the run's handle (the `Ok` arm), or with the binary's Danger toast queued through
-//! the production `update` (the `Err` arm; a copy of its literal, as the wiring sim's), then the
-//! events as `ActivityEventReceived`, as `ActivityRecipe` delivers them.
+//! holding the run's handle (the `Ok` arm), or the binary's `Err` arm: its first statement,
+//! `LabState::training_launch_failed` (bug-log `#285`; pinned there by
+//! `activity_tape_training_run.rs` W2), then its Danger toast queued through the production
+//! `update` (a copy of its literal, as the wiring sim's); then, for both arms, the press
+//! through the production `update`, as the binary sends it after its intercept (bug-log
+//! `#285`'s review, R1); then the events as `ActivityEventReceived`, as `ActivityRecipe`
+//! delivers them.
 //! - **L0** = `launched("/usr/bin/true")` ([`SPAWNABLE`]): the run held, its `[Start]` applied;
 //! - **L1** = `launched(<tempdir>/train_tcn)`, a binary that does not exist: no run held, the
 //!   Danger toast queued, the launch's `[Start, End(Failed)]` applied. The toast's stripe is
@@ -48,20 +63,29 @@
 //!   this frame drew the toast and no row, and its STATUS band was E's (0 / 803 / 0, measured).
 //!
 //! **The bands** (measured by the `#[ignore]` `measure` on 2026-12-12, macOS dev box, HEAD
-//! `f5772fd2` plus this fix; ADR-0092's rule after bug-log `#96`: a band is stated with the
-//! render it came from). All start at the end of the 180 px sidebar and run to the right edge:
+//! `f5772fd2` plus the `#263` fix; the three `#285` bands on HEAD `bead4855` plus the `#285`
+//! fix; ADR-0092's rule after bug-log `#96`: a band is stated with the render it came from).
+//! All start at the end of the 180 px sidebar and run to the right edge:
 //! - STATUS: the status bar's 24 px content row, rows `[H − 24, H)`;
 //! - CONTROLS: rows `[914, 998)`, the Train panel's header chip (`ACCENT` rows 926..934), its
 //!   status strip (R differs on rows 950..961) and its button row (968..992; R's Cancel border
 //!   is clay on row 969);
+//! - HEADER `[914, 944)`, STRIP `[944, 966)` and BUTTONS `[966, 998)` (bug-log `#285`): the
+//!   header chip, the status strip and the button row, which partition CONTROLS (T4 checks it
+//!   at run time, so a band probe still compiles). In the one-pixel rows `[940, 1000)`, X1, L1
+//!   and C differ from E on rows 950..961 only;
 //! - LOG: rows `[998, 1160)`, the empty-log hint (from row 1001) down past the panel's last row.
 //!
-//! `DOWN_500` and `ACCENT` are the Dark tokens within ±24 per channel ("clay" is the same
-//! `DOWN_500` classifier: the Cancel button's Dark `DOWN_400`, DD8E70, lies within 20 of
-//! `DOWN_500`, C97B5E, on every channel); foreground is integer luma `(2r + 5g + b) / 8 > 70`.
+//! `DOWN_500`, `ACCENT` and (bug-log `#285`) `FG_2` are the Dark tokens within ±24 per channel
+//! ("clay" is the same `DOWN_500` classifier: the Cancel button's Dark `DOWN_400`, DD8E70, lies
+//! within 20 of `DOWN_500`, C97B5E, on every channel); foreground is integer luma
+//! `(2r + 5g + b) / 8 > 70`. On the strip's background no blend of `FG_2` or `FG_3` reaches
+//! `DOWN_500`, none of `FG_2`, `FG_3` or `DOWN_500` reaches `ACCENT`, and none of `FG_3`,
+//! `DOWN_500` or `ACCENT` reaches `FG_2` (REASONED from the tokens; E's and R's strip `FG_2`
+//! is 0, measured), so a count of 0 in those tokens is sound for the strips that draw none.
 //!
 //! **Measured** (the floors are fixed literals derived from these counts, never recomputed;
-//! "diff" = pixels that differ from E's in that band):
+//! "diff" = pixels that differ from E's in that band). On the `#263` / `#283` tree:
 //!
 //! | frame | STATUS `DOWN_500` / fg / diff | CONTROLS clay / `ACCENT` / diff | LOG fg / diff |
 //! |---|---|---|---|
@@ -81,33 +105,63 @@
 //! is derived from L0's STATUS foreground or difference: with the frame rendered past the
 //! tape's 200 ms floor, its in-flight row would draw.
 //!
+//! **On the `#285` tree** (2026-12-12, HEAD `bead4855` plus the `#285` fix, three runs alike;
+//! STATUS, CONTROLS' `ACCENT` and LOG as above; C's STATUS and LOG are E's). The strip's ended
+//! states move CONTROLS' diff of X0, X1 and L1 off 0 (182, 852 and 1970; C's is 318), its clay
+//! count of X1 and L1 to the strip's red (78 and 164), and L1's `DOWN_500` above the bar to
+//! 1954 (1790 plus the strip's 164):
+//!
+//! | frame | HEADER `ACCENT` / diff | STRIP fg / `ACCENT` / `DOWN_500` / `FG_2` / diff | BUTTONS clay / `ACCENT` / diff |
+//! |---|---|---|---|
+//! | E | 61 / — | 53 / 0 / 0 / 0 / — ("Idle", `FG_3`) | 0 / 1097 / — |
+//! | R | 61 / 0 | 134 / 33 / 0 / 0 / 267 ("Training…") | 100 / 1097 / 1479 (Cancel) |
+//! | X0 | 61 / 0 | 84 / 0 / 0 / 22 / 182 ("Done") | 0 / 1097 / 0 |
+//! | X1 | 61 / 0 | 416 / 0 / 78 / 0 / 852 ("Failed: train_tcn exited with code 1") | 0 / 1097 / 0 |
+//! | L0 | 61 / 0 | 134 / 33 / 0 / 0 / 267 (R's) | 100 / 1097 / 1479 (R's) |
+//! | L1 | 61 / 0 | 987 / 0 / 164 / 0 / 1970 ("Failed: train_tcn failed to launch: …") | 0 / 1097 / 0 |
+//! | C | 61 / 0 | 137 / 0 / 0 / 0 / 318 ("Cancelled") | 0 / 1097 / 0 |
+//!
+//! Between frames: C's strip differs from X0's by 305 px, X1's from L1's by 1736. Every
+//! frame's button row holds 13 pixels in `FG_2`'s window; no clause reads BUTTONS' `FG_2`.
+//!
 //! **Clock.** X1's red row is stamped by `ActivityTape::apply`'s own clock read at `boot`, and
 //! its elapsed label is wall-clock, so it is only counted; so is L1's (`#283`), beside the
 //! launch's toast, which draws no time. L0's in-flight row may be drawn past the 200 ms floor,
-//! and only its `DOWN_500` count (0) is read. No byte comparison involves L0 or L1. The byte comparisons cover X0's
-//! EMPTY status bar (a `Success` row is dropped at once) and the CONTROLS band, which draws no
-//! time (`widgets/activity_tape.rs`'s CLOCK-OK block names this file; it is a `NAMED_FILES`
-//! entry of `scripts/check_no_clocks_in_ui_tests.sh` and calls no clock itself).
+//! and only its `DOWN_500` count (0) is read. No byte comparison involves L0, and none
+//! involves a band that holds a row. The byte comparisons cover X0's EMPTY status bar (a
+//! `Success` row is dropped at once) and, since bug-log `#285`, the HEADER and BUTTONS bands
+//! of X0, X1, C and L1 against E's, which draw no time; STRIP pairs are counted, never
+//! byte-equal (`widgets/activity_tape.rs`'s CLOCK-OK block names this file; it is a
+//! `NAMED_FILES` entry of `scripts/check_no_clocks_in_ui_tests.sh` and calls no clock itself).
 //!
 //! ## Tests
 //!
 //! | test | what it pins |
 //! |---|---|
-//! | `a_failed_training_run_draws_a_red_row_and_returns_the_panel_to_train` (T1, X1) | STATUS `DOWN_500` ≥ [`TRAIN_DOWN_FLOOR`]; CONTROLS byte-identical to E's, clay 0; LOG differs from E's by ≥ [`LOG_DIFF_FLOOR`] (the run's relayed lines reached the frame) |
-//! | `a_successful_training_run_draws_no_row_and_returns_the_panel_to_train` (T2, X0; T1's twin, only the code differs) | STATUS byte-identical to E's, `DOWN_500` 0; CONTROLS as T1; LOG as T1 |
-//! | `a_held_training_run_draws_cancel` (T3, R) | the populated NEGATIVE CONTROL for the panel: CONTROLS differs from E's by ≥ [`CONTROLS_DIFF_FLOOR`] and its clay ≥ [`CANCEL_FLOOR`]: the band and the classifier see Cancel, and an unreplayed X frame (which starts from a held handle) equals R, not E |
+//! | `a_failed_training_run_draws_a_red_row_and_returns_the_panel_to_train` (T1, X1) | STATUS `DOWN_500` ≥ [`TRAIN_DOWN_FLOOR`]; HEADER and BUTTONS byte-identical to E's (was CONTROLS before `#285`), BUTTONS clay 0; STRIP `DOWN_500` ≥ [`STRIP_FAILED_FLOOR`] ("Failed: …" in red) and `ACCENT` 0 (not "Training…"; `#285`); LOG differs from E's by ≥ [`LOG_DIFF_FLOOR`] (the run's relayed lines reached the frame) |
+//! | `a_successful_training_run_draws_no_row_and_returns_the_panel_to_train` (T2, X0; T1's twin, only the code differs) | STATUS byte-identical to E's, `DOWN_500` 0; HEADER and BUTTONS as T1; STRIP differs from E's by ≥ [`STRIP_DONE_DIFF_FLOOR`] ("Done", not "Idle"), `FG_2` ≥ [`STRIP_DONE_FG2_FLOOR`], `DOWN_500` 0 and `ACCENT` 0 (`#285`); LOG as T1 |
+//! | `a_held_training_run_draws_cancel` (T3, R) | the populated NEGATIVE CONTROL for the panel: CONTROLS differs from E's by ≥ [`CONTROLS_DIFF_FLOOR`] and its clay ≥ [`CANCEL_FLOOR`]: the band and the classifier see Cancel, and an unreplayed X frame (which starts from a held handle) equals R, not E. Since `#285`: BUTTONS clay ≥ [`CANCEL_FLOOR`] (the button-row identity of T1, T2, T7 and T8 is not vacuous against an unreplayed frame) and STRIP `ACCENT` ≥ [`STRIP_RUNNING_ACCENT_FLOOR`] (the positive side of every ended strip's `ACCENT` 0) |
 //! | `a_training_launch_that_cannot_spawn_draws_a_red_row` (T5, L1; `#283`) | STATUS `DOWN_500` ≥ [`LAUNCH_DOWN_FLOOR`]: the red row, with the production toast present (on HEAD's code this frame counts 0) |
 //! | `a_training_launch_that_spawns_draws_no_red_row` (T6, L0; T5's twin, only the binary differs) | CONTROLS clay ≥ [`CANCEL_FLOOR`] (the launched run is held: the populated half); STATUS `DOWN_500` 0. That STATUS is an empty-band control when the frame renders within 200 ms of `boot` (the in-flight row is hidden by the floor) and a non-red in-flight row past it (`ACCENT` / `FG_3`, far from `DOWN_500`); `DOWN_500 == 0` holds either way and is falsified only by T283-P5 |
-//! | `the_bands_hold_the_bar_and_the_train_panel` (T4, E; `#188`) | STATUS fg ≥ [`CHROME_FLOOR`] and `DOWN_500` 0; CONTROLS `ACCENT` ≥ [`TRAIN_ACCENT_FLOOR`] (the Train button), clay 0; LOG fg ≥ [`LOG_FG_FLOOR`] (the empty-log hint) |
-//! | `measure` (`#[ignore]`) | prints the counts above, E's 10-px profile of rows `[H − 340, H)` and the one-pixel rows of the panel's top, and writes the PNGs |
+//! | `the_bands_hold_the_bar_and_the_train_panel` (T4, E; `#188`) | STATUS fg ≥ [`CHROME_FLOOR`] and `DOWN_500` 0; CONTROLS `ACCENT` ≥ [`TRAIN_ACCENT_FLOOR`] (the Train button), clay 0; LOG fg ≥ [`LOG_FG_FLOOR`] (the empty-log hint). Since `#285`, E being the Idle NEGATIVE CONTROL: HEADER, STRIP and BUTTONS partition CONTROLS; HEADER `ACCENT` ≥ [`HEADER_ACCENT_FLOOR`]; STRIP fg ≥ [`STRIP_FG_FLOOR`] ("Idle" is in the band) and `DOWN_500`, `ACCENT` and `FG_2` 0 (the negative sides of T1's, T3's and T2's strip clauses); BUTTONS `ACCENT` ≥ [`BUTTONS_ACCENT_FLOOR`] (the Train button), clay 0 |
+//! | `a_cancelled_training_run_draws_cancelled_and_returns_the_panel_to_train` (T7, C; `#285`) | STRIP differs from E's and from X0's by ≥ [`STRIP_CANCELLED_DIFF_FLOOR`] (neither "Idle" nor "Done"); STRIP `DOWN_500` 0 (the late exit did not make it Failed), `ACCENT` 0 and `FG_2` 0 (not Done's colour); HEADER and BUTTONS byte-identical to E's |
+//! | `a_failed_run_and_a_failed_launch_draw_their_own_reasons` (T8, X1 against L1, only the run's end differs; `#285`) | L1 STRIP `DOWN_500` ≥ [`STRIP_FAILED_FLOOR`] and `ACCENT` 0; X1's and L1's STRIPs differ by ≥ [`STRIP_REASON_DIFF_FLOOR`] (each draws its own reason, `#161`); L1 HEADER and BUTTONS byte-identical to E's (the 85-character launch reason neither wraps nor moves the buttons). L1 is drawn after the press reached `update`'s `TrainingPressed` arm, so a clear of the last end there reds T8 (`#285`'s review, R1) |
+//! | `measure` (`#[ignore]`) | prints the counts above, E's 10-px profile of rows `[H − 340, H)`, the one-pixel rows of the panel's top and (`#285`) every frame's HEADER, STRIP and BUTTONS counts, the strip differences C vs X0 and X1 vs L1, and the one-pixel rows `[940, 1000)` of X1, L1 and C against E; writes the PNGs |
 //!
 //! **Residuals, recorded.** X0's STATUS clause alone would pass on an unreplayed frame; its
-//! CONTROLS clause cannot (an unreplayed X frame keeps Cancel, T3), and its LOG clause proves
+//! BUTTONS clause cannot (an unreplayed X frame keeps Cancel, T3), and its LOG clause proves
 //! the replay. The in-flight symptom (a row that stays in flight and counts) has no pixel pin:
 //! `activity_tape::view` reads `Instant::now()` for its 200 ms render floor, so a row younger
 //! than that at the screenshot is hidden; it is pinned at the event layer
 //! (`activity_tape_training_run.rs` E1/E2). T2's STATUS clause under a probe that leaves the
-//! row in flight is therefore timing-dependent.
+//! row in flight is therefore timing-dependent. Not pinned at the pixel layer (bug-log
+//! `#285`, recorded): "a held run beats an earlier end" (no frame holds a second run; the lib's
+//! U1 and `activity_tape_training_run.rs` S4 pin it); the exact reason text (U3 and L3 pin
+//! it); Done's exact token beyond "`FG_2`-window pixels present, not red, not `ACCENT`" (an
+//! `FG_1` strip's anti-aliased edges also land in `FG_2`'s window, REASONED); Cancelled's
+//! exact token beyond "not `DOWN_500`, not `ACCENT`, not `FG_2`"; Failed's exact token beyond
+//! "red": [`down`] counts within ±24 of `DOWN_500`, a window that also takes `DOWN_400` (its
+//! doc), so "Failed in `DOWN_500`" is pinned as a red of either (`#285`'s review, R3).
 //!
 //! ## T-T4 probes (the full table is in `activity_tape_training_run.rs` and the bug-log)
 //!
@@ -124,15 +178,35 @@
 //! Since bug-log `#283`, T263-H2 also reds T5 (an empty band), and T263-H4 also reds T6 (no
 //! clay in the log band); observed with the `#283` table in `activity_tape_training_run.rs`.
 //!
+//! Since bug-log `#285` (2026-12-12, under `#285`'s run (i); each observed as declared and
+//! restored byte-identical; described, not quoted, so each OLD stays once in this file):
+//!
+//! | probe | one edit | red here |
+//! |---|---|---|
+//! | T285-H1 | the STRIP band moved onto the button row's top | T4 (E's strip `ACCENT` 889 and `FG_2` 13, the partition), T1, T2, T7, T8; T3 GREEN (R's strip still holds `ACCENT`) |
+//! | T285-H2 | the C frame's Cancel message deleted | T7 only (C's strip `DOWN_500` 78: the exit is then the run's first end) |
+//! | T285-H3 | `launched`'s `Err` branch skips the binary's first statement | T8 only (L1's strip `DOWN_500` 0, and X1's and L1's strips differ by 852 < 868); T5 GREEN |
+//! | T285-H4 | the BUTTONS band moved onto the strip's top | T1, T2, T7, T8 (their button-row identity: the strip's text is then inside), T4 (E's `ACCENT` 356 < 548, the partition); T3 GREEN (R's clay there is 52 by the design's count, ≥ 50) |
+//! | T285-H7 | the HEADER band given zero rows | T4 only (E's header `ACCENT` 0, the partition); T1, T2, T7, T8 GREEN (two empty bands are equal, which is why T4's clause exists) |
+//!
+//! Re-run under `#285` (2026-12-12): T263-H3 now reds T1 at STATUS, STRIP (`DOWN_500` 0,
+//! `ACCENT` 33), BUTTONS (Cancel: 1479 px, clay 100) and LOG, and T2 at STRIP (`FG_2` 0,
+//! `ACCENT` 33), BUTTONS and LOG. T263-H4 (CONTROLS → LOG) no longer reds T1 or T2, which read
+//! HEADER, STRIP and BUTTONS, each its own constant; it still reds T3, T4 (CONTROLS `ACCENT` and
+//! the partition) and T6. The production probes' red sets for this file are in
+//! `activity_tape_training_run.rs`'s `#285` table; its T285-R1 (a clear of the last end in
+//! `update`'s `TrainingPressed` arm) reds T8 here, through the press `launched` sends.
+//!
 //! ## macOS + `live` gate (ADR-0057 § D2)
 //!
 //! Real-renderer pixel assertions are macOS-canonical, and the stub run needs `live`; so does
 //! the launch, and L0's `/usr/bin/true` is a macOS path. `scripts/ci_test_target_counts.py`
-//! declares this target at 8 on macOS (T1-T6, `measure` and the included
-//! `training_stub::training_stub_child`, both `#[ignore]`d and listed) and 0 on Windows.
+//! declares this target at 10 on macOS (T1-T8, `measure` and the included
+//! `training_stub::training_stub_child`, both `#[ignore]`d and listed; 8 before bug-log `#285`)
+//! and 0 on Windows.
 //!
 //! PNGs (from `measure`, or from any test with `UI_DUMP_PNG` set), in `$UI_DUMP_DIR` (default
-//! `/tmp`): `training_exit_263_{e,r,x0,x1,l0_283,l1_283}.png`.
+//! `/tmp`): `training_exit_263_{e,r,x0,x1,l0_283,l1_283,c_285}.png`.
 
 #![cfg(all(target_os = "macos", feature = "live"))]
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -152,7 +226,7 @@ use agent::config::BusConfig;
 use smol_str::SmolStr;
 use tokio::sync::broadcast::error::TryRecvError;
 use trading_core::{StrategyId, Symbol, Venue};
-use training_stub::{STUB_LABEL, StubRun, drain_messages, spawn_stub};
+use training_stub::{STUB_LABEL, StubRun, drain_messages, exit_with, spawn_stub};
 use ui::lab::state::{DateRange, LabDataSource, Preset};
 use ui::lab::trainer::{
     TrainingConfig, TrainingHandle, TrainingOutput, cancellation_pair, spawn_training_run,
@@ -177,6 +251,16 @@ const CONTROLS_ROWS: u32 = 84;
 /// panel's last row (the panel is 240 px from row ~918; the status bar starts at 1176).
 const LOG_TOP: u32 = 998;
 const LOG_ROWS: u32 = 162;
+/// The Train panel's header chip, rows `[914, 944)` (bug-log `#285`): `ACCENT` rows 926..934.
+const HEADER_ROWS: u32 = 30;
+/// The Train panel's status strip, rows `[944, 966)`: its text's rows 950..961 (bug-log `#285`;
+/// measured, module doc).
+const STRIP_TOP: u32 = 944;
+const STRIP_ROWS: u32 = 22;
+/// The Train panel's button row, rows `[966, 998)`: the buttons' rows 968..992 (R's Cancel
+/// border is clay on row 969).
+const BUTTONS_TOP: u32 = 966;
+const BUTTONS_ROWS: u32 = 32;
 
 /// T1: X1's status-bar `DOWN_500` floor (one red `Training` row): 55 measured, halved.
 const TRAIN_DOWN_FLOOR: u64 = 27;
@@ -194,6 +278,29 @@ const CHROME_FLOOR: u64 = 401;
 const TRAIN_ACCENT_FLOOR: u64 = 579;
 /// T4: E's log-band foreground floor (the empty-log hint): 611 measured, halved.
 const LOG_FG_FLOOR: u64 = 305;
+
+/// T4 (bug-log `#285`): E's status-strip foreground floor ("Idle"): 53 measured, halved.
+const STRIP_FG_FLOOR: u64 = 26;
+/// T3 (bug-log `#285`): R's status-strip `ACCENT` floor ("Training…"): 33 measured, halved.
+const STRIP_RUNNING_ACCENT_FLOOR: u64 = 16;
+/// T4 (bug-log `#285`): E's button-row `ACCENT` floor (the Train button): 1097 measured, halved.
+const BUTTONS_ACCENT_FLOOR: u64 = 548;
+/// T4 (bug-log `#285`): E's header `ACCENT` floor (the header chip): 61 measured, halved.
+const HEADER_ACCENT_FLOOR: u64 = 30;
+/// T1, T8 (bug-log `#285`): a failed run's and a refused launch's status-strip `DOWN_500`
+/// floor ("Failed: <reason>" in red): the smaller of X1's (78) and L1's (164), halved.
+const STRIP_FAILED_FLOOR: u64 = 39;
+/// T2 (bug-log `#285`): X0's status-strip `FG_2` floor ("Done"): 22 measured, halved.
+const STRIP_DONE_FG2_FLOOR: u64 = 11;
+/// T2 (bug-log `#285`): X0's status strip differs from E's by at least this ("Done", not
+/// "Idle"): 182 measured, halved.
+const STRIP_DONE_DIFF_FLOOR: u64 = 91;
+/// T7 (bug-log `#285`): C's status strip differs from E's and from X0's by at least this
+/// ("Cancelled", neither "Idle" nor "Done"): the smaller of the two (318, 305), halved.
+const STRIP_CANCELLED_DIFF_FLOOR: u64 = 152;
+/// T8 (bug-log `#285`): X1's and L1's status strips differ by at least this (each draws its own
+/// reason): 1736 measured, halved.
+const STRIP_REASON_DIFF_FLOOR: u64 = 868;
 
 /// T6 (bug-log `#283`): a binary that spawns. macOS's `true` ignores its argv (`--config <p>
 /// --output-dir <p>`) and exits 0. An absolute path: no PATH lookup and no re-run of this
@@ -217,6 +324,12 @@ const STATUS: Band = Band { top: H - BAR_H, rows: BAR_H };
 const CONTROLS: Band = Band { top: CONTROLS_TOP, rows: CONTROLS_ROWS };
 #[rustfmt::skip]
 const LOG: Band = Band { top: LOG_TOP, rows: LOG_ROWS };
+#[rustfmt::skip]
+const HEADER: Band = Band { top: CONTROLS_TOP, rows: HEADER_ROWS };
+#[rustfmt::skip]
+const STRIP: Band = Band { top: STRIP_TOP, rows: STRIP_ROWS };
+#[rustfmt::skip]
+const BUTTONS: Band = Band { top: BUTTONS_TOP, rows: BUTTONS_ROWS };
 
 // ── Frames ───────────────────────────────────────────────────────────────────────
 
@@ -358,7 +471,9 @@ fn launch(binary_path: PathBuf) -> (Result<TrainingHandle, SmolStr>, Vec<Activit
 /// The build of a launch frame (bug-log `#283`), in production order: the idle Lab, holding
 /// the run's handle when the launch spawned (the binary's `Ok` arm); the binary's Danger toast
 /// when it did not (its `Err` arm queues it inside the `TrainingPressed` update); then the
-/// launch's events as `ActivityEventReceived`, as `ActivityRecipe` delivers them later.
+/// press through the production `update`, as the binary sends it after its intercept (bug-log
+/// `#285`'s review, R1: that arm must leave a refused launch's end); then the launch's events
+/// as `ActivityEventReceived`, as `ActivityRecipe` delivers them later.
 fn launched(binary_path: PathBuf) -> impl Fn() -> Cockpit + 'static {
     let (result, events) = launch(binary_path);
     let (handle, error) = match result {
@@ -370,6 +485,9 @@ fn launched(binary_path: PathBuf) -> impl Fn() -> Cockpit + 'static {
         let mut cockpit = lab_idle();
         cockpit.lab_state.training_inflight = handle.take();
         if let Some(e) = &error {
+            // The binary's `Err` arm, its first statement (bug-log `#285`, pinned there by
+            // `activity_tape_training_run.rs` W2), then its toast.
+            cockpit.lab_state.training_launch_failed(e);
             // The binary's `Err` arm (`cockpit_live.rs`), a copy of its literal as the wiring
             // sim's (`cockpit_training_pressed_wiring.rs`).
             update(
@@ -384,6 +502,8 @@ fn launched(binary_path: PathBuf) -> impl Fn() -> Cockpit + 'static {
                 "HARNESS: the launch's Danger toast is queued"
             );
         }
+        // The binary's `update_and_dispatch_explain` of the press, after the intercept.
+        update(&mut cockpit, Message::TrainingPressed);
         for applied in events.iter().cloned() {
             update(&mut cockpit, Message::ActivityEventReceived(applied));
         }
@@ -391,9 +511,9 @@ fn launched(binary_path: PathBuf) -> impl Fn() -> Cockpit + 'static {
     }
 }
 
-/// Frame R: the idle Lab holding a `"hold"` child's handle (a run in flight). The child's
-/// stdin and the runtime outlive the screenshot; the handle drops with the program.
-fn held_shot() -> Vec<u8> {
+/// A held frame (R's build) followed by `msgs` through the production `update` (bug-log `#285`).
+/// The child's stdin and the runtime outlive the screenshot.
+fn held_shot_then(msgs: Vec<Message>) -> Vec<u8> {
     let rt = tokio::runtime::Runtime::new().expect("HARNESS: a tokio runtime");
     let StubRun { handle, rx, stdin } = spawn_stub(&rt, "hold");
     let handle = Cell::new(Some(handle));
@@ -404,12 +524,30 @@ fn held_shot() -> Vec<u8> {
                 .take()
                 .expect("HARNESS: build runs once per screenshot"),
         );
+        for m in &msgs {
+            update(&mut cockpit, m.clone());
+        }
         cockpit
     });
     drop(stdin);
     drop(rx);
     drop(rt);
     frame
+}
+
+/// Frame R: [`held_shot_then`] with no message: the idle Lab holding a `"hold"` child's handle
+/// (a run in flight); the handle drops with the program.
+fn held_shot() -> Vec<u8> {
+    held_shot_then(Vec::new())
+}
+
+/// Frame C (bug-log `#285`): a held run cancelled, then the exit a child that had already
+/// exited relays after the Cancel.
+fn cancelled_shot() -> Vec<u8> {
+    held_shot_then(vec![
+        Message::TrainingCancelPressed,
+        Message::TrainingExited(exit_with(1)),
+    ])
 }
 
 /// Render the cockpit `build` returns, built inside `boot` (once per screenshot).
@@ -489,6 +627,11 @@ fn accent(rgba: &[u8], band: Band) -> u64 {
     count(rgba, band, ui::theme::color::ACCENT)
 }
 
+/// `FG_2` (Dark B7BFCB), ±24 (bug-log `#285`: the strip's "Done").
+fn fg2(rgba: &[u8], band: Band) -> u64 {
+    count(rgba, band, ui::theme::color::FG_2)
+}
+
 /// Foreground pixels: integer luma `(2r + 5g + b) / 8 > 70`.
 fn foreground(rgba: &[u8], band: Band) -> u64 {
     bytes(rgba, band)
@@ -530,8 +673,18 @@ impl Clauses {
 
 // ── Tests ────────────────────────────────────────────────────────────────────────
 
+/// The band's byte identity to E's, as a clause.
+fn same_as(k: &mut Clauses, frame: &[u8], e: &[u8], band: Band, what: &str) {
+    let d = differing(frame, e, band);
+    k.check(
+        d == 0,
+        format!("{what} byte-identical to E's: {d} px differ, want 0"),
+    );
+}
+
 /// T1 — a run that exits 1 draws a red `Training` row in the status bar, returns the Train
-/// panel's controls to E's (no Cancel), and its relayed lines reach the log.
+/// panel's header chip and button row to E's (no Cancel), draws "Failed: <reason>" in red in
+/// its status strip (bug-log `#285`), and its relayed lines reach the log.
 #[test]
 fn a_failed_training_run_draws_a_red_row_and_returns_the_panel_to_train() {
     let e = shot(lab_idle);
@@ -545,15 +698,25 @@ fn a_failed_training_run_draws_a_red_row_and_returns_the_panel_to_train() {
             "X1 status-bar DOWN_500 = {status_down} >= {TRAIN_DOWN_FLOOR} (a red Training row)"
         ),
     );
-    let controls_diff = differing(&x1, &e, CONTROLS);
-    k.check(
-        controls_diff == 0,
-        format!("X1 controls band byte-identical to E's: {controls_diff} px differ, want 0"),
-    );
-    let clay = down(&x1, CONTROLS);
+    same_as(&mut k, &x1, &e, HEADER, "X1 header chip");
+    same_as(&mut k, &x1, &e, BUTTONS, "X1 button row");
+    let clay = down(&x1, BUTTONS);
     k.check(
         clay == 0,
-        format!("X1 controls-band clay = {clay}, want 0 (no Cancel)"),
+        format!("X1 button-row clay = {clay}, want 0 (no Cancel)"),
+    );
+    let strip_down = down(&x1, STRIP);
+    k.check(
+        strip_down >= STRIP_FAILED_FLOOR,
+        format!(
+            "X1 status-strip DOWN_500 = {strip_down} >= {STRIP_FAILED_FLOOR} (\"Failed: …\" in \
+             red, bug-log #285)"
+        ),
+    );
+    let strip_accent = accent(&x1, STRIP);
+    k.check(
+        strip_accent == 0,
+        format!("X1 status-strip ACCENT = {strip_accent}, want 0 (not \"Training…\")"),
     );
     let log_diff = differing(&x1, &e, LOG);
     k.check(
@@ -561,12 +724,14 @@ fn a_failed_training_run_draws_a_red_row_and_returns_the_panel_to_train() {
         format!("X1 log band differs from E's by {log_diff} >= {LOG_DIFF_FLOOR} (the run's lines)"),
     );
     k.assert(
-        "T1 (bug-log #263): a failed training run draws a red row and returns the panel to Train",
+        "T1 (bug-log #263, #285): a failed training run draws a red row, says Failed in red and \
+         returns the panel to Train",
     );
 }
 
 /// T2 — T1's twin, only the code differs: a run that exits 0 draws no row (the status bar is
-/// E's), and returns the panel to Train.
+/// E's), returns the panel to Train, and its status strip says "Done" in `FG_2` (bug-log
+/// `#285`), neither red nor "Training…".
 #[test]
 fn a_successful_training_run_draws_no_row_and_returns_the_panel_to_train() {
     let e = shot(lab_idle);
@@ -583,15 +748,35 @@ fn a_successful_training_run_draws_no_row_and_returns_the_panel_to_train() {
         status_down == 0,
         format!("X0 status-bar DOWN_500 = {status_down}, want 0"),
     );
-    let controls_diff = differing(&x0, &e, CONTROLS);
-    k.check(
-        controls_diff == 0,
-        format!("X0 controls band byte-identical to E's: {controls_diff} px differ, want 0"),
-    );
-    let clay = down(&x0, CONTROLS);
+    same_as(&mut k, &x0, &e, HEADER, "X0 header chip");
+    same_as(&mut k, &x0, &e, BUTTONS, "X0 button row");
+    let clay = down(&x0, BUTTONS);
     k.check(
         clay == 0,
-        format!("X0 controls-band clay = {clay}, want 0 (no Cancel)"),
+        format!("X0 button-row clay = {clay}, want 0 (no Cancel)"),
+    );
+    let strip_diff = differing(&x0, &e, STRIP);
+    k.check(
+        strip_diff >= STRIP_DONE_DIFF_FLOOR,
+        format!(
+            "X0 status strip differs from E's by {strip_diff} >= {STRIP_DONE_DIFF_FLOOR} \
+             (\"Done\", not \"Idle\", bug-log #285)"
+        ),
+    );
+    let strip_fg2 = fg2(&x0, STRIP);
+    k.check(
+        strip_fg2 >= STRIP_DONE_FG2_FLOOR,
+        format!("X0 status-strip FG_2 = {strip_fg2} >= {STRIP_DONE_FG2_FLOOR} (Done is FG_2)"),
+    );
+    let strip_down = down(&x0, STRIP);
+    k.check(
+        strip_down == 0,
+        format!("X0 status-strip DOWN_500 = {strip_down}, want 0 (Done is not red)"),
+    );
+    let strip_accent = accent(&x0, STRIP);
+    k.check(
+        strip_accent == 0,
+        format!("X0 status-strip ACCENT = {strip_accent}, want 0 (not \"Training…\")"),
     );
     let log_diff = differing(&x0, &e, LOG);
     k.check(
@@ -599,13 +784,17 @@ fn a_successful_training_run_draws_no_row_and_returns_the_panel_to_train() {
         format!("X0 log band differs from E's by {log_diff} >= {LOG_DIFF_FLOOR} (the run's lines)"),
     );
     k.assert(
-        "T2 (bug-log #263): a successful training run draws no row and returns the panel to Train",
+        "T2 (bug-log #263, #285): a successful training run draws no row, says Done and returns \
+         the panel to Train",
     );
 }
 
 /// T3 — the populated NEGATIVE CONTROL for the panel: a held run draws Cancel, so the controls
 /// band and the clay classifier do see it (and an unreplayed X frame, which starts from a held
-/// handle, would equal R, not E).
+/// handle, would equal R, not E). Since bug-log `#285` the button row alone sees Cancel (so
+/// the button-row identity of T1, T2, T7 and T8 is not vacuous against an unreplayed frame),
+/// and the status strip says "Training…" in `ACCENT` (the positive side of every ended
+/// frame's `ACCENT == 0`).
 #[test]
 fn a_held_training_run_draws_cancel() {
     let e = shot(lab_idle);
@@ -622,11 +811,28 @@ fn a_held_training_run_draws_cancel() {
         clay >= CANCEL_FLOOR,
         format!("R controls-band clay = {clay} >= {CANCEL_FLOOR} (the Cancel button)"),
     );
-    k.assert("T3 (bug-log #263): a held training run draws Cancel");
+    let buttons_clay = down(&r, BUTTONS);
+    k.check(
+        buttons_clay >= CANCEL_FLOOR,
+        format!("R button-row clay = {buttons_clay} >= {CANCEL_FLOOR} (the Cancel button)"),
+    );
+    let strip_accent = accent(&r, STRIP);
+    k.check(
+        strip_accent >= STRIP_RUNNING_ACCENT_FLOOR,
+        format!(
+            "R status-strip ACCENT = {strip_accent} >= {STRIP_RUNNING_ACCENT_FLOOR} \
+             (\"Training…\")"
+        ),
+    );
+    k.assert("T3 (bug-log #263, #285): a held training run draws Cancel and says Training");
 }
 
 /// T4 (`#188`) — the bands hold what the other tests read: E's status bar holds its chrome
 /// and no red, its controls band the Train button and no clay, its log band the empty-log hint.
+/// Since bug-log `#285`: the header chip, the status strip and the button row partition the
+/// controls band (checked at run time, so a band probe still compiles); E's header holds the
+/// chip, its strip "Idle" with no red, `ACCENT` or `FG_2` (the negative sides of T1's, T3's
+/// and T2's strip clauses), its button row the Train button and no clay.
 #[test]
 fn the_bands_hold_the_bar_and_the_train_panel() {
     let e = shot(lab_idle);
@@ -654,7 +860,45 @@ fn the_bands_hold_the_bar_and_the_train_panel() {
         log_fg >= LOG_FG_FLOOR,
         format!("E log-band foreground = {log_fg} >= {LOG_FG_FLOOR} (the empty-log hint)"),
     );
-    k.assert("T4 (bug-log #263): the bands hold the status bar and the Train panel");
+    let partition = HEADER.top == CONTROLS.top
+        && STRIP.top == HEADER.top + HEADER.rows
+        && BUTTONS.top == STRIP.top + STRIP.rows
+        && BUTTONS.top + BUTTONS.rows == CONTROLS.top + CONTROLS.rows;
+    k.check(
+        partition,
+        format!(
+            "HEADER {HEADER:?}, STRIP {STRIP:?} and BUTTONS {BUTTONS:?} partition CONTROLS \
+             {CONTROLS:?}"
+        ),
+    );
+    let header = accent(&e, HEADER);
+    k.check(
+        header >= HEADER_ACCENT_FLOOR,
+        format!("E header ACCENT = {header} >= {HEADER_ACCENT_FLOOR} (the header chip)"),
+    );
+    let strip_fg = foreground(&e, STRIP);
+    k.check(
+        strip_fg >= STRIP_FG_FLOOR,
+        format!("E status-strip foreground = {strip_fg} >= {STRIP_FG_FLOOR} (\"Idle\")"),
+    );
+    for (name, n) in [
+        ("DOWN_500", down(&e, STRIP)),
+        ("ACCENT", accent(&e, STRIP)),
+        ("FG_2", fg2(&e, STRIP)),
+    ] {
+        k.check(n == 0, format!("E status-strip {name} = {n}, want 0"));
+    }
+    let buttons = accent(&e, BUTTONS);
+    k.check(
+        buttons >= BUTTONS_ACCENT_FLOOR,
+        format!("E button-row ACCENT = {buttons} >= {BUTTONS_ACCENT_FLOOR} (the Train button)"),
+    );
+    let buttons_clay = down(&e, BUTTONS);
+    k.check(
+        buttons_clay == 0,
+        format!("E button-row clay = {buttons_clay}, want 0"),
+    );
+    k.assert("T4 (bug-log #263, #285): the bands hold the status bar and the Train panel");
 }
 
 /// T5 (bug-log `#283`) — a launch the OS refuses (the binary does not exist) draws a red
@@ -709,9 +953,89 @@ fn a_training_launch_that_spawns_draws_no_red_row() {
     k.assert("T6 (bug-log #283): a Training launch that spawns draws no red row");
 }
 
+/// T7 (bug-log `#285`) — a held run cancelled, then a late exit (bug-log `#263`'s residual),
+/// draws "Cancelled" in its status strip: neither "Idle" (E) nor "Done" (X0), not red (the
+/// late exit did not make it Failed), not `ACCENT` ("Training…") and not `FG_2` (Done's
+/// colour); the header chip and the button row are E's (frame C).
+#[test]
+fn a_cancelled_training_run_draws_cancelled_and_returns_the_panel_to_train() {
+    let e = shot(lab_idle);
+    let x0 = shot(replayed("0"));
+    let c = cancelled_shot();
+    maybe_dump(&c, "c_285");
+    let mut k = Clauses::default();
+    for (other, name) in [(&e, "E"), (&x0, "X0")] {
+        let d = differing(&c, other, STRIP);
+        k.check(
+            d >= STRIP_CANCELLED_DIFF_FLOOR,
+            format!("C status strip differs from {name}'s by {d} >= {STRIP_CANCELLED_DIFF_FLOOR}"),
+        );
+    }
+    for (name, n) in [
+        ("DOWN_500", down(&c, STRIP)),
+        ("ACCENT", accent(&c, STRIP)),
+        ("FG_2", fg2(&c, STRIP)),
+    ] {
+        k.check(n == 0, format!("C status-strip {name} = {n}, want 0"));
+    }
+    same_as(&mut k, &c, &e, HEADER, "C header chip");
+    same_as(&mut k, &c, &e, BUTTONS, "C button row");
+    k.assert(
+        "T7 (bug-log #285): a cancelled training run draws Cancelled and returns the panel to \
+         Train",
+    );
+}
+
+/// T8 (bug-log `#285`; X1 against L1, only the run's end differs) — a failed run and a refused
+/// launch each draw their own reason in red in the status strip, and the launch's long reason
+/// moves neither the header chip nor the button row.
+#[test]
+fn a_failed_run_and_a_failed_launch_draw_their_own_reasons() {
+    let dir = tempfile::tempdir().expect("HARNESS: a fresh temporary directory");
+    let missing = dir.path().join("train_tcn");
+    assert!(
+        !missing.exists(),
+        "HARNESS: {} must not exist",
+        missing.display()
+    );
+    let e = shot(lab_idle);
+    let x1 = shot(replayed("1"));
+    let l1 = shot(launched(missing));
+    let mut k = Clauses::default();
+    let strip_down = down(&l1, STRIP);
+    k.check(
+        strip_down >= STRIP_FAILED_FLOOR,
+        format!(
+            "L1 status-strip DOWN_500 = {strip_down} >= {STRIP_FAILED_FLOOR} (\"Failed: …\" in \
+             red)"
+        ),
+    );
+    let strip_accent = accent(&l1, STRIP);
+    k.check(
+        strip_accent == 0,
+        format!("L1 status-strip ACCENT = {strip_accent}, want 0 (not \"Training…\")"),
+    );
+    let reasons = differing(&x1, &l1, STRIP);
+    k.check(
+        reasons >= STRIP_REASON_DIFF_FLOOR,
+        format!(
+            "X1's and L1's status strips differ by {reasons} >= {STRIP_REASON_DIFF_FLOOR} (each \
+             draws its own reason)"
+        ),
+    );
+    same_as(&mut k, &l1, &e, HEADER, "L1 header chip");
+    same_as(&mut k, &l1, &e, BUTTONS, "L1 button row");
+    k.assert(
+        "T8 (bug-log #285): a failed run and a failed launch draw their own reasons, the header \
+         and button row unmoved",
+    );
+}
+
 /// Prints every frame's band counts and differences from E, plus E's 10-px profile of rows
 /// `[H − 340, H)`, which the bands and floors were read from, and L1's `DOWN_500` above the bar
-/// (bug-log `#283`: the launch's toast), and writes the six PNGs.
+/// (bug-log `#283`: the launch's toast); since bug-log `#285`, every frame's header, strip and
+/// button-row counts, the strip differences C vs X0 and X1 vs L1, and the one-pixel rows
+/// `[940, 1000)` of X1, L1 and C against E; and writes the seven PNGs.
 #[test]
 #[ignore = "measurement: run by hand to re-derive the bands and floors (ADR-0092)"]
 fn measure() {
@@ -736,6 +1060,10 @@ fn measure() {
         dump_png(&frame, name);
         frames.push((name, frame));
     }
+    // bug-log #285: frame C, after L1, so `frames[4]` stays L1.
+    let c = cancelled_shot();
+    dump_png(&c, "c_285");
+    frames.push(("c_285", c));
     eprintln!(
         "e: status down={} accent={} fg={}; controls down={} accent={} fg={}; log down={} \
          accent={} fg={}",
@@ -767,6 +1095,26 @@ fn measure() {
             differing(f, &e, LOG),
         );
     }
+    // bug-log #285: the header, strip and button-row counts of E and of every frame.
+    let mut all = vec![("e", e.clone())];
+    all.extend(frames.iter().cloned());
+    for (name, f) in &all {
+        for (band_name, band) in [("header", HEADER), ("strip", STRIP), ("buttons", BUTTONS)] {
+            eprintln!(
+                "  {name} {band_name}: down={} accent={} fg2={} fg={} diff={}",
+                down(f, band),
+                accent(f, band),
+                fg2(f, band),
+                foreground(f, band),
+                differing(f, &e, band),
+            );
+        }
+    }
+    eprintln!(
+        "  strip diff: c_285 vs x0 = {}, x1 vs l1_283 = {}",
+        differing(&frames[5].1, &frames[1].1, STRIP),
+        differing(&frames[2].1, &frames[4].1, STRIP),
+    );
     for y in ((H - 340)..H).step_by(10) {
         let band = Band { top: y, rows: 10 };
         eprintln!(
@@ -798,6 +1146,19 @@ fn measure() {
             );
         }
     }
+    // bug-log #285: the one-pixel rows [940, 1000) of X1, L1 and C against E, to confirm no
+    // row outside the strip [944, 966) differs in the panel's top.
+    for y in 940..1000 {
+        let band = Band { top: y, rows: 1 };
+        let (x1d, l1d, cd) = (
+            differing(&frames[2].1, &e, band),
+            differing(&frames[4].1, &e, band),
+            differing(&frames[5].1, &e, band),
+        );
+        if x1d + l1d + cd > 0 {
+            eprintln!("  row {y:>4} | x1 diff={x1d:<5} l1_283 diff={l1d:<5} c_285 diff={cd:<5}");
+        }
+    }
     eprintln!(
         "l1_283: DOWN_500 above the bar (the launch's Danger toast) = {}",
         down(
@@ -808,5 +1169,5 @@ fn measure() {
             }
         )
     );
-    eprintln!("PNGs: {}", png_path("{e,r,x0,x1,l0_283,l1_283}"));
+    eprintln!("PNGs: {}", png_path("{e,r,x0,x1,l0_283,l1_283,c_285}"));
 }

@@ -1346,7 +1346,7 @@ mod tests {
     /// SV1's UNSAVED rows: each must move neither `SavedLab` nor the bytes.
     #[allow(clippy::too_many_lines)] // one row per field; splitting it hides the list
     fn sv1_unsaved_rows() -> Vec<Sv1Row> {
-        use crate::lab::state::{CustomRangeDraft, LabDataSource};
+        use crate::lab::state::{CustomRangeDraft, LabDataSource, TrainingStatus};
         #[allow(unused_mut)] // `mut` is used only under `live` (`training_events`)
         let mut rows: Vec<Sv1Row> = vec![
             (
@@ -1420,6 +1420,11 @@ mod tests {
                 "last_run_cancelled",
                 |s| s.last_run_cancelled = true,
                 |s| s.last_run_cancelled,
+            ),
+            (
+                "training_last_outcome",
+                |s| s.training_launch_failed("spawn failed: sv1"),
+                |s| s.training_status() != TrainingStatus::Idle,
             ),
             (
                 "run_cancel",

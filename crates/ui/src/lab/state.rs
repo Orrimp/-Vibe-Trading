@@ -18,7 +18,7 @@ use std::collections::VecDeque;
 
 use serde::{Deserialize, Serialize};
 use smol_str::SmolStr;
-use trading_core::{StrategyId, Symbol, Venue};
+use trading_core::{ActivityOutcome, StrategyId, Symbol, Venue};
 
 use crate::widgets::training_log::RingBuffer;
 
@@ -177,6 +177,51 @@ pub fn custom_fields<'a>(
     }
 }
 
+/// What the Train panel's status strip says (ADR-0034 R3.5 Tier 1; bug-log `#285`).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum TrainingStatus<'a> {
+    /// No run is held and none has ended this session: "Idle".
+    Idle,
+    /// A run is held: "Training…", whatever the last run's end.
+    Running,
+    /// The last run exited 0: "Done".
+    Done,
+    /// The last run failed: "Failed: <reason>", the reason its `Training` activity ended with.
+    Failed(&'a str),
+    /// The last run was cancelled: "Cancelled".
+    Cancelled,
+}
+
+impl TrainingStatus<'_> {
+    /// The strip's text, from `crate::strings`.
+    #[must_use]
+    pub fn text(&self) -> String {
+        match self {
+            Self::Idle => crate::strings::TRAINING_STATUS_IDLE.to_owned(),
+            Self::Running => crate::strings::TRAINING_STATUS_RUNNING.to_owned(),
+            Self::Done => crate::strings::TRAINING_STATUS_DONE.to_owned(),
+            Self::Failed(reason) => crate::strings::fmt_training_status_failed(reason),
+            Self::Cancelled => crate::strings::TRAINING_STATUS_CANCELLED.to_owned(),
+        }
+    }
+}
+
+/// [`LabState::training_status`]'s rule, pure so it can be tested without a spawned run (the
+/// [`custom_fields`] shape; bug-log `#285`): a held run is `Running` whatever `last` is;
+/// otherwise `last`, the last run's end, or `Idle` if no run has ended.
+#[must_use]
+pub fn training_status(held: bool, last: Option<&ActivityOutcome>) -> TrainingStatus<'_> {
+    if held {
+        return TrainingStatus::Running;
+    }
+    match last {
+        None => TrainingStatus::Idle,
+        Some(ActivityOutcome::Success) => TrainingStatus::Done,
+        Some(ActivityOutcome::Failed(reason)) => TrainingStatus::Failed(reason),
+        Some(ActivityOutcome::Cancelled) => TrainingStatus::Cancelled,
+    }
+}
+
 /// Maximum number of strategies in the comparison set (R8.1 / R8.2).
 pub const COMPARE_SET_CAP: usize = 4;
 
@@ -222,6 +267,16 @@ pub struct LabState {
     /// `PartialEq` only for the non-training fields; training state is excluded.
     #[allow(dead_code)] // Populated in T-D-N4; read in view/update.
     pub training_inflight: Option<crate::lab::trainer::TrainingHandle>,
+
+    /// How the last training run ended (bug-log `#285`): the outcome its `Training` activity
+    /// ends with, recorded at the first end of the held run (`TrainingExited` →
+    /// `lab::trainer::training_exit_outcome`, `TrainingCancelPressed` → `Cancelled`) or at a
+    /// launch the OS refused (`Failed`, the spawn error). Written only by
+    /// [`LabState::end_training_run`] and [`LabState::training_launch_failed`], read only
+    /// through [`LabState::training_status`]. Replaced by the next run's end, never cleared;
+    /// NOT cloned (`LabState::clone` sets `None`, the `#215` carve-out of the Lab run's outcome
+    /// fields) and NOT saved (a cold start says "Idle").
+    training_last_outcome: Option<ActivityOutcome>,
 
     /// Ring buffer of training log lines (most-recent-at-back).
     /// Populated by `Message::TrainingLogLine` via `push_line`.
@@ -366,6 +421,8 @@ impl Clone for LabState {
             compare_len: self.compare_len,
             // Training handle is NOT cloned — the clone starts with no handle.
             training_inflight: None,
+            // bug-log #285: NOT cloned, like the Lab run's outcome fields (#215).
+            training_last_outcome: None,
             training_log: self.training_log.clone(),
             training_log_anchored: self.training_log_anchored,
             training_panel_collapsed: self.training_panel_collapsed,
@@ -437,6 +494,7 @@ impl Default for LabState {
             compare_buf: [const { None }; COMPARE_SET_CAP],
             compare_len: 0,
             training_inflight: None,
+            training_last_outcome: None,
             training_log: VecDeque::new(),
             training_log_anchored: true,
             training_panel_collapsed: true,
@@ -480,6 +538,7 @@ impl LabState {
             compare_buf: [const { None }; COMPARE_SET_CAP],
             compare_len: 0,
             training_inflight: None,
+            training_last_outcome: None,
             training_log: VecDeque::new(),
             training_log_anchored: true,
             training_panel_collapsed: true,
@@ -561,6 +620,38 @@ impl LabState {
         self.last_run_report
             .as_ref()
             .filter(|last| self.tuple().as_ref() == Some(&last.tuple))
+    }
+
+    /// What the Train panel's status strip says (bug-log `#285`): [`training_status`] of
+    /// whether a run is held and how the last one ended.
+    #[must_use]
+    pub fn training_status(&self) -> TrainingStatus<'_> {
+        training_status(
+            self.training_inflight.is_some(),
+            self.training_last_outcome.as_ref(),
+        )
+    }
+
+    /// End the held training run with `outcome` (bug-log `#285`): drop its handle (the run's
+    /// waiter SIGKILLs and reaps a child that still runs, bug-log `#263`) and record `outcome`
+    /// for the status strip. Only the first end of a held run is recorded, the rule
+    /// `TrainingActivity` follows for the activity: with no run held (an exit relayed after a
+    /// Cancel, bug-log `#263`'s residual, or a stray message) nothing changes.
+    pub fn end_training_run(&mut self, outcome: ActivityOutcome) {
+        if self.training_inflight.take().is_some() {
+            self.training_last_outcome = Some(outcome);
+        }
+    }
+
+    /// Record a training launch the OS refused (bug-log `#285`): `Failed` with the reason its
+    /// `Training` activity ends with (`strings::fmt_training_launch_failed_reason`, as
+    /// `lab::training_activity::end_failed_launch` builds it). `cockpit_live`'s `TrainingPressed`
+    /// intercept calls it first on `spawn_training_run`'s `Err`, beside its Danger toast; no run
+    /// is held then.
+    pub fn training_launch_failed(&mut self, error: &str) {
+        self.training_last_outcome = Some(ActivityOutcome::Failed(
+            crate::strings::fmt_training_launch_failed_reason(error),
+        ));
     }
 
     /// Classify one keystroke against the LIVE `range` (bug-log `#230`, ADR-0105 D3). iced
@@ -696,6 +787,7 @@ pub(crate) fn lab_state_fields() -> Vec<(&'static str, FieldClass)> {
         compare_buf,
         compare_len,
         training_inflight,
+        training_last_outcome,
         training_log,
         training_log_anchored,
         training_panel_collapsed,
@@ -727,6 +819,7 @@ pub(crate) fn lab_state_fields() -> Vec<(&'static str, FieldClass)> {
         c("compare_len", Saved, &compare_len),
         // An OS process handle (`TrainingHandle`: a spawned `train_tcn` under `live`).
         c("training_inflight", UnsavedNoRow, &training_inflight),
+        c("training_last_outcome", Unsaved, &training_last_outcome),
         c("training_log", Unsaved, &training_log),
         c("training_log_anchored", Unsaved, &training_log_anchored),
         c("training_panel_collapsed", Saved, &training_panel_collapsed),
@@ -757,6 +850,99 @@ mod tests {
 
     fn id(s: &str) -> StrategyId {
         StrategyId(smol_str::SmolStr::new(s))
+    }
+
+    // ── bug-log #285 — the Train panel's status strip ───────────────────────────────
+
+    /// The non-zero exit reason the U tests use (`training_exit_outcome`'s for code 1).
+    const EXIT_1: &str = "train_tcn exited with code 1";
+
+    /// U1 (bug-log `#285`) — a held run is `Running` whatever the last run's end.
+    #[test]
+    fn training_status_is_running_while_a_run_is_held_whatever_the_last_end() {
+        let failed = ActivityOutcome::Failed(EXIT_1.to_owned());
+        for last in [
+            None,
+            Some(&ActivityOutcome::Success),
+            Some(&failed),
+            Some(&ActivityOutcome::Cancelled),
+        ] {
+            assert_eq!(
+                training_status(true, last),
+                TrainingStatus::Running,
+                "a held run says Training whatever the last end ({last:?})"
+            );
+        }
+    }
+
+    /// U2 (bug-log `#285`; U1's twin, only `held` differs) — with no run held the strip is the
+    /// last run's end, or `Idle` if none has ended.
+    #[test]
+    fn training_status_is_the_last_end_when_no_run_is_held() {
+        let failed = ActivityOutcome::Failed(EXIT_1.to_owned());
+        for (last, want) in [
+            (None, TrainingStatus::Idle),
+            (Some(&ActivityOutcome::Success), TrainingStatus::Done),
+            (Some(&failed), TrainingStatus::Failed(EXIT_1)),
+            (Some(&ActivityOutcome::Cancelled), TrainingStatus::Cancelled),
+        ] {
+            assert_eq!(
+                training_status(false, last),
+                want,
+                "with no run held the strip is the last end ({last:?})"
+            );
+        }
+    }
+
+    /// U3 (bug-log `#285`) — each status's text is the registered string, the reason included.
+    #[test]
+    fn training_status_text_is_the_registered_strings() {
+        for (status, want) in [
+            (TrainingStatus::Idle, "Idle"),
+            (TrainingStatus::Running, "Training\u{2026}"),
+            (TrainingStatus::Done, "Done"),
+            (TrainingStatus::Cancelled, "Cancelled"),
+            (
+                TrainingStatus::Failed(EXIT_1),
+                "Failed: train_tcn exited with code 1",
+            ),
+        ] {
+            assert_eq!(status.text(), want, "the strip's text for {status:?}");
+        }
+    }
+
+    /// U4 (bug-log `#285`) — a refused launch records `Failed` with the reason its `Training`
+    /// activity ends with: the literal prefix, then the spawn error.
+    #[test]
+    fn a_refused_launch_records_failed_with_the_activitys_reason() {
+        let mut state = LabState::default();
+        state.training_launch_failed("spawn failed: No such file or directory (os error 2)");
+        assert_eq!(
+            state.training_status(),
+            TrainingStatus::Failed(
+                "train_tcn failed to launch: spawn failed: No such file or directory (os error 2)"
+            ),
+        );
+    }
+
+    /// U5 (bug-log `#285`, `#187`: the refusing path writes nothing) — ending a training run
+    /// with none held records nothing, from no end and from a recorded one.
+    #[test]
+    fn ending_a_training_run_with_none_held_records_nothing() {
+        let mut state = LabState::default();
+        state.end_training_run(ActivityOutcome::Success);
+        assert_eq!(
+            state.training_status(),
+            TrainingStatus::Idle,
+            "an end with no run held and no end recorded leaves Idle"
+        );
+        state.training_launch_failed("x");
+        state.end_training_run(ActivityOutcome::Cancelled);
+        assert_eq!(
+            state.training_status(),
+            TrainingStatus::Failed("train_tcn failed to launch: x"),
+            "an end with no run held leaves the recorded end"
+        );
     }
 
     /// T-D-4 — `toggle_compare` is idempotent: adding then removing an id

@@ -21,12 +21,16 @@
 //!   binary runs: a tick by the run's cumulative row count, `Cancelled` at a Cancel, and the
 //!   end by the exit status (`training_exit_outcome`: 0 → `Success`, non-zero →
 //!   `Failed("train_tcn exited with code <n>")`), one End per run;
-//! - `ui::state::update`, whose `TrainingExited` arm clears `training_inflight`;
+//! - `ui::state::update`, whose `TrainingExited` arm clears `training_inflight` and, since
+//!   bug-log `#285`, records the run's end for the Train panel's status strip
+//!   (`LabState::end_training_run`: only the first end of a held run);
 //! - and, since bug-log `#283`, a launch that fails (L1: the production spawn of a missing
 //!   binary, whose `Err` arm ends the activity it started through
 //!   `ui::lab::training_activity::end_failed_launch`) and one with no runtime (L2), beside the
 //!   launch that spawns (L0);
-//! - and, at the source level (W1), the binary's two calls into `TrainingActivity`.
+//! - and, at the source level (W1), the binary's two calls into `TrainingActivity`; since
+//!   bug-log `#285` (W2), its launch `Err` arm's first statement,
+//!   `LabState::training_launch_failed`.
 //!
 //! ## The stub children
 //!
@@ -55,15 +59,21 @@
 //! | A4 `an_exit_then_a_cancel_ends_the_training_activity_once` | A3 in the other order | `[End(Failed(code 1))]`, then `[]` |
 //! | A5 `a_training_activity_that_has_ended_emits_nothing_more` | exit 0, then Cancel, exit 1, a refresh | `[End(Success)]`, then `[]` three times (`#187`) |
 //! | A6 `training_run_activity_ticks_with_the_runs_cumulative_row_count` | refreshes of 2, 3, 0 rows; exit; a second run, 1 row | `Tick(2)`, `Tick(5)`, `[]`, `End(Success)`; the second run `Tick(1)` |
-//! | E1 `a_child_that_exits_zero_posts_its_exit_last_and_ends_its_run_success` | stub `"0"`, relayed and replayed as the binary does | the marker line, `TrainingExited(0)` last, `training_inflight` cleared, `[End(Success)]` |
-//! | E2 `a_child_that_exits_one_posts_its_exit_last_and_ends_its_run_failed` | E1 with `"1"` (only the mode differs) | as E1, `TrainingExited(1)`, `[End(Failed(code 1))]` |
-//! | E3 `the_production_spawn_posts_its_childs_exit_after_its_stderr` | `spawn_training_run` (`#190` wiring) | libtest's `Unrecognized option` line before `TrainingExited(101)`, last; `[End(Failed(code 101))]` |
+//! | E1 `a_child_that_exits_zero_posts_its_exit_last_and_ends_its_run_success` | stub `"0"`, relayed and replayed as the binary does | the marker line, `TrainingExited(0)` last, `training_inflight` cleared, `[End(Success)]`; since `#285` the strip is `strip_for` of that End, `Done` |
+//! | E2 `a_child_that_exits_one_posts_its_exit_last_and_ends_its_run_failed` | E1 with `"1"` (only the mode differs) | as E1, `TrainingExited(1)`, `[End(Failed(code 1))]`; the strip `Failed("train_tcn exited with code 1")` (`#285`) |
+//! | E3 `the_production_spawn_posts_its_childs_exit_after_its_stderr` | `spawn_training_run` (`#190` wiring) | libtest's `Unrecognized option` line before `TrainingExited(101)`, last; `[End(Failed(code 101))]`; the strip `Failed("train_tcn exited with code 101")`, the PRODUCTION spawn's exit through the production arm (`#285`) |
 //! | K1 `dropping_the_training_handle_kills_the_child_and_posts_no_exit` | stub `"hold"`; the handle dropped | the channel closes with no `Exited` (`#187`) |
 //! | K2 `a_held_child_that_exits_posts_its_exit_last` | stub `"hold"`; its stdin dropped (K1's twin) | the marker, then `Exited(0)`, last |
 //! | L0 `a_training_launch_that_spawns_starts_its_activity_and_holds_it` | `spawn_training_run` of the libtest stub, then `hold` (L1's twin, only the binary differs; L2's twin, only the runtime differs) | `[Start(Training, <label>)]`; the hold ends nothing; the activity is held |
 //! | L1 `a_training_launch_that_cannot_spawn_ends_its_activity_failed_once` | `spawn_training_run` of `<tempdir>/train_tcn`, which does not exist (`#283`) | `Err`; `[Start(Training, "Train train_tcn · running"), End(Failed("train_tcn failed to launch: <that Err>"))]`, one End; then, the runtime, the result and the directory dropped, `[]` (`#187`) |
 //! | L2 `a_training_launch_without_a_runtime_starts_no_activity` | `spawn_training_run` with no runtime handle (`#283`) | `Err`; `[]` (`#187`: the refusal writes nothing) |
 //! | W1 `the_binary_drives_its_training_activity_through_the_ui_type` | `bin/cockpit_live.rs`'s source | `observe(&msg)` once, straight-line to `update`; `hold(activity_handle)` once; no handle of its own |
+//! | S1 `a_cancel_then_a_late_exit_leave_the_training_status_cancelled` (`#285`; A3 at the panel) | stub `"hold"` held by a `Cockpit::new()`, the test's own activity held; `TrainingCancelPressed`, then `TrainingExited(1)`, each replayed as the binary does | before: `Running`; after the Cancel: `[End(Cancelled)]` and the strip `strip_for(Cancelled)`; after the late exit: `[]`, the strip still `Cancelled` (not `Failed`), no run held |
+//! | S2 `an_exit_then_a_cancel_leave_the_training_status_of_the_exit` (`#285`; S1's twin, only the order differs; A4 at the panel) | the same, exit 1 then Cancel | after the exit: `[End(Failed(code 1))]`, the strip `Failed("train_tcn exited with code 1")`; after the Cancel: `[]`, the strip unchanged |
+//! | S3 `an_exit_or_a_cancel_with_no_run_held_leaves_the_training_status_idle` (`#285`, `#187`) | `Cockpit::new()`, no child; the production `update` of `TrainingExited(1)`, then `TrainingCancelPressed` | `Idle` after each |
+//! | S4 `a_held_run_says_training_and_its_end_replaces_the_last_status` (`#285`, the reset rule) | two `"hold"` stubs on one runtime: the first held, then exit 1; the second held (as the binary's `Ok` arm leaves it), then exit 0 | `Failed("train_tcn exited with code 1")`; holding the second, `Running`; after its end, `Done` |
+//! | L3 `a_training_launch_that_cannot_spawn_sets_the_status_to_its_activitys_reason` (`#285`; L1's twin at the panel) | L1's launch (`HARNESS:` its `Err` and its last event `Failed(reason)`, L1's subject), then `training_launch_failed(&error)` on a fresh cockpit, the binary's `Err` arm's first statement (W2) | before: `Idle`; after: `Failed(reason)`, the tape's own reason |
+//! | W2 `the_binary_records_a_refused_training_launch_for_the_status_strip` (`#285`) | `bin/cockpit_live.rs`'s source (`production_flat`, W1's flattening) | `spawn_training_run(` once; `training_launch_failed(` once; `Err(e)=>{self.cockpit.lab_state.training_launch_failed(&e);` once, at the first `Err(e)=>{` after the spawn call |
 //! | `stub_child_is_rejected_by_libtest` | — | the 101 E3 relies on, measured on each leg |
 //! | `training_stub::training_stub_child` (`#[ignore]`) | — | the stub child |
 //!
@@ -80,12 +90,13 @@
 //!
 //! ## Windows
 //!
-//! No test item here has an OS cfg; `scripts/ci_test_target_counts.py` declares 17 on both
-//! legs. L0 spawns the libtest stub (as E3 does), L1 attempts a spawn the OS refuses (neither
-//! `train_tcn` nor `train_tcn.exe` exists in a fresh temporary directory; its OS text is never a
-//! literal), and L2 spawns nothing. E1-E3, K1 and K2 run real children there (`std::process::exit`, `std::io::pipe`,
-//! `TerminateProcess`): REASONED portable; that they pass there is measured only by a red one
-//! writing an annotation (run logs are 403).
+//! No test item here has an OS cfg; `scripts/ci_test_target_counts.py` declares 23 on both
+//! legs (17 before bug-log `#285`). L0 spawns the libtest stub (as E3 does), L1 and L3 attempt
+//! a spawn the OS refuses (neither `train_tcn` nor `train_tcn.exe` exists in a fresh temporary
+//! directory; its OS text is never a literal), and L2 spawns nothing. E1-E3, K1, K2, S1, S2
+//! and S4 run real children there (`std::process::exit`, `std::io::pipe`, `TerminateProcess`):
+//! REASONED portable; that they pass there is measured only by a red one writing an
+//! annotation (run logs are 403).
 //!
 //! ## `live` gate
 //!
@@ -155,7 +166,7 @@
 //! |---|---|---|---|
 //! | T283-P1 | `spawn_training_run`, the spawn's `Err` arm | `end_failed_launch(failed, &e);` → `drop(failed);` | L1, T5 (w5 stays green: it reads no bus) |
 //! | T283-P2 | `end_failed_launch` | `end_activity(launch, ActivityOutcome::Failed(reason));` → `…(launch, ActivityOutcome::Cancelled);` | L1, T5 |
-//! | T283-P3 | `strings.rs` | `format!("train_tcn failed to launch: {error}")` → `format!("{error}")` | L1 (T5 stays green: the reason is not drawn) |
+//! | T283-P3 | `strings.rs` | `format!("train_tcn failed to launch: {error}")` → `format!("{error}")` | L1 (T5 stays green: the status bar does not draw the reason; see the `#285` note below) |
 //! | T283-P4 | `spawn_training_run`, the runtime check | `let Some(handle) = rt_handle else {` → the same, then a `Training` `Start` dropped at once | L2 |
 //! | T283-P5 | `spawn_training_run`, the spawn's `Ok` arm | `Ok(training) => Ok((training, activity_handle)),` → the handle ended through `end_failed_launch(h, "")` and `None` returned | L0, A1-A4, E3, w1, T6 |
 //! | T283-H1 | T5 | `let failed = shot(launched(missing));` → `…launched(PathBuf::from(SPAWNABLE))…` | T5 |
@@ -169,10 +180,69 @@
 //! | T263-H2 (re-run) | `training_exit_render.rs`, STATUS | `top: H - BAR_H` → `top: H` | T4, T1, T5 |
 //! | T263-H4 (re-run) | `training_exit_render.rs`, CONTROLS | `Band { top: CONTROLS_TOP, rows: CONTROLS_ROWS }` → `Band { top: LOG_TOP, rows: LOG_ROWS }` | T4, T3, T1, T2, T6 |
 //!
+//! Since bug-log `#285` (re-run 2026-12-12 under `#285`'s run (i)): T283-P3 also reds the lib's
+//! U4 and U5 and w5 (`spawn_failure_surfaces_toast`'s strip clause); T5 and T8 stay green (the
+//! strip draws the changed reason, still red and still unlike X1's). T283-P1 (the drop ends
+//! the activity `Success`) and T283-P2 (→ `Cancelled`) also red L3, at its `HARNESS:` (the
+//! last event is not `Failed`); T8 stays green under both (the render copies the binary's
+//! first statement, which does not read the bus). All three observed as declared.
+//!
 //! Not pinned (recorded): the OS part of the spawn error (pinned only as the `Err` the same call
 //! returned); a fallible step added later between the `Start` and the spawn's `match` (no test
 //! can drive a step that does not exist; the comment at the `match` names the hazard); a panic
 //! inside the launch (ADR-0042 D1.3's own branch).
+//!
+//! ## T-T4 falsification probe table (bug-log `#285`)
+//!
+//! Same protocol as `#263`'s (each OLD counted once in its file with Python `str.count` and
+//! `grep -cF` first; each run showed one `Compiling ui`). Run (i) is `cargo test -p ui --lib
+//! --test training_exit_render --test activity_tape_training_run --test
+//! cockpit_training_pressed_wiring --test training_log_state_gating --test panel_snapshots
+//! --no-fail-fast -- --test-threads=4`; T285-P6 adds `--test activity_tape_lab_run --test
+//! forward_launch_config --test lab_run_mirror_keying --test lab_run_request_guard --test
+//! session_log_replays_66_a4`, whose source pins stayed green. U1-U5 are the lib's
+//! `lab::state::tests`, w5 is the wiring test `spawn_failure_surfaces_toast`, T1-T8 are
+//! `training_exit_render.rs`'s. The red column is what was OBSERVED on 2026-12-12 (each probe
+//! restored byte-identical), every set as the design declared it; the bug-log's `#285` entry
+//! holds both. The H rows are described, not quoted, so each OLD stays once in its file.
+//!
+//! | probe | where | OLD → NEW | red |
+//! |---|---|---|---|
+//! | T285-P1 (HEAD's view) | `screens/lab.rs`, the strip | `let status = model.lab_state.training_status();` → `let status = if inflight { TrainingStatus::Running } else { TrainingStatus::Idle };` | T1, T2, T7, T8 (every strip clause); every event and lib test green |
+//! | T285-P2 (HEAD's exit arm) | `state.rs`, `TrainingExited` | `.end_training_run(crate::lab::trainer::training_exit_outcome(status));` → `.training_inflight = None;` then `let _ = status;` | E1, E2, E3, S2, S4, T1, T2; S1, T7 and T8 green |
+//! | T285-P3 (HEAD's Cancel arm) | `state.rs`, `TrainingCancelPressed` | `.end_training_run(trading_core::ActivityOutcome::Cancelled);` → `.training_inflight = None;` | S1, T7; S2 green |
+//! | T285-P4 (no first-end guard) | `end_training_run` | `if self.training_inflight.take().is_some() {` → the same with `\|\| true` | U5, S1, S2, S3, T7 (C's strip red, 78 px) |
+//! | T285-P5 (an end beats a held run) | `training_status` | `if held {` → `if held && last.is_none() {` | U1, S4 |
+//! | T285-P6 (the binary records nothing) | `cockpit_live.rs`, the launch `Err` arm | `self.cockpit.lab_state.training_launch_failed(&e);` → `let _ = &e;` | W2 only |
+//! | T285-P7 (the reason not drawn) | `fmt_training_status_failed` | `TRAINING_STATUS_FAILED_FMT.replace("{}", reason)` → `…replace("{}", &reason[..0])` | U3, T1 (X1's strip `DOWN_500` 26), T8 (L1's 26; X1 and L1 alike) |
+//! | T285-P8 (Done drawn red) | the strip's colour | Done → `DOWN_500` | T2 only (`DOWN_500` 17, `FG_2` 0) |
+//! | T285-P9 (Failed drawn as Running's colour) | the strip's colour | Failed → `accent` | T1, T8 (`DOWN_500` 0; `ACCENT` 112 and 262) |
+//! | T285-P10 (a launch reason unlike the activity's) | `training_launch_failed` | `crate::strings::fmt_training_launch_failed_reason(error),` → `error.to_owned(),` | U4, U5, L3, w5; T8 green |
+//! | T285-P11 (Cancelled reads "Idle") | `TrainingStatus::text` | Cancelled → `TRAINING_STATUS_IDLE` | U3, T7 (C's strip = E's) |
+//! | T285-P12 (Done drawn as Idle's colour) | the strip's colour | Done → `fg3` | T2 only (`FG_2` 0) |
+//! | T285-P13 (Cancelled drawn as Running's colour) | the strip's colour | Running's arm also takes Cancelled | T7 only (`ACCENT` 34) |
+//! | T285-P14 (Cancelled drawn as Done's colour) | the strip's colour | Done's arm also takes Cancelled | T7 only (`FG_2` 25) |
+//! | T285-H1 | `training_exit_render.rs`, STRIP | the band moved onto the button row's top | T1, T2, T4 (E's strip `ACCENT` 889, `FG_2` 13, the partition), T7, T8; T3 green |
+//! | T285-H2 | the C frame | its Cancel message deleted | T7 only (C's strip `DOWN_500` 78) |
+//! | T285-H3 | `launched`'s `Err` branch | the binary's first statement replaced by a discard | T8 only (L1's strip `DOWN_500` 0); T5 green |
+//! | T285-H4 | BUTTONS | the band moved onto the strip's top | T1, T2, T7, T8 (their button-row identity), T4 (E's `ACCENT` 356, the partition); T3 green (R's clay ≥ 50) |
+//! | T285-H5 | this file, `strip_for` | `Success` mapped to `Idle` | E1 only |
+//! | T285-H6 | the wiring copy's `Err` arm | its recording call replaced by a discard | w5 only |
+//! | T285-H7 | HEADER | zero rows | T4 only (E's header `ACCENT` 0, the partition); T1, T2, T7, T8 green |
+//! | T285-R1 (the review's R1: the filing's "clear at the next Train") | `state.rs`, `TrainingPressed`, and `lab/state.rs` | a `clear_training_end` method added beside `training_launch_failed` and called at the end of the arm (two edits) | w5, T8 (L1's strip `DOWN_500` 0: the press reaches the arm in both); everything else green |
+//!
+//! Not pinned (recorded): "a held run beats an earlier end" at the pixel layer (no frame holds
+//! a second run; U1 and S4 pin it); the exact reason text at the pixel layer (U3 and L3 pin
+//! it); Done's exact token beyond "`FG_2`-window pixels present, not red, not `ACCENT`";
+//! Cancelled's exact token beyond "not `DOWN_500`, not `ACCENT`, not `FG_2`"; Failed's exact
+//! token beyond "red" (the render target's `down` counts within ±24 of `DOWN_500`, which also
+//! takes `DOWN_400`; the review's R3); the binary's call position beyond W2's "first statement
+//! of the first `Err` arm after the spawn".
+//!
+//! After the review round (2026-12-13), with the wiring sim and the render target's `launched`
+//! sending the press through `update` after the copied intercept: T285-R1 was added, and every
+//! probe whose region or declared set names w5 or T8 was re-run (T285-P1, P7, P9, P10, H1, H3,
+//! H4, H6 and T283-P1, P2, P3); each observed as declared, restored byte-identical.
 
 #![cfg(feature = "live")]
 #![allow(clippy::unwrap_used, clippy::expect_used)]
@@ -196,6 +266,7 @@ use trading_core::views::TrainingEventRow;
 use training_stub::{
     STUB_LABEL, STUB_MARKER, StubRun, drain_items, drain_messages, exit_with, spawn_stub,
 };
+use ui::lab::state::TrainingStatus;
 use ui::lab::trainer::{
     TrainingConfig, TrainingHandle, TrainingOutput, cancellation_pair, spawn_training_run,
 };
@@ -250,6 +321,16 @@ fn ph(ev: &ActivityEvent) -> Ph {
         ActivityPhase::End(ActivityOutcome::Success) => Ph::Success,
         ActivityPhase::End(ActivityOutcome::Failed(r)) => Ph::Failed(r.clone()),
         ActivityPhase::End(ActivityOutcome::Cancelled) => Ph::Cancelled,
+    }
+}
+
+/// The status strip a run's End leaves (bug-log `#285`): the panel says how the tape ended.
+fn strip_for(end: &Ph) -> TrainingStatus<'_> {
+    match end {
+        Ph::Success => TrainingStatus::Done,
+        Ph::Failed(reason) => TrainingStatus::Failed(reason),
+        Ph::Cancelled => TrainingStatus::Cancelled,
+        other => panic!("HARNESS: {other:?} is not an End"),
     }
 }
 
@@ -642,6 +723,14 @@ fn exits_case(mode: &str, code: i32, outcome: &Ph, what: &str) {
         cockpit.lab_state.training_inflight.is_none(),
         "the replayed exit cleared training_inflight".to_owned(),
     );
+    let status = cockpit.lab_state.training_status();
+    k.check(
+        status == strip_for(outcome),
+        format!(
+            "the Train strip says how the run ended (bug-log #285): {status:?}, want {:?}",
+            strip_for(outcome)
+        ),
+    );
     let ended = tape.drain();
     k.check(
         ended == [outcome.clone()],
@@ -713,6 +802,14 @@ fn the_production_spawn_posts_its_childs_exit_after_its_stderr() {
         cockpit.lab_state.training_inflight.is_none(),
         "the replayed exit cleared training_inflight".to_owned(),
     );
+    let status = cockpit.lab_state.training_status();
+    k.check(
+        status == TrainingStatus::Failed("train_tcn exited with code 101"),
+        format!(
+            "the Train strip says the production spawn's exit failed, with its reason (bug-log \
+             #285): {status:?}"
+        ),
+    );
     let ended = tape.drain();
     k.check(
         ended == [Ph::Failed("train_tcn exited with code 101".to_owned())],
@@ -723,6 +820,186 @@ fn the_production_spawn_posts_its_childs_exit_after_its_stderr() {
         "the exit released the activity".to_owned(),
     );
     k.assert("E3 (bug-log #263): the production spawn posts its child's exit after its stderr");
+}
+
+// ── S — the Train panel's status strip (bug-log `#285`) ──────────────────────────
+
+/// The status the cockpit's Train strip would draw, for a clause's text.
+fn status_of(cockpit: &Cockpit) -> TrainingStatus<'_> {
+    cockpit.lab_state.training_status()
+}
+
+/// S1 and S2's run: a held `"hold"` child on its own runtime, the test's own `Training`
+/// activity held, and a cockpit holding the run's handle; each [`HeldRun::step`] replays one
+/// message as the binary does and returns what the tape received.
+struct HeldRun {
+    rt: tokio::runtime::Runtime,
+    stdin: std::io::PipeWriter,
+    rx: std::sync::mpsc::Receiver<TrainingOutput>,
+    act: TrainingActivity,
+    cockpit: Cockpit,
+    tape: Tape,
+}
+
+impl HeldRun {
+    /// Spawn the stub child in `"hold"`, hold the test's own activity (`HARNESS:` its Start),
+    /// and give the cockpit the run's handle, as the binary's `TrainingPressed` leaves it.
+    fn new(k: &mut Clauses) -> Self {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let mut tape = Tape::new();
+        let StubRun { handle, rx, stdin } = spawn_stub(&rt, "hold");
+        let mut act = TrainingActivity::default();
+        act.hold(tape.start());
+        check_own_start(k, &tape.drain(), "after the hold");
+        let mut cockpit = Cockpit::new();
+        cockpit.lab_state.training_inflight = Some(handle);
+        Self {
+            rt,
+            stdin,
+            rx,
+            act,
+            cockpit,
+            tape,
+        }
+    }
+
+    /// Replay one message as the binary does; return what the tape received.
+    fn step(&mut self, msg: Message) -> Vec<Ph> {
+        replay(&mut self.act, &mut self.cockpit, &[msg]);
+        self.tape.drain()
+    }
+
+    /// The child's stdin, the channel and the runtime go last, after every clause.
+    fn finish(self) {
+        drop(self.stdin);
+        drop(self.rx);
+        drop(self.rt);
+    }
+}
+
+/// S1 (bug-log `#285`; A3 at the panel) — a Cancel ends a held run `Cancelled` on the Train
+/// strip, and the exit a child that had already exited relays after it (bug-log `#263`'s
+/// residual) finds no run held: the strip stays `Cancelled`, not `Failed`.
+#[test]
+fn a_cancel_then_a_late_exit_leave_the_training_status_cancelled() {
+    let mut k = Clauses::default();
+    let mut run = HeldRun::new(&mut k);
+    let before = status_of(&run.cockpit);
+    k.check(
+        before == TrainingStatus::Running,
+        format!("a held run says Training: {before:?}"),
+    );
+    let cancelled = run.step(Message::TrainingCancelPressed);
+    k.check(
+        cancelled == [Ph::Cancelled],
+        format!("the Cancel ends [End(Cancelled)]: {cancelled:?}"),
+    );
+    let after_cancel = status_of(&run.cockpit);
+    k.check(
+        after_cancel == strip_for(&Ph::Cancelled),
+        format!("the Train strip says the tape's end after the Cancel: {after_cancel:?}"),
+    );
+    let late = run.step(Message::TrainingExited(exit_with(1)));
+    k.check(
+        late.is_empty(),
+        format!("the late exit ends nothing on the tape: {late:?}"),
+    );
+    let after_exit = status_of(&run.cockpit);
+    k.check(
+        after_exit == TrainingStatus::Cancelled,
+        format!("the late exit leaves the strip Cancelled, not Failed: {after_exit:?}"),
+    );
+    k.check(
+        run.cockpit.lab_state.training_inflight.is_none(),
+        "no run is held at the end".to_owned(),
+    );
+    run.finish();
+    k.assert("S1 (bug-log #285): a Cancel then a late exit leave the Train strip Cancelled");
+}
+
+/// S2 (bug-log `#285`; S1's twin, only the order differs; A4 at the panel) — an exit ends a
+/// held run `Failed` with its reason on the Train strip, and a later Cancel leaves it so.
+#[test]
+fn an_exit_then_a_cancel_leave_the_training_status_of_the_exit() {
+    let mut k = Clauses::default();
+    let mut run = HeldRun::new(&mut k);
+    let ended = run.step(Message::TrainingExited(exit_with(1)));
+    k.check(
+        ended == [Ph::Failed("train_tcn exited with code 1".to_owned())],
+        format!("exit 1 ends [End(Failed(\"train_tcn exited with code 1\"))]: {ended:?}"),
+    );
+    let after_exit = status_of(&run.cockpit);
+    k.check(
+        after_exit == TrainingStatus::Failed("train_tcn exited with code 1"),
+        format!("the Train strip says the exit failed, with its reason: {after_exit:?}"),
+    );
+    let later = run.step(Message::TrainingCancelPressed);
+    k.check(
+        later.is_empty(),
+        format!("a later Cancel ends nothing on the tape: {later:?}"),
+    );
+    let after_cancel = status_of(&run.cockpit);
+    k.check(
+        after_cancel == TrainingStatus::Failed("train_tcn exited with code 1"),
+        format!("a later Cancel leaves the strip as the exit left it: {after_cancel:?}"),
+    );
+    run.finish();
+    k.assert("S2 (bug-log #285): an exit then a Cancel leave the Train strip as the exit left it");
+}
+
+/// S3 (bug-log `#285`, `#187`: the refusing path writes nothing) — an exit or a Cancel with no
+/// run held records nothing: the strip stays `Idle`.
+#[test]
+fn an_exit_or_a_cancel_with_no_run_held_leaves_the_training_status_idle() {
+    let mut k = Clauses::default();
+    let mut c = Cockpit::new();
+    update(&mut c, Message::TrainingExited(exit_with(1)));
+    let after_exit = status_of(&c);
+    k.check(
+        after_exit == TrainingStatus::Idle,
+        format!("an exit with no run held leaves the strip Idle: {after_exit:?}"),
+    );
+    update(&mut c, Message::TrainingCancelPressed);
+    let after_cancel = status_of(&c);
+    k.check(
+        after_cancel == TrainingStatus::Idle,
+        format!("a Cancel with no run held leaves the strip Idle: {after_cancel:?}"),
+    );
+    k.assert("S3 (bug-log #285): an exit or a Cancel with no run held leaves the Train strip Idle");
+}
+
+/// S4 (bug-log `#285`, the reset rule) — a held run says Training whatever the last run's end,
+/// and its own end replaces that end. Two `"hold"` children on one runtime: the first ends by
+/// exit 1, the second is held (as the binary's `Ok` arm leaves it), then ends by exit 0.
+#[test]
+fn a_held_run_says_training_and_its_end_replaces_the_last_status() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let mut k = Clauses::default();
+    let mut c = Cockpit::new();
+    let first = spawn_stub(&rt, "hold");
+    c.lab_state.training_inflight = Some(first.handle);
+    update(&mut c, Message::TrainingExited(exit_with(1)));
+    let after_first = status_of(&c);
+    k.check(
+        after_first == TrainingStatus::Failed("train_tcn exited with code 1"),
+        format!("the first run's end: {after_first:?}"),
+    );
+    let second = spawn_stub(&rt, "hold");
+    c.lab_state.training_inflight = Some(second.handle);
+    let holding = status_of(&c);
+    k.check(
+        holding == TrainingStatus::Running,
+        format!("holding the second run says Training, not the first run's end: {holding:?}"),
+    );
+    update(&mut c, Message::TrainingExited(exit_with(0)));
+    let after_second = status_of(&c);
+    k.check(
+        after_second == TrainingStatus::Done,
+        format!("the second run's end replaces the first's: {after_second:?}"),
+    );
+    drop((first.stdin, first.rx, second.stdin, second.rx));
+    drop(rt);
+    k.assert("S4 (bug-log #285): a held run says Training and its end replaces the last run's end");
 }
 
 // ── K — the kill switch ──────────────────────────────────────────────────────────
@@ -918,26 +1195,62 @@ fn a_training_launch_without_a_runtime_starts_no_activity() {
     k.assert("L2 (bug-log #283): a Training launch without a runtime starts no activity");
 }
 
-// ── W1 — the binary's wiring ─────────────────────────────────────────────────────
+/// L3 (bug-log `#285`; L1's twin at the panel) — the reason a refused launch's Train strip
+/// draws is the reason its `Training` activity ended with: L1's launch (`HARNESS:` its `Err`
+/// and its last event, `Failed`, L1's subject), then the binary's `Err` arm's first statement
+/// (pinned there by W2) on a fresh cockpit.
+#[test]
+fn a_training_launch_that_cannot_spawn_sets_the_status_to_its_activitys_reason() {
+    let rt = tokio::runtime::Runtime::new().unwrap();
+    let dir = tempfile::tempdir().expect("HARNESS: a fresh temporary directory");
+    let missing = dir.path().join("train_tcn");
+    assert!(
+        !missing.exists(),
+        "HARNESS: {} must not exist",
+        missing.display()
+    );
+    let cfg = TrainingConfig {
+        binary_path: missing,
+        ..stub_training_config()
+    };
+    let mut tape = Tape::new();
+    let mut k = Clauses::default();
+    let (launched, events) = launch(Some(&rt), &mut tape, &cfg);
+    let Err(error) = launched else {
+        panic!("HARNESS: a launch of a missing binary returns Err")
+    };
+    let Some(Ph::Failed(reason)) = events.last() else {
+        panic!("HARNESS: the launch's last event is its Failed End (L1's subject); got {events:?}")
+    };
+    let mut c = Cockpit::new();
+    let before = status_of(&c);
+    k.check(
+        before == TrainingStatus::Idle,
+        format!("before the binary's statement the strip is Idle: {before:?}"),
+    );
+    c.lab_state.training_launch_failed(&error);
+    let after = status_of(&c);
+    k.check(
+        after == TrainingStatus::Failed(reason),
+        format!("the strip's reason is the activity's {reason:?}: {after:?}"),
+    );
+    drop(rt);
+    drop(dir);
+    k.assert(
+        "L3 (bug-log #285): a Training launch that cannot spawn sets the Train strip to its \
+         activity's reason",
+    );
+}
+
+// ── W1, W2 — the binary's wiring ─────────────────────────────────────────────────
 
 /// The binary's source. Reading it makes the file a build input of this target.
 const COCKPIT_LIVE_SRC: &str = include_str!("../src/bin/cockpit_live.rs");
 
-/// W1 — the binary drives its `Training` activity through `ui::lab::training_activity` (bug-log
-/// `#263`, `#190` wiring): `training_activity.observe(&msg)` once, with nothing but
-/// straight-line code (no `{`, `}` or `return`) between it and `ui::live::update_and_dispatch_explain(`,
-/// so it is reached by every message the bug-log `#279` door admits (all but a `LabRunRequested`
-/// while a Lab run is in flight, which this observer ignores; `lab_run_request_guard.rs` W1 pins
-/// that the door is `update`'s only early return before the observers; a count alone would stay
-/// green with the call moved into a branch); `training_activity.hold(activity_handle)` once; and
-/// no `training_activity_handle`,
-/// no `ActivityHandle` and no `r#` (a raw identifier could spell either past a substring
-/// match). The straight-line clause names nothing of `#224`'s W1 needle, so the two guards are
-/// independent. `#224`'s recipe: comments and literals blanked by `source_guard::code_only`,
-/// flattened whitespace-free with each byte tagged by its source line, cut at its one
-/// `mod tests {`.
-#[test]
-fn the_binary_drives_its_training_activity_through_the_ui_type() {
+/// The binary's production code, flattened (`#224`'s recipe): comments and literals blanked by
+/// `source_guard::code_only`, whitespace removed, each byte tagged by its source line, cut at
+/// its one `mod tests {` (`HARNESS:`). Returns the text before the cut and the line tags.
+fn production_flat() -> (String, Vec<usize>) {
     let code = source_guard::code_only(COCKPIT_LIVE_SRC);
     let mut flat = String::new();
     let mut line_of: Vec<usize> = Vec::new();
@@ -954,7 +1267,27 @@ fn the_binary_drives_its_training_activity_through_the_ui_type() {
         "HARNESS: cockpit_live.rs must hold exactly one `mod tests {{`, at line(s) {:?}",
         cuts.iter().map(|&i| line_of[i]).collect::<Vec<_>>()
     );
-    let production = &flat[..cuts[0]];
+    flat.truncate(cuts[0]);
+    (flat, line_of)
+}
+
+/// W1 — the binary drives its `Training` activity through `ui::lab::training_activity` (bug-log
+/// `#263`, `#190` wiring): `training_activity.observe(&msg)` once, with nothing but
+/// straight-line code (no `{`, `}` or `return`) between it and `ui::live::update_and_dispatch_explain(`,
+/// so it is reached by every message the bug-log `#279` door admits (all but a `LabRunRequested`
+/// while a Lab run is in flight, which this observer ignores; `lab_run_request_guard.rs` W1 pins
+/// that the door is `update`'s only early return before the observers; a count alone would stay
+/// green with the call moved into a branch); `training_activity.hold(activity_handle)` once; and
+/// no `training_activity_handle`,
+/// no `ActivityHandle` and no `r#` (a raw identifier could spell either past a substring
+/// match). The straight-line clause names nothing of `#224`'s W1 needle, so the two guards are
+/// independent. `#224`'s recipe: comments and literals blanked by `source_guard::code_only`,
+/// flattened whitespace-free with each byte tagged by its source line, cut at its one
+/// `mod tests {`.
+#[test]
+fn the_binary_drives_its_training_activity_through_the_ui_type() {
+    let (flat, line_of) = production_flat();
+    let production = flat.as_str();
     let lines_of = |needle: &str| -> Vec<usize> {
         production
             .match_indices(needle)
@@ -1004,6 +1337,53 @@ fn the_binary_drives_its_training_activity_through_the_ui_type() {
          ui::lab::training_activity::TrainingActivity (hold on TrainingPressed, observe(&msg) \
          once per message the #279 door admits, straight-line before update), not hold or end a \
          handle itself, where no test can see it",
+    );
+}
+
+/// W2 (bug-log `#285`, `#190` wiring) — the binary records a launch the OS refused for the
+/// Train panel's status strip: `training_launch_failed(` once in its production code, as the
+/// FIRST statement of the first `Err(e) => {` after its one `spawn_training_run(` call (the
+/// launch's `Err` arm, where its Danger toast is queued). L3 pins what the call records.
+#[test]
+fn the_binary_records_a_refused_training_launch_for_the_status_strip() {
+    let (flat, line_of) = production_flat();
+    let production = flat.as_str();
+    let lines_of = |needle: &str| -> Vec<usize> {
+        production
+            .match_indices(needle)
+            .map(|(i, _)| line_of[i])
+            .collect()
+    };
+    let spawn = "spawn_training_run(";
+    let arm = "Err(e)=>{";
+    let first_statement = "Err(e)=>{self.cockpit.lab_state.training_launch_failed(&e);";
+    let mut k = Clauses::default();
+    for needle in [spawn, "training_launch_failed(", first_statement] {
+        let hits = lines_of(needle);
+        k.check(
+            hits.len() == 1,
+            format!(
+                "`{needle}` {} time(s) at line(s) {hits:?}, want 1",
+                hits.len()
+            ),
+        );
+    }
+    let launch_arm = production
+        .find(spawn)
+        .and_then(|at| production[at..].find(arm).map(|off| at + off));
+    let recorded = production.find(first_statement);
+    k.check(
+        launch_arm.is_some() && launch_arm == recorded,
+        format!(
+            "the first `{arm}` after `{spawn}` (line {:?}) is the arm whose first statement \
+             records the refused launch (line {:?})",
+            launch_arm.map(|i| line_of[i]),
+            recorded.map(|i| line_of[i])
+        ),
+    );
+    k.assert(
+        "W2 (bug-log #285): cockpit_live.rs must record a refused training launch for the \
+         Train strip as its launch Err arm's first statement",
     );
 }
 

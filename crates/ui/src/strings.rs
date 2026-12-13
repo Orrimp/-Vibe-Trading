@@ -306,21 +306,23 @@ pub fn fmt_lab_run_activity_label(strategy: &str, symbol: &str, window: &str) ->
 pub const ACTIVITY_KIND_TRAINING_LABEL: &str = "Training";
 
 /// The `Training` activity's `Failed` reason when `train_tcn` exits with a non-zero code
-/// (bug-log `#263`; `lab::trainer::training_exit_outcome`). Not drawn: the tape draws the
-/// kind label [`ACTIVITY_KIND_TRAINING_LABEL`].
+/// (bug-log `#263`; `lab::trainer::training_exit_outcome`). Drawn by the Train panel's
+/// status strip as "Failed: <it>" (bug-log `#285`); the tape draws only the kind label
+/// [`ACTIVITY_KIND_TRAINING_LABEL`] (bug-log `#295`).
 #[must_use]
 pub fn fmt_training_exit_code_reason(code: i32) -> String {
     format!("train_tcn exited with code {code}")
 }
 
 /// The `Training` activity's `Failed` reason when `train_tcn` ends with no exit code: stopped
-/// by a signal, on Unix (bug-log `#263`).
+/// by a signal, on Unix (bug-log `#263`). Drawn as [`fmt_training_exit_code_reason`]'s is.
 pub const TRAINING_EXIT_SIGNAL_REASON: &str = "train_tcn was stopped by a signal";
 
 /// The `Training` activity's `Failed` reason when `train_tcn` cannot be launched (bug-log
 /// `#283`; `lab::training_activity::end_failed_launch`): the spawn error, which the binary's
-/// "Training failed to launch" toast also shows. Not drawn: the tape draws the kind label
-/// [`ACTIVITY_KIND_TRAINING_LABEL`].
+/// "Training failed to launch" toast also shows. Drawn by the Train panel's status strip as
+/// "Failed: <it>" (bug-log `#285`); the tape draws only the kind label
+/// [`ACTIVITY_KIND_TRAINING_LABEL`] (bug-log `#295`).
 #[must_use]
 pub fn fmt_training_launch_failed_reason(error: &str) -> String {
     format!("train_tcn failed to launch: {error}")
@@ -761,6 +763,8 @@ pub const TRAINING_STATUS_RUNNING: &str = "Training\u{2026}";
 
 /// Status strip — training in progress with epoch info (Tier 2 format string).
 /// Placeholder: `{}` = current epoch, `{}` = total epochs, `{}` = elapsed seconds.
+/// Tier 2, not drawn: nothing feeds the panel the epoch rows (bug-log `#284`); the strip draws
+/// [`TRAINING_STATUS_RUNNING`].
 pub const TRAINING_STATUS_TRAINING_FMT: &str = "Training (epoch {}/{}, t={}s)";
 
 /// Status strip — training cancelled.
@@ -771,7 +775,21 @@ pub const TRAINING_STATUS_FAILED_FMT: &str = "Failed: {}";
 
 /// Status strip — training completed successfully (format string).
 /// Placeholder: `{}` = short model revision SHA.
+/// Tier 2, not drawn: no model revision reaches the panel (bug-log `#284`); the strip draws
+/// [`TRAINING_STATUS_DONE`] (bug-log `#285`).
 pub const TRAINING_STATUS_DONE_FMT: &str = "Done: {}";
+
+/// Status strip — the last training run exited 0 (R3.5 Tier 1: "Done", without the model
+/// revision [`TRAINING_STATUS_DONE_FMT`] would need; bug-log `#285`).
+pub const TRAINING_STATUS_DONE: &str = "Done";
+
+/// Status strip — the last training run failed: [`TRAINING_STATUS_FAILED_FMT`] with `reason`,
+/// the reason its `Training` activity ended with (bug-log `#285`). It reads the registered
+/// constant, so the registry stays the strip's one source of the wording.
+#[must_use]
+pub fn fmt_training_status_failed(reason: &str) -> String {
+    TRAINING_STATUS_FAILED_FMT.replace("{}", reason)
+}
 
 /// Status strip — orphan run annotation, process still alive (Tier 2).
 /// Placeholder: `{}` = `run_id` short prefix.
@@ -2760,6 +2778,7 @@ pub fn all() -> &'static [(&'static str, &'static str)] {
         ("TRAINING_STATUS_CANCELLED", TRAINING_STATUS_CANCELLED),
         ("TRAINING_STATUS_FAILED_FMT", TRAINING_STATUS_FAILED_FMT),
         ("TRAINING_STATUS_DONE_FMT", TRAINING_STATUS_DONE_FMT),
+        ("TRAINING_STATUS_DONE", TRAINING_STATUS_DONE),
         ("ORPHAN_LIVE_FMT", ORPHAN_LIVE_FMT),
         ("ORPHAN_DEAD_FMT", ORPHAN_DEAD_FMT),
         ("TRAINING_LOG_EMPTY", TRAINING_LOG_EMPTY),

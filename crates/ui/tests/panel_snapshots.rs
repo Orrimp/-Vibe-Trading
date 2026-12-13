@@ -1913,11 +1913,7 @@ fn training_status_summary(c: &Cockpit, scenario: &str) -> String {
     out.push_str("panel: training_status_strip\n");
     out.push_str(&format!("scenario: {scenario}\n"));
     let inflight = c.lab_state.training_inflight.is_some();
-    let status = if inflight {
-        ui::strings::TRAINING_STATUS_RUNNING.to_string()
-    } else {
-        ui::strings::TRAINING_STATUS_IDLE.to_string()
-    };
+    let status = c.lab_state.training_status().text();
     out.push_str(&format!("inflight: {inflight}\n"));
     out.push_str(&format!("status_text: {status}\n"));
     out.push_str(&format!(
@@ -2094,11 +2090,7 @@ fn training_panel_summary(c: &Cockpit) -> String {
             "inflight: {}\n",
             if inflight { "true" } else { "false" }
         ));
-        let status = if inflight {
-            ui::strings::TRAINING_STATUS_RUNNING
-        } else {
-            ui::strings::TRAINING_STATUS_IDLE
-        };
+        let status = c.lab_state.training_status().text();
         out.push_str(&format!("status: {status}\n"));
         out.push_str(&format!("log_lines: {}\n", c.lab_state.training_log.len()));
         out.push_str(&format!(
