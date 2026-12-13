@@ -20,7 +20,10 @@
 //!   re-run, no plan, a newer bake-off on another coin, another crown, each scorecard
 //!   field, a scorecard on one side only, on neither side, no crown, and (two-sided)
 //!   the same bake-off re-run at another budget before its plan lands, against the
-//!   same re-run at the same budget, which still exports.
+//!   same re-run at the same budget, which still exports. A newer bake-off that
+//!   crowns a row is a forward launch (bug-log #244); E2's are refused, so each
+//!   still shows the old crowned plan (a `precondition:`) and is refused for its
+//!   own dimension, not because the plan is `Loading`.
 //! - E3 [`export_artifact_is_the_pair_on_screen_or_nothing`]: over every E1/E2 state,
 //!   the artifact exists exactly when the pair does; every exported file carries the
 //!   TRUST section and its "~1 in 5" note (the targets of the weak-evidence hint and
@@ -31,13 +34,16 @@
 //!   same state with the promotion cleared writes the file `export_artifact` names,
 //!   byte for byte, and toasts it once.
 //! - E5 `real_chain::the_real_crowned_chain_is_exportable_and_the_promoted_one_is_not`
-//!   (cfg `live`): the real launch → agent → adapter chain, as LR-213 builds it, on
+//!   (cfg `live`): the real launch → agent → adapter chain, as the binary runs it
+//!   since bug-log #244 (`update`, `ui::live::send_forward_launch` over a real
+//!   channel, the agent's plan for the config sent, the relay's mapping), on
 //!   two crowned arms (`v0.sma`, `v0.5.sma`): each crowned launch is exportable, and
 //!   each promoted launch is not, with the promotion pending or cleared. On the
 //!   `v0.5.sma` crown the cleared promotion matches the crown's coin and strategy, so
 //!   only the scorecard clause refuses it.
 //! - W1 [`promoted_copy_says_tuned_not_crowned`]: the promoted headline and caption
-//!   say "tuned", not "crowned strategy"; the loading line names no provenance.
+//!   say "tuned", not "crowned strategy"; the loading line names no provenance (every
+//!   launch shows it since bug-log #244).
 //!
 //! The pixel layer is LR-222 (`forward_plan_populated_render.rs::
 //! promoted_header_is_not_the_crowned_header_on_one_bakeoff`) and LR-223
@@ -50,13 +56,21 @@
 //!
 //! Every cockpit starts at `Cockpit::new()` and reaches its state through
 //! `ui::state::update`: `BakeoffRunCompleted`, `BakeoffRunRequested`,
-//! `ForwardPlanReceived`, `OpenTuneEditor`, `SweepRunRequested`,
-//! `SweepRunCompleted`, `PromoteSweptConfig` and `ExportPlan`. One field is written
-//! directly: `pending_forward_promotion = None` in E4's success side and E5 (c)/(d2),
-//! because the clear is binary-side (`cockpit_live.rs`, ADR-0070 § D6) and no
-//! message reaches it. The crowned plans E1-E4 land are
-//! `ui::fixtures::fake_forward_plan_crowned_by` (the plan a crowned launch carries,
-//! by construction); E5 runs the real chain instead.
+//! `ForwardPaperTradeStarted`, `ForwardPlanReceived`, `ForwardLaunchRefused`,
+//! `OpenTuneEditor`, `SweepRunRequested`, `SweepRunCompleted`, `PromoteSweptConfig`
+//! and `ExportPlan`. Since bug-log #244 a plan lands only under the ticket of the
+//! launch it answers ([`launched`]): a crowned bake-off's, or a promotion's. The
+//! crowned plans E1-E4 land are `ui::fixtures::fake_forward_plan_crowned_by` (the
+//! plan a crowned launch carries, by construction); E5 runs the real chain instead.
+//!
+//! One field is written directly: `pending_forward_promotion = None`, in two places.
+//! E4's success side is its refusing state with only the promotion removed, a
+//! deliberate one-dimension pair (`#161`): every field `crowned_export_pair` reads
+//! then equals `crowned_base()`'s, a state `update` reaches. E5 (c)/(d2), a tuned
+//! plan on screen with no promotion, is bug-log `#244`'s ordering-1 state, which
+//! `update` no longer reaches (a crowned launch clears the promotion and holds the
+//! plan `Loading` until its own plan lands); it is kept as a synthetic state to pin
+//! the strategy and scorecard clauses.
 //!
 //! No `cfg` on the file: E1-E4 and W1 run on both CI legs. E5 sits under
 //! `#[cfg(feature = "live")]`, a default ui feature on both legs, so the target lists
@@ -112,7 +126,7 @@ use std::path::PathBuf;
 use rust_decimal_macros::dec;
 use smol_str::SmolStr;
 use trading_core::{Money, Usdt};
-use ui::forward_plan::{ForwardPlanView, PlanRuleView};
+use ui::forward_plan::{ForwardLaunchTicket, ForwardPlanView, PlanRuleView};
 use ui::leaderboard::{BakeoffReportMirror, LeaderboardLookback};
 use ui::screens::forward_plan::{crowned_export_pair, export_artifact};
 use ui::state::{Cockpit, Message, PanelState, ToastSeverity, update};
@@ -142,9 +156,23 @@ fn stock_budget() -> Money<Usdt> {
     Money::<Usdt>::from_decimal(dec!(200))
 }
 
-/// `Cockpit::new()`, then `report` landed (`BakeoffRunCompleted`) and, when it crowned
-/// a row, the launch's budget (`ForwardPaperTradeStarted`, which the binary sends for
-/// every crowned launch before its plan can land), then `plan` landed
+/// The ticket of the newest forward launch in flight on `cockpit`, which must be
+/// the latest one recorded (bug-log #244): a plan lands under it. Panics as a
+/// `seed:` when `what` recorded no launch still in flight.
+fn launched(cockpit: &Cockpit, what: &str) -> ForwardLaunchTicket {
+    let st = &cockpit.forward_plan_screen_state;
+    match (st.in_flight().last(), st.latest_ticket()) {
+        (Some(newest), Some(latest)) if newest.ticket == latest => latest,
+        (newest, latest) => panic!(
+            "seed: {what} must have recorded a forward launch still in flight              (newest in flight {newest:?}, latest ticket {latest:?})"
+        ),
+    }
+}
+
+/// `Cockpit::new()`, then `report` landed (`BakeoffRunCompleted`, which records its
+/// crowned launch, bug-log #244) and, when it crowned a row, the launch's budget
+/// (`ForwardPaperTradeStarted`, which the binary sends for every crowned launch
+/// before its plan can land), then `plan` landed under that launch's ticket
 /// (`ForwardPlanReceived`), each only if given.
 fn landed(report: Option<&BakeoffReportMirror>, plan: Option<ForwardPlanView>) -> Cockpit {
     let mut cockpit = Cockpit::new();
@@ -161,7 +189,8 @@ fn landed(report: Option<&BakeoffReportMirror>, plan: Option<ForwardPlanView>) -
         }
     }
     if let Some(plan) = plan {
-        update(&mut cockpit, Message::ForwardPlanReceived(plan));
+        let ticket = launched(&cockpit, "the crowned bake-off");
+        update(&mut cockpit, Message::ForwardPlanReceived(ticket, plan));
     }
     cockpit
 }
@@ -179,8 +208,8 @@ fn after(mut cockpit: Cockpit, message: Message) -> Cockpit {
 }
 
 /// Promote an SMA grid swept on `coin` (`Sma{10,20}`) on top of `cockpit`, through
-/// `update` only: "Tune…", Run, the grid lands, "Use this config". The plan goes
-/// `Loading`.
+/// `update` only: "Tune…", Run, the grid lands, "Use this config". The press records
+/// a forward launch and the plan goes `Loading` (bug-log #244).
 fn promote(cockpit: &mut Cockpit, coin: &str) {
     update(
         cockpit,
@@ -218,20 +247,44 @@ fn tuned_plan(coin: &str) -> ForwardPlanView {
     plan
 }
 
-/// `crowned_base()` promoted on `coin`, then `plan` landed.
+/// `crowned_base()` promoted on `coin`, then `plan` landed under the promotion's
+/// ticket.
 fn promoted_with(base: Cockpit, coin: &str, plan: ForwardPlanView) -> Cockpit {
     let mut cockpit = base;
     promote(&mut cockpit, coin);
-    update(&mut cockpit, Message::ForwardPlanReceived(plan));
+    let ticket = launched(&cockpit, "the promotion");
+    update(&mut cockpit, Message::ForwardPlanReceived(ticket, plan));
     cockpit
 }
 
+/// `report` landed on `cockpit` as a newer bake-off (bug-log #244). It records a
+/// forward launch exactly when it crowns a row (a `seed:`); that launch is refused,
+/// in the binary's order for a launch that could not start (before
+/// `ForwardPaperTradeStarted`), so the old crowned plan is on screen again.
+fn land_newer(cockpit: &mut Cockpit, report: BakeoffReportMirror) {
+    let crowns = report.crowned_row().is_some();
+    let before = cockpit.forward_plan_screen_state.latest_ticket();
+    update(cockpit, Message::BakeoffRunCompleted(Ok(report)));
+    let latest = cockpit.forward_plan_screen_state.latest_ticket();
+    assert_eq!(
+        latest != before,
+        crowns,
+        "seed: a newer bake-off records a forward launch exactly when it crowns a row          (crowns: {crowns}; ticket {before:?} -> {latest:?})"
+    );
+    if crowns {
+        let ticket = launched(cockpit, "the newer crowned bake-off");
+        update(cockpit, Message::ForwardLaunchRefused(ticket));
+    }
+}
+
 /// The stock bake-off changed by `edit`, landed as a newer bake-off under the
-/// crowned base's plan.
+/// crowned base's plan, its launch (if it crowns) refused.
 fn newer(edit: impl FnOnce(&mut BakeoffReportMirror)) -> Cockpit {
     let mut report = stock();
     edit(&mut report);
-    after(crowned_base(), Message::BakeoffRunCompleted(Ok(report)))
+    let mut cockpit = crowned_base();
+    land_newer(&mut cockpit, report);
+    cockpit
 }
 
 /// Every E1 and E2 state, with whether it is exportable.
@@ -346,18 +399,26 @@ fn states() -> Vec<(&'static str, Cockpit, bool)> {
     ]
 }
 
-/// The crowned base, then the stock bake-off re-run and landed again, and the
-/// launch's budget sent as `budget` (`ForwardPaperTradeStarted`), before the re-run's
-/// crowned plan lands: the old plan is still on screen.
+/// The crowned base, then the stock bake-off re-run and landed again, its launch
+/// refused (bug-log #244, [`land_newer`]), and the launch's budget sent as `budget`
+/// (`ForwardPaperTradeStarted`, which the binary sends after the dispatch): the old
+/// plan is still on screen.
 fn rerun_at(budget: Money<Usdt>) -> Cockpit {
     let mut cockpit = after(crowned_base(), Message::BakeoffRunRequested);
-    update(&mut cockpit, Message::BakeoffRunCompleted(Ok(stock())));
+    land_newer(&mut cockpit, stock());
     update(
         &mut cockpit,
         Message::ForwardPaperTradeStarted(budget, None),
     );
     cockpit
 }
+
+/// The E2 states built by [`newer`] or [`rerun_at`]: a newer bake-off (its launch
+/// refused when it crowns) under the crowned base's plan, which stays on screen.
+const E2_OLD_PLAN_ON_SCREEN: [&str; 10] = [
+    "E2 (e)", "E2 (f)", "E2 (g1)", "E2 (g2)", "E2 (g3)", "E2 (g4)", "E2 (g5)", "E2 (h)", "E2 (i0)",
+    "E2 (i)",
+];
 
 /// Check every state whose id starts with `prefix` against its expectation.
 fn check_exportable(prefix: &str) -> Vec<String> {
@@ -420,9 +481,28 @@ fn promoted_plan_is_never_exportable() {
 /// `None`; (h) no crown. The budget dimension, two-sided: (i) the same bake-off re-run
 /// with the launch's budget changed, before its new plan lands, is `None`; (i0) the same
 /// re-run at the same budget is `Some`.
+///
+/// Precondition (bug-log #244): every state whose newer bake-off's launch was refused,
+/// (e)-(i), still shows the old crowned plan, so each is refused for its own dimension,
+/// not because the plan is `Loading`.
 #[test]
 fn crowned_plan_is_exportable_only_beside_the_bakeoff_that_crowned_it() {
     let mut fails = check_exportable("E2");
+    let old_plan = crowned_plan(&stock());
+    for (id, cockpit, _) in states() {
+        if !E2_OLD_PLAN_ON_SCREEN.contains(&id) {
+            continue;
+        }
+        let shown = match &cockpit.forward_plan_screen_state.plan {
+            PanelState::Ready(p) => *p == old_plan,
+            _ => false,
+        };
+        if !(shown && cockpit.pending_forward_promotion.is_none()) {
+            fails.push(format!(
+                "precondition: {id} still shows the old crowned plan, with no promotion"
+            ));
+        }
+    }
     let base = crowned_base();
     let on_screen = (
         &base.forward_plan_screen_state.plan,
@@ -612,18 +692,20 @@ fn a_refused_export_writes_nothing_and_says_nothing() {
 
 // ── E5 (cfg live) ───────────────────────────────────────────────────────────────
 
-/// **E5 (bug-log #223).** The real chain as LR-213 builds it:
-/// `ui::live::{crowned,promoted}_forward_run_config` →
-/// `agent::build_forward_plan_from_registry` → `ForwardPlanView::from_plan` →
-/// `ForwardPlanReceived`. It guards against false negatives on the two crowned arms
-/// it runs; it is not a claim about every arm.
+/// **E5 (bug-log #223).** The real chain as the binary runs it since bug-log #244:
+/// `update` records the launch; `ui::live::send_forward_launch` sends
+/// `ui::live::{crowned,promoted}_forward_run_config` under its ticket over a real
+/// channel; the config sent → `agent::build_forward_plan_from_registry` →
+/// `ui::live::forward_launch_reply_to_message` (`ForwardPlanReceived` under the echoed
+/// ticket). It guards against false negatives on the two crowned arms it runs; it is
+/// not a claim about every arm.
 #[cfg(feature = "live")]
 mod real_chain {
-    use super::{landed, promote, report, stock};
+    use super::{promote, report, stock};
     use rust_decimal_macros::dec;
     use smol_str::SmolStr;
     use trading_core::{Money, Usdt};
-    use ui::forward_plan::ForwardPlanView;
+    use ui::forward_plan::ForwardLaunchTicket;
     use ui::leaderboard::BakeoffReportMirror;
     use ui::screens::forward_plan::crowned_export_pair;
     use ui::state::{Cockpit, Message, PanelState, update};
@@ -632,51 +714,92 @@ mod real_chain {
         Money::<Usdt>::from_decimal(dec!(187.42))
     }
 
-    /// The agent's plan for `cfg`, mirrored the way the relay mirrors it.
-    fn plan_view(cfg: &agent::ForwardRunConfig) -> ForwardPlanView {
+    /// The binary's dispatch after `update`: `send_forward_launch` over a real
+    /// channel; returns the config the agent receives, which carries the launch's
+    /// ticket.
+    fn send(
+        cockpit: &mut Cockpit,
+        before: Option<ForwardLaunchTicket>,
+        cfg: Option<agent::ForwardRunConfig>,
+        what: &str,
+    ) -> agent::ForwardRunConfig {
+        let (tx, mut rx) = tokio::sync::mpsc::channel::<agent::ForwardCommand>(1);
+        let dispatch = ui::live::send_forward_launch(cockpit, before, cfg, Some(&tx));
+        let ticket = cockpit
+            .forward_plan_screen_state
+            .latest_ticket()
+            .unwrap_or_else(|| panic!("seed: {what} recorded a forward launch"));
+        assert_eq!(
+            dispatch,
+            ui::live::ForwardLaunchDispatch::Sent(ticket),
+            "seed: {what}'s launch is sent under its ticket"
+        );
+        let Ok(agent::ForwardCommand::Launch(sent)) = rx.try_recv() else {
+            panic!("seed: {what}'s launch reached the channel");
+        };
+        assert_eq!(
+            sent.launch_id,
+            ticket.raw(),
+            "seed: {what}'s launch carries its ticket"
+        );
+        sent
+    }
+
+    /// The agent's answer to `sent`, relayed the way the recipe relays it.
+    fn answer(cockpit: &mut Cockpit, sent: &agent::ForwardRunConfig) {
         let price = trading_core::Price::new(dec!(64000)).expect("64000 is a valid price");
         let ts = trading_core::Timestamp::new(
             time::OffsetDateTime::UNIX_EPOCH + time::Duration::seconds(1_700_000_000),
         );
         let plan = agent::build_forward_plan_from_registry(
             &agent::config::Config::default(),
-            cfg,
+            sent,
             price,
             ts,
             7,
         )
         .expect("the agent resolves a plan for an SMA config");
-        ForwardPlanView::from_plan(&plan)
+        update(
+            cockpit,
+            ui::live::forward_launch_reply_to_message(agent::ForwardLaunchReply::Planned(plan)),
+        );
     }
 
-    /// `report` landed, then its crowned launch's plan landed.
+    /// `report` landed, then its crowned launch sent and its plan landed.
     fn crowned_chain(report: &BakeoffReportMirror) -> Cockpit {
-        let mut cockpit = landed(Some(report), None);
+        let mut cockpit = Cockpit::new();
+        let before = cockpit.forward_plan_screen_state.latest_ticket();
+        update(
+            &mut cockpit,
+            Message::BakeoffRunCompleted(Ok(report.clone())),
+        );
         let PanelState::Ready(on_screen) = &cockpit.leaderboard_screen_state.result else {
             panic!("precondition: the bake-off is on the leaderboard");
         };
-        let cfg = ui::live::crowned_forward_run_config(on_screen, budget())
-            .expect("the bake-off crowned a row");
+        let cfg = ui::live::crowned_forward_run_config(on_screen, budget());
+        let sent = send(&mut cockpit, before, cfg, "the crowned bake-off");
         // The binary sends the launch's budget with every crowned launch.
         update(
             &mut cockpit,
             Message::ForwardPaperTradeStarted(budget(), None),
         );
-        update(&mut cockpit, Message::ForwardPlanReceived(plan_view(&cfg)));
+        answer(&mut cockpit, &sent);
         cockpit
     }
 
-    /// `crowned_chain(report)`, then a BTCUSDT SMA promotion and its launch's plan.
+    /// `crowned_chain(report)`, then a BTCUSDT SMA promotion, its launch sent and its
+    /// plan landed.
     fn promoted_chain(report: &BakeoffReportMirror) -> Cockpit {
         let mut cockpit = crowned_chain(report);
+        let before = cockpit.forward_plan_screen_state.latest_ticket();
         promote(&mut cockpit, "BTCUSDT");
-        let cfg = ui::live::promoted_forward_run_config(&cockpit, budget())
-            .expect("a promotion is pending");
+        let cfg = ui::live::promoted_forward_run_config(&cockpit, budget());
+        let sent = send(&mut cockpit, before, cfg, "the promotion");
         update(
             &mut cockpit,
             Message::ForwardPaperTradeStarted(budget(), None),
         );
-        update(&mut cockpit, Message::ForwardPlanReceived(plan_view(&cfg)));
+        answer(&mut cockpit, &sent);
         cockpit
     }
 
@@ -754,7 +877,7 @@ mod real_chain {
 /// **W1 (bug-log #222, the `honesty_surface_wording` division).** The promoted
 /// headline is not the crowned one; the promoted caption says "tuned" and "not the
 /// bake-off", and neither "crowned strategy" nor "confidence check on that pick";
-/// the loading line, which only a promotion shows today, does not say "crowned";
+/// the loading line, which every launch shows since bug-log #244, does not say "crowned";
 /// both new keys are registered in `strings::all()`.
 #[test]
 fn promoted_copy_says_tuned_not_crowned() {

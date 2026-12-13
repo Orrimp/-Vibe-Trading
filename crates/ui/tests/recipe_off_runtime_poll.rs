@@ -397,7 +397,7 @@
 //! |---|---|---|---|---|---|---|
 //! | B-P1 | `ui::live::server_time_stream_impl` (`crates/ui/src/live.rs`) | `let _guard = rt_handle.enter();` (the line above `tokio::time::interval(Duration::from_secs(1))`) | delete the line | `server_time_stream_ticks_off_runtime` (AC4-designated: makes the K8 claim in `server_time_recipe_stream.rs` falsifiable for the first time) | `server_time_recipe_stream` (measured in rounds 1, 2 and 6) | MEASURED, with `server_time_recipe_stream`: this file 17/18, `server_time_stream_ticks_off_runtime` RED at its designed assertion (`Recipe::stream` PANICKED on the event-loop stand-in, "no reactor running", tokio `interval.rs:138`); `server_time_recipe_stream` 4/4 GREEN, so the asymmetry holds (`r5x2-B-P1.summary`) |
 //! | B-P2 | `ui::live::toast_dismiss_stream_impl` (`crates/ui/src/live.rs`) | `let _guard = rt_handle.enter();` (the line above `tokio::time::interval(Duration::from_millis(500))`) | delete the line | `toast_dismiss_stream_ticks_off_runtime` (AC4-designated) | `toast_dismiss_recipe_stream` (measured in rounds 1 and 2) | MEASURED, this file only: 17/18, `toast_dismiss_stream_ticks_off_runtime` RED at its designed assertion (`Recipe::stream` PANICKED on the event-loop stand-in, "no reactor running") (`r5x2-B-P2.summary`) |
-//! | B-P3 | `ui::live::forward_plan_stream_impl` | `while let Some(plan) = rx.recv().await {` | → `while let Ok(Some(plan)) = tokio::time::timeout(std::time::Duration::from_secs(60), rx.recv()).await {` | `forward_plan_recipe_drains_off_runtime` | `forward_narration_relay` (measured in rounds 1 and 2) | MEASURED, this file only: 17/18, `forward_plan_recipe_drains_off_runtime` RED at its designed assertion (the stream PANICKED on iced's executor, "no reactor running", `live.rs:936` on a pool worker) (`r5x2-B-P3.summary`) |
+//! | B-P3 | `ui::live::forward_plan_stream_impl` | `while let Some(reply) = rx.recv().await {` (bug-log #244) | → `while let Ok(Some(reply)) = tokio::time::timeout(std::time::Duration::from_secs(60), rx.recv()).await {` | `forward_plan_recipe_drains_off_runtime` | `forward_narration_relay` (measured in rounds 1 and 2) | MEASURED, this file only: 17/18, `forward_plan_recipe_drains_off_runtime` RED at its designed assertion (the stream PANICKED on iced's executor, "no reactor running", `live.rs:936` on a pool worker) (`r5x2-B-P3.summary`) |
 //! | B-P4 | `ui::live::narration_outcome_stream_impl` | `while let Some(outcome) = rx.recv().await {` | → `while let Ok(Some(outcome)) = tokio::time::timeout(std::time::Duration::from_secs(60), rx.recv()).await {` | `narration_outcome_recipe_drains_off_runtime` | `forward_narration_relay` (measured in rounds 1 and 2) | MEASURED, this file only: 17/18, `narration_outcome_recipe_drains_off_runtime` RED at its designed assertion (the executor panic, `live.rs:1002`) (`r5x2-B-P4.summary`) |
 //! | B-P5 | `ui::live::bakeoff_progress_stream_impl` | `while let Some(progress) = rx.recv().await {` (the line above `yield Message::BakeoffProgress(progress);`) | → `while let Ok(Some(progress)) = tokio::time::timeout(std::time::Duration::from_secs(60), rx.recv()).await {` | `bakeoff_progress_recipe_drains_off_runtime` | `bakeoff_progress_relay` (measured in round 1) | MEASURED, this file only: 17/18, `bakeoff_progress_recipe_drains_off_runtime` RED at its designed assertion (the executor panic, `live.rs:1107`) (`r5x2-B-P5.summary`) |
 //! | B-P6 | `ui::live::sweep_progress_stream_impl` | `while let Some(progress) = rx.recv().await {` (the line above `yield Message::SweepProgress(progress);`) | same wrap | `sweep_progress_recipe_drains_off_runtime` | `sweep_progress_relay` (measured in round 1) | MEASURED, this file only: 17/18, `sweep_progress_recipe_drains_off_runtime` RED at its designed assertion (the executor panic, `live.rs:1176`) (`r5x2-B-P6.summary`) |
@@ -1828,6 +1828,7 @@ fn agent_forward_plan_for(strategy: &str) -> agent::ForwardPlan {
         sizing_capped: false,
         horizon_days: 7,
         confidence: None,
+        launch_id: 0, // bug-log #244: no cockpit ticket here
     }
 }
 
@@ -1857,7 +1858,7 @@ fn sender_is_closed(tx: &BakeoffProgressSender) -> bool {
 
 fn plan_strategy(msg: &Message) -> String {
     match msg {
-        Message::ForwardPlanReceived(view) => view.strategy.to_string(),
+        Message::ForwardPlanReceived(_, view) => view.strategy.to_string(),
         other => panic!("expected Message::ForwardPlanReceived, got {other:?}"),
     }
 }
@@ -3131,13 +3132,14 @@ fn toast_dismiss_stream_ticks_off_runtime() {
 /// stream, drained on iced's executor, stays live on it. Three plans, sent
 /// from the runtime with production's `try_send` (checked) on production's
 /// depth-4 channel, one per turn, each relayed before the next is sent. The
-/// stream then ends when the last sender drops.
+/// stream then yields one `ForwardLaunchChannelClosed` (bug-log #244) and ends
+/// when the last sender drops.
 #[test]
 fn forward_plan_recipe_drains_off_runtime() {
     let _timing = timing_shared();
     let producer = ProducerRuntime::new();
     let executor = iced_executor();
-    let (tx, rx) = tokio::sync::mpsc::channel::<agent::ForwardPlan>(4);
+    let (tx, rx) = tokio::sync::mpsc::channel::<agent::ForwardLaunchReply>(4);
     let cell = Arc::new(Mutex::new(Some(rx)));
     let recipe = ForwardPlanRecipe {
         rt_handle: producer.handle(),
@@ -3161,7 +3163,9 @@ fn forward_plan_recipe_drains_off_runtime() {
         let sender = tx.clone();
         producer.produce(&what, async move {
             sender
-                .try_send(agent_forward_plan_for(id))
+                .try_send(agent::ForwardLaunchReply::Planned(agent_forward_plan_for(
+                    id,
+                )))
                 .map_err(|e| format!("plan {id}: {e}"))
         });
         let got = next_item(&reports, WAIT, &format!("{what}, sent with a sender alive"));
@@ -3176,8 +3180,9 @@ fn forward_plan_recipe_drains_off_runtime() {
         Ok(())
     });
     assert!(
-        tail.is_empty(),
-        "forward plan: after the last sender dropped, the end and nothing else: {tail:?}"
+        matches!(tail.as_slice(), [Message::ForwardLaunchChannelClosed]),
+        "forward plan: after the last sender dropped, one ForwardLaunchChannelClosed \
+         (bug-log #244), the end and nothing else: {tail:?}"
     );
 }
 

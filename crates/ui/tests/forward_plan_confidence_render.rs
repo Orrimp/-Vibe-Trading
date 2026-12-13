@@ -284,9 +284,14 @@ mod lr213 {
         ForwardPlanView::from_plan(&plan)
     }
 
-    /// `cockpit` with `view` landed as the agent's relay lands it.
+    /// `cockpit` with `view` landed as the agent's relay lands it: under the ticket
+    /// of the latest forward launch recorded (bug-log #244), the one it answers.
     fn with_plan(mut cockpit: Cockpit, view: ForwardPlanView) -> Cockpit {
-        update(&mut cockpit, Message::ForwardPlanReceived(view));
+        let ticket = cockpit
+            .forward_plan_screen_state
+            .latest_ticket()
+            .expect("precondition: a forward launch was recorded for the plan to answer");
+        update(&mut cockpit, Message::ForwardPlanReceived(ticket, view));
         cockpit
     }
 

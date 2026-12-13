@@ -3085,13 +3085,27 @@ pub fn fake_cockpit_forward_plan_crowned(
 
 /// A `Cockpit` routed to `Screen::ForwardPlan` with the supplied plan state
 /// installed. Synthetic — no engine, no I/O; the render guard drives this.
+///
+/// A `Ready` plan is "a plan that landed" (bug-log #244): it is also the running plan
+/// (`landed`), with no promotion, so a refused launch over it restores it. No view reads
+/// `landed`, so the render is unchanged.
 #[must_use]
 pub fn fake_cockpit_forward_plan(
     plan: PanelState<crate::forward_plan::ForwardPlanView>,
 ) -> Cockpit {
     let mut cockpit = Cockpit::new();
     cockpit.current_screen = crate::state::Screen::ForwardPlan;
-    cockpit.forward_plan_screen_state = crate::forward_plan::ForwardPlanScreenState { plan };
+    cockpit.forward_plan_screen_state = crate::forward_plan::ForwardPlanScreenState {
+        landed: match &plan {
+            PanelState::Ready(view) => Some(crate::forward_plan::LandedForwardPlan {
+                view: view.clone(),
+                promotion: None,
+            }),
+            _ => None,
+        },
+        plan,
+        ..Default::default()
+    };
     cockpit
 }
 
@@ -3135,6 +3149,12 @@ pub fn fake_cockpit_forward_plan_promoted() -> Cockpit {
         },
         window_label: SmolStr::new("2024 H1"),
     });
+    // bug-log #244: the landed plan's provenance is this promotion.
+    if let Some(landed) = cockpit.forward_plan_screen_state.landed.as_mut() {
+        landed
+            .promotion
+            .clone_from(&cockpit.pending_forward_promotion);
+    }
     cockpit
 }
 

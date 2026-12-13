@@ -221,8 +221,9 @@ fn promote_through_update(cockpit: &mut Cockpit) {
 ///   `fake_cockpit_forward_plan_promoted` carries), with the stock bake-off still
 ///   Ready on the leaderboard: #223's title state;
 /// - R: C after `BakeoffRunRequested` (a re-run in flight, the leaderboard `Loading`);
-/// - X: C after a newer bake-off landed that differs from the stock one only in its
-///   coin (`ETHUSDT`);
+/// - X: C after a newer ETH bake-off whose launch was refused: a bake-off that differs
+///   from the stock one only in its coin (`ETHUSDT`) crowns a row, so it is a forward
+///   launch (bug-log #244), and its refusal restores C's plan;
 /// - N: `fake_cockpit_forward_plan(Ready(fake_forward_plan()))`, a Ready plan with
 ///   no bake-off: #223's title state, and this file's positive frame before the fix.
 ///
@@ -250,7 +251,15 @@ fn export_button_shows_only_beside_the_bakeoff_that_crowned_the_plan() {
     };
     let mut p = c.clone();
     promote_through_update(&mut p);
-    update(&mut p, Message::ForwardPlanReceived(tuned.clone()));
+    // bug-log #244: the tuned plan lands under the promotion's launch ticket.
+    let promoted_ticket = p
+        .forward_plan_screen_state
+        .latest_ticket()
+        .expect("precondition: the promotion recorded a forward launch");
+    update(
+        &mut p,
+        Message::ForwardPlanReceived(promoted_ticket, tuned.clone()),
+    );
     if !(p.pending_forward_promotion.is_some()
         && tuned.confidence.is_none()
         && matches!(&p.forward_plan_screen_state.plan, PanelState::Ready(v) if *v == tuned)
@@ -272,6 +281,13 @@ fn export_button_shows_only_beside_the_bakeoff_that_crowned_the_plan() {
     eth.coin = smol_str::SmolStr::new("ETHUSDT");
     let mut x = c.clone();
     update(&mut x, Message::BakeoffRunCompleted(Ok(eth.clone())));
+    // bug-log #244: the ETH bake-off crowns a row, so it is a forward launch; refused,
+    // it restores C's plan (the fixture's landed plan).
+    let eth_ticket = x
+        .forward_plan_screen_state
+        .latest_ticket()
+        .expect("precondition: the ETH bake-off recorded a forward launch");
+    update(&mut x, Message::ForwardLaunchRefused(eth_ticket));
     if !(matches!(&x.leaderboard_screen_state.result, PanelState::Ready(m) if *m == eth)
         && same_plan(&x))
     {

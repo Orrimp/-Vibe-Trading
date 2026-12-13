@@ -5,6 +5,7 @@ status: accepted
 date: 2026-06-21
 supersedes: none
 superseded-by: none
+updated: 2026-12-13
 ---
 
 # ADR-0062: Forward-plan read seam — read-only stance/rules trait + `core`-typed `ForwardPlan` mirror
@@ -181,7 +182,16 @@ The transport is a new `mpsc::Receiver<ForwardPlan>` on `RunHandles`
 `Launch` it sends the freshly-built `ForwardPlan`. The iced thread receives it via
 an iced subscription/recipe (the same way Live receives PnL) and renders the plan
 surface. Headless `trading` bin + the soak harness pass `forward_plan_rx = None`
-(byte-identical to today).
+(byte-identical to today). *(Amended 2026-12-13, bug-log `#244`: `ForwardPlan` carries
+`launch_id: u64`, a copy of the answering launch's `ForwardRunConfig::launch_id` made by
+`build_forward_plan`, the single constructor; the plan channel's element is
+`agent::ForwardLaunchReply { Planned(ForwardPlan), Refused { launch_id } }`, so the agent
+answers a launch it cannot run. Both are core-types-only (a `u64`); `cargo tree -p ui` is
+unchanged. The cockpit lands a plan only on the launch it answers (ADR-0070 § D6 as amended).
+When the channel closes (the agent side ended: a kill-switch halt, a cancelled run, a panicked
+supervisor) the recipe yields one `Message::ForwardLaunchChannelClosed`, the
+`BakeoffNarrationTaskEnded` precedent (bug-log `#202`), and the cockpit refuses every launch
+still in flight at once, with one Warning toast.)*
 
 **D5 — The buy-and-hold degenerate case is a first-class `PlanRuleKind::BuyAndHold`
 arm, not a special-cased absence.** When the crowned id is `v0.buyhold`,
@@ -322,6 +332,13 @@ instead made testable by D8's consistency assertion.
 
 ## Changelog
 
+- 2026-12-13 (developer, bug-log `#244`): **D4** `ForwardPlan.launch_id` echoes the answering
+  launch's `ForwardRunConfig::launch_id`, and the plan channel carries
+  `agent::ForwardLaunchReply` (`Planned(ForwardPlan)` or `Refused { launch_id }`), so the
+  cockpit lands each plan only on the launch it answers and stops waiting on a refused one;
+  when the channel closes the recipe yields one `ForwardLaunchChannelClosed`, which refuses
+  every launch still in flight. Core-types-only; `cargo tree -p ui` unchanged. D1–D3, D5–D8
+  unchanged; anchor-neutral (119/119).
 - 2026-06-21 (architect): initial accept. Homes the **forward-plan read seam** for
   feature `advisor-forward-plan` (F6). **D1** a NEW read-only sibling trait
   `strategy::PlanDescribe::describe_plan(&self, &PlanContext) -> StrategyPlan`

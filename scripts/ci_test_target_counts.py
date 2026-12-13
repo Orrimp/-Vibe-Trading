@@ -301,12 +301,25 @@ DECLARED: dict[str, dict] = {
                "design.",
     },
     "forward_plan_populated_render": {
-        "macos": 10,
+        "macos": 12,
         "windows": 0,
         "why": "9 tests (populated, negative controls, ADR-0070 Proof 2, RSI, F8, "
                "LR-200b) + LR-222 (bug-log #222), the AD-10 pixel proof that a promoted "
-               "plan's header is not the crowned one. `#![cfg(target_os = \"macos\")]` "
-               "(ADR-0057 D2), so Windows lists 0 by design.",
+               "plan's header is not the crowned one, + LR-244 (bug-log #244), the AD-10 "
+               "proof that a plan draws only under the launch it answers, + LR-244b "
+               "(`#[cfg(feature = \"live\")]`, a default feature) that a refused launch "
+               "keeps the running plan's budget line. "
+               "`#![cfg(target_os = \"macos\")]` (ADR-0057 D2), so Windows lists 0 by "
+               "design.",
+    },
+    # ── bug-log #244 (a forward plan lands only on the launch it answers) ─────
+    "forward_launch_ticket": {
+        "macos": 11,
+        "windows": 11,
+        "why": "K1-K6, W1, W2 with no cfg, + R1, R2, R3 under `#[cfg(feature = \"live\")]` "
+               "(the reply relay, the ticketed dispatch, and the paper run it starts). "
+               "`live` is a default ui feature on both legs; without it the count is 8, "
+               "the silent drop this row catches (bug-log #244).",
     },
     # ── bug-log #230 (the Lab's Custom range editor; ADR-0105) ───────────────
     "lab_custom_range_render": {
@@ -509,7 +522,7 @@ DECLARED: dict[str, dict] = {
 
 # Non-vacuity floor for the declaration itself: deleting rows must be deliberate.
 # Raise it when a row is added; lowering it is a decision, not a fix.
-MIN_DECLARED = 36
+MIN_DECLARED = 37
 
 # ── Parsing ───────────────────────────────────────────────────────────────────
 

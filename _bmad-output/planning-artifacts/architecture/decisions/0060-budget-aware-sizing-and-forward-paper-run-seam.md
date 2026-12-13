@@ -3,7 +3,7 @@ adr: 0060
 title: Budget-aware sizing modifier + forward-paper-run selection seam
 status: accepted
 date: 2026-06-20
-updated: 2026-06-21
+updated: 2026-12-13
 supersedes: none
 superseded-by: none
 ---
@@ -130,7 +130,20 @@ adds a second equity surface + a per-run reader the cockpit's live-bus-anchored
 Live view does not have — deferred to v0.2 (F5c). `cargo tree -p ui` stays
 unchanged (the command payload is `core` types); `forward_rx = None` is
 byte-identical to today (research + soak + reflection wiring + 119/119 anchors
-hold by construction).
+hold by construction). *(Amended 2026-12-13, bug-log `#244`: `ForwardRunConfig.launch_id` is
+the cockpit's ticket for the launch; `ForwardCommand::Launch(ForwardRunConfig)` keeps its
+shape; on a build failure the supervisor still keeps the old loop (F5b) and now sends
+`ForwardLaunchReply::refused(&cfg)` over the plan channel (ADR-0062 § D4 as amended); in
+research mode, where no supervisor runs, `run` spawns `refuse_forward_launches`, which refuses
+every launch the same way. Every launch the agent receives gets one answer, except a `None`
+plan, a full or closed reply channel, or a launch still queued when the agent side ends (filed
+as a sibling, `#332`); for the last, the cockpit refuses every launch still in flight when the
+reply channel closes (ADR-0062 § D4 as amended). The cockpit's send moved into
+`ui::live::send_forward_launch`, after `update` records the launch (ADR-0070 § D6 as
+amended). Step 4's `ForwardPaperTradeStarted(budget)` now follows only a launch that was sent
+(`ui::live::launch_forward_paper_run`, which both dispatch sites return), so a refused launch
+leaves `forward_budget`/`forward_fx`, and with them the Live P/L and the restored plan's budget
+line, as the running launch set them.)*
 
 ## Alternatives considered
 
@@ -206,6 +219,13 @@ hold by construction).
 
 ## Changelog
 
+- 2026-12-13 (developer, bug-log `#244`): **D6** every forward launch carries the cockpit's
+  ticket (`ForwardRunConfig.launch_id`) and gets one answer under it: the supervisor sends
+  `ForwardLaunchReply::refused(&cfg)` when the strategy does not build (the old loop keeps
+  running, F5b unchanged), and research mode, where no supervisor runs, refuses every launch
+  (`refuse_forward_launches`); `ForwardPaperTradeStarted` follows only a sent launch
+  (`ui::live::launch_forward_paper_run`). `ForwardCommand` keeps its shape; `forward_rx = None`
+  stays byte-identical; anchor-neutral (119/119).
 - 2026-06-21 (architect): **§ D6 launch-lifecycle amendment.** Recorded that the
   D3/D5 boot-config `RunHandles.forward` field is structurally insufficient for
   the POST-boot bake-off selection (the cause of two FAKE dev passes), and that

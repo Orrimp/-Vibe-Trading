@@ -36,6 +36,9 @@
 //! Since bug-log #202 a narration relay over a real receiver yields exactly one
 //! `BakeoffNarrationTaskEnded` when its sender drops, just before that end, and
 //! every narration stream-end check expects it ([`expect_task_ended_then_end`]).
+//! Since bug-log #244 (its review round, R2) a forward-plan relay over a real
+//! receiver yields exactly one `ForwardLaunchChannelClosed` the same way, and every
+//! forward-plan stream-end check expects it ([`expect_channel_closed_then_end`]).
 //! "Nothing more is buffered" is OBSERVED with [`assert_pending`], never read
 //! off a counter the test increments itself. A state precondition is asserted
 //! only where a seeded prior state lets it fail; checks that hold by
@@ -62,9 +65,9 @@
 //!
 //! | # | symbol (file) | quoted line today | mutation | expected RED |
 //! |---|---|---|---|---|
-//! | P1 | `ui::live::forward_plan_stream_impl` (`crates/ui/src/live.rs`) | `while let Some(plan) = rx.recv().await {` | `while` → `if` | `forward_plan_relay_yields_one_message_per_plan_in_order` (1 message, wanted 2) |
-//! | P2 | `ui::live::forward_plan_stream_impl` | `while let Some(plan) = rx.recv().await {` | → `while let Some(plan) = None::<agent::ForwardPlan> {` | `forward_plan_relay_terminates_on_sender_drop` (0 messages, wanted 1), the in-order test, `forward_plan_relay_yields_message_and_populates_state`, and `forward_plan_recipe_stream_takes_receiver_once_and_relays` (its `assert_pending` finds the stream ENDED) |
-//! | P14 | `ui::live::forward_plan_stream_impl` | `debug!(channel = "forward_plan", "plan channel closed — stopping recipe");` | append `futures::future::pending::<()>().await;` | `forward_plan_relay_yields_message_and_populates_state`, `forward_plan_relay_terminates_on_sender_drop`, the in-order test, the recipe test (each final `Ok(None)` times out → panic) |
+//! | P1 | `ui::live::forward_plan_stream_impl` (`crates/ui/src/live.rs`) | `while let Some(reply) = rx.recv().await {` (bug-log #244) | `while` → `if` | `forward_plan_relay_yields_one_message_per_plan_in_order` (1 plan then the `ForwardLaunchChannelClosed` the stopped relay yields at once; wanted 2 plans; REASONED since bug-log #244's review round) |
+//! | P2 | `ui::live::forward_plan_stream_impl` | `while let Some(reply) = rx.recv().await {` | → `while let Some(reply) = None::<agent::ForwardLaunchReply> {` | `forward_plan_relay_terminates_on_sender_drop` (its first message is the `ForwardLaunchChannelClosed`, wanted a plan), the in-order test, `forward_plan_relay_yields_message_and_populates_state`, and `forward_plan_recipe_stream_takes_receiver_once_and_relays` (its `assert_pending` finds that message buffered; REASONED since bug-log #244's review round) |
+//! | P14 | `ui::live::forward_plan_stream_impl` | `debug!(channel = "forward_plan", "plan channel closed — stopping recipe");` | append `futures::future::pending::<()>().await;` | `forward_plan_relay_yields_message_and_populates_state`, `forward_plan_relay_terminates_on_sender_drop`, the in-order test, the recipe test (each final `ForwardLaunchChannelClosed` times out → panic; bug-log #244: the parked relay never yields it) |
 //! | P3 | `<ForwardPlanRecipe as Recipe>::stream` | `forward_plan_stream_impl(rx_opt)` | → `forward_plan_stream_impl(None)` | `forward_plan_recipe_stream_takes_receiver_once_and_relays`, at its `assert_pending` right after `stream()` ("the stream already ENDED") — before any send |
 //! | P15 | `<ForwardPlanRecipe as Recipe>::stream` | `forward_plan_stream_impl(rx_opt)` | insert `if rx_opt.is_none() { return Box::pin(futures::stream::pending()); }` before it | `forward_plan_recipe_stream_takes_receiver_once_and_relays`, at the SECOND recipe on the taken cell (its 1 s `Ok(None)` times out). The only test that drives `stream()`'s own empty-cell path; `forward_plan_relay_none_yields_nothing` bypasses `stream()` and stays green |
 //! | P4 | `ui::live::narration_outcome_stream_impl` | `while let Some(outcome) = rx.recv().await {` | `while` → `if` | `narration_outcome_stream_resolves_two_bakeoff_runs_through_one_receiver`: after run 1 its `assert_pending` finds the `BakeoffNarrationTaskEnded` the stopped relay yields at once ("an unexpected extra message"), so run 2 can never be relayed |
@@ -139,6 +142,7 @@ fn agent_forward_plan_for(strategy: &str) -> agent::config::ForwardPlan {
         sizing_capped: false,
         horizon_days: 7,
         confidence: None, // P0-3: no scorecard in integration tests
+        launch_id: 0,     // bug-log #244: the land test stamps its launch's ticket
     }
 }
 
@@ -205,10 +209,27 @@ async fn expect_task_ended_then_end(stream: &mut BoxStream<'static, Message>, wh
     );
 }
 
+/// After a forward-plan relay's sender drops: exactly one
+/// `ForwardLaunchChannelClosed` (bug-log #244, review round R2: the agent side
+/// ended, so a launch in flight is refused), then the stream END, each under a
+/// failing timeout.
+async fn expect_channel_closed_then_end(stream: &mut BoxStream<'static, Message>, what: &str) {
+    let last = next_or_fail(stream, 2, what).await;
+    assert!(
+        matches!(last, Some(Message::ForwardLaunchChannelClosed)),
+        "{what}: one ForwardLaunchChannelClosed when the sender drops (got {last:?})"
+    );
+    let end = next_or_fail(stream, 2, what).await;
+    assert!(
+        end.is_none(),
+        "{what}: the relay ends after its ForwardLaunchChannelClosed (got {end:?})"
+    );
+}
+
 /// The relayed plan view, or a panic naming what arrived instead.
 fn plan_view(msg: &Message) -> &ui::forward_plan::ForwardPlanView {
     match msg {
-        Message::ForwardPlanReceived(view) => view,
+        Message::ForwardPlanReceived(_, view) => view,
         other => panic!("expected ForwardPlanReceived, got {other:?}"),
     }
 }
@@ -299,28 +320,51 @@ fn reply(ticket: NarrationTicket, outcome: agent::NarrationOutcome) -> agent::Na
 // ── F6 — forward-plan relay ─────────────────────────────────────────────────
 
 /// **F6 last-mile proof — the adapter at the seam.** Feeding an
-/// `agent::ForwardPlan` into the plan channel makes the relay yield
+/// `agent::ForwardPlan` into the plan channel (as the agent's
+/// `ForwardLaunchReply::Planned`, bug-log #244) makes the relay yield
 /// `Message::ForwardPlanReceived` with the engine type mirrored field by field,
-/// and applying that message via `update` lands EXACTLY that view on the Plan
-/// screen. Then the stream ends on sender drop.
+/// under the plan's echoed launch ticket, and applying that message via
+/// `update` lands EXACTLY that view on the Plan screen. Then the stream ends on
+/// sender drop.
 ///
 /// Its unique content is the field mirroring. It relays one plan, so it does
 /// not guard the loop (T-T4 P1 survives here by design; the in-order test
-/// below is that guard), and `set_plan` is unconditional, so no transition
-/// precondition is asserted.
+/// below is that guard). The plan answers a crowned bake-off's launch, recorded
+/// first through `update`, because a plan lands only on the launch it answers;
+/// which answers land is `forward_launch_ticket.rs`'s.
 #[tokio::test]
 async fn forward_plan_relay_yields_message_and_populates_state() {
-    let (tx, rx) = tokio::sync::mpsc::channel::<agent::ForwardPlan>(4);
+    let (tx, rx) = tokio::sync::mpsc::channel::<agent::ForwardLaunchReply>(4);
     let mut stream = ui::live::forward_plan_stream_impl(Some(rx));
 
-    tx.send(agent_forward_plan()).await.unwrap();
+    // The launch the plan answers: a crowned bake-off, recorded through `update`.
+    let mut cockpit = Cockpit::new();
+    update(
+        &mut cockpit,
+        Message::BakeoffRunCompleted(Ok(ui::fixtures::fake_bakeoff_report_mirror())),
+    );
+    let ticket = cockpit
+        .forward_plan_screen_state
+        .latest_ticket()
+        .expect("seed: the crowned bake-off recorded a forward launch");
+    let mut plan = agent_forward_plan();
+    plan.launch_id = ticket.raw();
+
+    tx.send(agent::ForwardLaunchReply::Planned(plan))
+        .await
+        .unwrap();
 
     let msg = next_or_fail(&mut stream, 2, "the relayed plan")
         .await
         .expect("the relay yielded a Message");
 
     // 1) The relay maps the agent ForwardPlan → Message::ForwardPlanReceived
-    //    with a faithfully-mirrored view (not the agent type — the pure-ui view).
+    //    with a faithfully-mirrored view (not the agent type — the pure-ui view),
+    //    under the launch ticket the plan echoed.
+    assert!(
+        matches!(&msg, Message::ForwardPlanReceived(t, _) if *t == ticket),
+        "the relay carries the plan's launch ticket {ticket:?}, got {msg:?}"
+    );
     let view = plan_view(&msg).clone();
     assert_eq!(view.strategy, "v0.sma", "winner strategy id mirrored");
     assert_eq!(view.symbol, "BTCUSDT", "coin mirrored");
@@ -342,38 +386,44 @@ async fn forward_plan_relay_yields_message_and_populates_state() {
     assert_eq!(view.horizon_days, 7, "horizon mirrored");
 
     // 2) Applying the Message lands exactly the relayed view on the Plan screen.
-    let mut cockpit = Cockpit::new();
     update(&mut cockpit, msg);
     match &cockpit.forward_plan_screen_state.plan {
         PanelState::Ready(v) => assert_eq!(v, &view, "the Plan screen holds the relayed view"),
         other => panic!("expected the Plan state to become Ready, got {other:?}"),
     }
 
-    // 3) The relay ends when the channel closes (T-T4 P14).
+    // 3) The relay closes, then ends, when the channel closes (T-T4 P14).
     drop(tx);
-    let end = next_or_fail(&mut stream, 2, "the relay end after drop").await;
-    assert!(end.is_none(), "the relay ends on sender drop (got {end:?})");
+    expect_channel_closed_then_end(&mut stream, "the relay end after drop").await;
 }
 
 /// **Multi-item relay (T-T4 P1, the AC4-designated probe).** Two plans sent,
-/// sender dropped: EXACTLY two `ForwardPlanReceived`, in send order, then the
-/// stream ends. A `while`→`if` relay yields one and stops — red here, while
-/// the single-plan test above stays green (which is why that test alone is not
-/// a guard on the loop).
+/// sender dropped: EXACTLY two `ForwardPlanReceived`, in send order, then one
+/// `ForwardLaunchChannelClosed` (bug-log #244) and the end. A `while`→`if` relay
+/// yields one and stops — red here, while the single-plan test above stays green
+/// (which is why that test alone is not a guard on the loop).
 #[tokio::test]
 async fn forward_plan_relay_yields_one_message_per_plan_in_order() {
-    let (tx, rx) = tokio::sync::mpsc::channel::<agent::ForwardPlan>(4);
+    let (tx, rx) = tokio::sync::mpsc::channel::<agent::ForwardLaunchReply>(4);
     let mut stream = ui::live::forward_plan_stream_impl(Some(rx));
 
-    tx.send(agent_forward_plan_for("v0.sma")).await.unwrap();
-    tx.send(agent_forward_plan_for("v0.5.rsi")).await.unwrap();
+    tx.send(agent::ForwardLaunchReply::Planned(agent_forward_plan_for(
+        "v0.sma",
+    )))
+    .await
+    .unwrap();
+    tx.send(agent::ForwardLaunchReply::Planned(agent_forward_plan_for(
+        "v0.5.rsi",
+    )))
+    .await
+    .unwrap();
     drop(tx);
 
-    let msgs = drain_to_end(&mut stream, "the two relayed plans, then the end").await;
-    assert_eq!(
-        msgs.len(),
-        2,
-        "exactly one ForwardPlanReceived per plan sent (got {msgs:?})"
+    let mut msgs = drain_to_end(&mut stream, "the two relayed plans, then the end").await;
+    assert!(
+        msgs.len() == 3 && matches!(msgs.pop(), Some(Message::ForwardLaunchChannelClosed)),
+        "exactly one ForwardPlanReceived per plan sent, then one ForwardLaunchChannelClosed \
+         (got {msgs:?})"
     );
     let strategies: Vec<&str> = msgs
         .iter()
@@ -396,13 +446,16 @@ async fn forward_plan_relay_yields_one_message_per_plan_in_order() {
 /// The relay forwards what was buffered and THEN terminates when the sender
 /// drops (channel closed) — no hang, no panic. Rewritten for story 2-63: the
 /// old version sent nothing, so a relay that never enters its loop (T-T4 P2)
-/// also "terminated" and passed. Now exactly one message must precede the end.
+/// also "terminated" and passed. Now exactly one plan must precede the
+/// `ForwardLaunchChannelClosed` (bug-log #244) and the end.
 #[tokio::test]
 async fn forward_plan_relay_terminates_on_sender_drop() {
-    let (tx, rx) = tokio::sync::mpsc::channel::<agent::ForwardPlan>(4);
+    let (tx, rx) = tokio::sync::mpsc::channel::<agent::ForwardLaunchReply>(4);
     let mut stream = ui::live::forward_plan_stream_impl(Some(rx));
 
-    tx.send(agent_forward_plan()).await.unwrap();
+    tx.send(agent::ForwardLaunchReply::Planned(agent_forward_plan()))
+        .await
+        .unwrap();
     drop(tx);
 
     let first = next_or_fail(&mut stream, 2, "the buffered plan")
@@ -410,11 +463,7 @@ async fn forward_plan_relay_terminates_on_sender_drop() {
         .expect("the plan sent before the drop is relayed, not lost");
     assert_eq!(plan_view(&first).strategy, "v0.sma", "the buffered plan");
 
-    let end = next_or_fail(&mut stream, 2, "the stream end after the drop").await;
-    assert!(
-        end.is_none(),
-        "the relay ends when the channel closes (got {end:?})"
-    );
+    expect_channel_closed_then_end(&mut stream, "the stream end after the drop").await;
 }
 
 /// `None` receiver (the double-`take()` case) yields nothing — the silent-empty
@@ -442,10 +491,11 @@ async fn forward_plan_relay_none_yields_nothing() {
 ///    within 1 s. This is `stream()`'s own empty-cell path, which the
 ///    impl-level `forward_plan_relay_none_yields_nothing` bypasses (P15 is red
 ///    only here).
-/// 3. **end:** the first stream ends on sender drop.
+/// 3. **end:** the first stream yields one `ForwardLaunchChannelClosed` and ends
+///    on sender drop (bug-log #244).
 #[tokio::test]
 async fn forward_plan_recipe_stream_takes_receiver_once_and_relays() {
-    let (tx, rx) = tokio::sync::mpsc::channel::<agent::ForwardPlan>(4);
+    let (tx, rx) = tokio::sync::mpsc::channel::<agent::ForwardLaunchReply>(4);
     let cell = Arc::new(Mutex::new(Some(rx)));
 
     let recipe = ForwardPlanRecipe {
@@ -467,7 +517,11 @@ async fn forward_plan_recipe_stream_takes_receiver_once_and_relays() {
         !tx.is_closed(),
         "the receiver Recipe::stream took is alive inside the returned stream"
     );
-    tx.send(agent_forward_plan_for("v0.5.rsi")).await.unwrap();
+    tx.send(agent::ForwardLaunchReply::Planned(agent_forward_plan_for(
+        "v0.5.rsi",
+    )))
+    .await
+    .unwrap();
     let msg = next_or_fail(&mut stream, 2, "the plan via Recipe::stream")
         .await
         .expect("the plan sent after stream() is relayed by the recipe's stream");
@@ -492,11 +546,7 @@ async fn forward_plan_recipe_stream_takes_receiver_once_and_relays() {
 
     // 3) end.
     drop(tx);
-    let end = next_or_fail(&mut stream, 2, "the first recipe's end after drop").await;
-    assert!(
-        end.is_none(),
-        "the recipe stream ends on sender drop (got {end:?})"
-    );
+    expect_channel_closed_then_end(&mut stream, "the first recipe's end after drop").await;
 }
 
 // ── F9 — narration-outcome relay ────────────────────────────────────────────

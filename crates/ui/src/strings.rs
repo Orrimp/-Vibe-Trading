@@ -2178,6 +2178,7 @@ pub fn all() -> &'static [(&'static str, &'static str)] {
         ),
         ("FORWARD_PLAN_EMPTY_PROMPT", FORWARD_PLAN_EMPTY_PROMPT),
         ("FORWARD_PLAN_LOADING", FORWARD_PLAN_LOADING),
+        ("FORWARD_LAUNCH_REFUSED", FORWARD_LAUNCH_REFUSED),
         ("FORWARD_PLAN_ERROR_PREFIX", FORWARD_PLAN_ERROR_PREFIX),
         ("FORWARD_PLAN_STANCE_TITLE", FORWARD_PLAN_STANCE_TITLE),
         ("FORWARD_PLAN_STANCE_FLAT", FORWARD_PLAN_STANCE_FLAT),
@@ -4271,9 +4272,18 @@ pub const FORWARD_PLAN_EMPTY_PROMPT: &str = "No plan yet. Run a bake-off and cro
      strategy will do over the coming days.";
 
 /// Loading copy — shown beside the spinner while the agent resolves the plan at
-/// the launch boundary. Today only `promote_swept_config` sets `Loading`, so it is
-/// neutral for either provenance (bug-log #222).
+/// the launch boundary. Every forward launch (a crowned bake-off or a promotion) sets
+/// `Loading` until its own plan lands (bug-log #244), under that launch's header, so it
+/// is neutral for either provenance (bug-log #222).
 pub const FORWARD_PLAN_LOADING: &str = "Reading the strategy\u{2019}s standing rules\u{2026}";
+
+/// Warning toast when a forward launch did not start (bug-log #244): the cockpit could not
+/// send it, the agent could not build its strategy and kept the old loop, the agent runs
+/// in research mode, where no paper run starts, or the agent side ended with launches
+/// unanswered (one toast for all of them). True in each case. The forward plan falls
+/// back to the launch still in flight, the plan still running (under its own header), or
+/// the empty prompt. Names no reason; mode-specific copy is a filed sibling.
+pub const FORWARD_LAUNCH_REFUSED: &str = "That paper run didn\u{2019}t start.";
 
 /// Error-state prefix — paired with the failure detail (never a bare "no
 /// data"; says what to check).

@@ -39,7 +39,7 @@
 use rust_decimal::Decimal;
 use smol_str::SmolStr;
 
-use crate::state::PanelState;
+use crate::state::{ForwardPromotion, PanelState};
 
 /// Current stance of the crowned strategy as of the latest bar — mirrored
 /// from `agent::config::PlanStance` into a closed `ui` enum.
@@ -379,26 +379,94 @@ impl ForwardPlanView {
     }
 }
 
+/// Bug-log #244 — the ticket one forward launch carries to the agent and its answer carries
+/// back (`ForwardRunConfig::launch_id`, `ForwardPlan::launch_id`, `ForwardLaunchReply::Refused`).
+/// Minted by [`ForwardPlanScreenState::begin_launch`] from a counter that only grows, so a
+/// reply matches exactly one launch (the `NarrationTicket` precedent, bug-log #202). `0` is
+/// never minted: a plan built without a ticket never lands on a real launch.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct ForwardLaunchTicket(u64);
+
+impl ForwardLaunchTicket {
+    /// The ticket a reply carries (`launch_id`), as the relay maps it.
+    #[must_use]
+    pub const fn from_raw(raw: u64) -> Self {
+        Self(raw)
+    }
+
+    /// The value the launch carries to the agent (`ForwardRunConfig::launch_id`).
+    #[must_use]
+    pub const fn raw(self) -> u64 {
+        self.0
+    }
+}
+
+/// A forward launch recorded and not yet answered (bug-log #244). `promotion: None` is a
+/// crowned launch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ForwardLaunch {
+    /// The launch's ticket.
+    pub ticket: ForwardLaunchTicket,
+    /// The launch's provenance: the promotion it launches, or `None` for a crowned pick.
+    pub promotion: Option<ForwardPromotion>,
+}
+
+/// The plan the agent last answered with, and its launch's provenance: the loop running
+/// (bug-log #244).
+#[derive(Debug, Clone, PartialEq)]
+pub struct LandedForwardPlan {
+    /// The plan.
+    pub view: ForwardPlanView,
+    /// Its launch's provenance (`None` for a crowned launch).
+    pub promotion: Option<ForwardPromotion>,
+}
+
+/// What [`ForwardPlanScreenState::refuse`] or [`ForwardPlanScreenState::refuse_all`] did
+/// (bug-log #244): nothing on screen changed (the ticket was not in flight, a newer launch
+/// is, or nothing was in flight), or the screen fell back to `promotion`'s launch or plan.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ForwardRefusal {
+    /// Nothing on screen changed.
+    Unchanged,
+    /// The screen fell back to the launch still in flight, the plan still running, or
+    /// `Empty`; `promotion` is that fallback's provenance.
+    Restored {
+        /// The provenance of what the screen fell back to.
+        promotion: Option<ForwardPromotion>,
+    },
+}
+
 /// Per-session Forward-plan screen state. Sibling of
 /// [`crate::leaderboard::LeaderboardScreenState`].
 ///
 /// `Default` = `plan: PanelState::Empty` (no crowned pick yet → no plan —
-/// the clean tautology guard / "run a bake-off first" prompt). When a
-/// bake-off crowns a pick and the F5 `ForwardCommand::Launch` fires, the
-/// agent returns a `ForwardPlan` over `forward_plan_rx`; the cockpit
-/// mirrors it to [`ForwardPlanView`] and lands it as `Ready(view)`.
+/// the clean tautology guard / "run a bake-off first" prompt). Since bug-log #244
+/// `update` records every forward launch (a bake-off that crowns a pick, or a
+/// promotion) with [`Self::begin_launch`], which holds the plan `Loading`; the
+/// agent answers over `forward_plan_rx` under the launch's ticket, and the cockpit
+/// lands that plan with [`Self::land`] only on the launch it answers, or restores
+/// the fallback with [`Self::refuse`] when the launch did not start, or with
+/// [`Self::refuse_all`] when the agent's reply channel closed.
 #[derive(Debug, Clone)]
 pub struct ForwardPlanScreenState {
     /// The forward plan.
     ///
     /// - `Empty` — no crowned pick yet (the "run a bake-off to see the
     ///   plan" prompt — never a blank screen).
-    /// - `Loading` — a plan is being computed (the agent is resolving the
-    ///   registry at the `Launch` boundary).
+    /// - `Loading` — a forward launch is in flight: the agent is resolving the
+    ///   registry at the `Launch` boundary, and only that launch's own plan
+    ///   resolves it (bug-log #244).
     /// - `Ready(view)` — the conditional plan: stance + IF/THEN rules +
-    ///   projected €200 sizing + horizon.
+    ///   projected €200 sizing + horizon. It answers the newest launch
+    ///   recorded, or is the running plan a refusal restored.
     /// - `Error(msg)` — the plan could not be produced (operator-friendly).
     pub plan: PanelState<ForwardPlanView>,
+    /// The launches recorded and not yet answered, oldest first (bug-log #244).
+    pub(crate) in_flight: Vec<ForwardLaunch>,
+    /// The plan the agent last answered with, and its provenance (bug-log #244).
+    pub(crate) landed: Option<LandedForwardPlan>,
+    /// The last ticket minted; `0` before the first launch (bug-log #244).
+    pub(crate) launch_seq: u64,
 }
 
 impl Default for ForwardPlanScreenState {
@@ -408,6 +476,9 @@ impl Default for ForwardPlanScreenState {
             // Loading — there is nothing to compute until a bake-off crowns
             // a pick.
             plan: PanelState::Empty,
+            in_flight: Vec::new(),
+            landed: None,
+            launch_seq: 0,
         }
     }
 }
@@ -428,6 +499,104 @@ impl ForwardPlanScreenState {
     /// Land a plan-production failure as `Error`.
     pub fn fail(&mut self, msg: SmolStr) {
         self.plan = PanelState::Error(msg);
+    }
+
+    /// Record a forward launch under a fresh ticket and hold the plan `Loading` until that
+    /// launch's own answer lands (bug-log #244): what is on screen answers an older launch.
+    /// Not `#[must_use]`: the arm discards the ticket; the dispatch reads [`Self::latest_ticket`].
+    pub fn begin_launch(&mut self, promotion: Option<ForwardPromotion>) -> ForwardLaunchTicket {
+        self.launch_seq = self.launch_seq.wrapping_add(1);
+        let ticket = ForwardLaunchTicket(self.launch_seq);
+        self.in_flight.push(ForwardLaunch { ticket, promotion });
+        self.plan = PanelState::Loading;
+        ticket
+    }
+
+    /// The latest ticket minted, answered or not; `None` before the first launch.
+    #[must_use]
+    pub fn latest_ticket(&self) -> Option<ForwardLaunchTicket> {
+        (self.launch_seq != 0).then_some(ForwardLaunchTicket(self.launch_seq))
+    }
+
+    /// The launches recorded and not yet answered, oldest first.
+    #[must_use]
+    pub fn in_flight(&self) -> &[ForwardLaunch] {
+        &self.in_flight
+    }
+
+    /// The plan the agent last answered with (the loop running), and its provenance.
+    #[must_use]
+    pub fn landed(&self) -> Option<&LandedForwardPlan> {
+        self.landed.as_ref()
+    }
+
+    /// Land the agent's plan for `ticket` (bug-log #244). Ignored unless `ticket` is in
+    /// flight. Launches older than it are retired too: one supervisor answers launches in the
+    /// order it receives them, over one channel, so an older unanswered launch lost its answer.
+    /// The plan becomes what is running (`landed`) either way, and is drawn only when no
+    /// newer launch is in flight.
+    pub fn land(&mut self, ticket: ForwardLaunchTicket, view: ForwardPlanView) {
+        let Some(answered) = self.in_flight.iter().position(|l| l.ticket == ticket) else {
+            return;
+        };
+        let promotion = self
+            .in_flight
+            .drain(..=answered)
+            .next_back()
+            .and_then(|l| l.promotion);
+        self.landed = Some(LandedForwardPlan {
+            view: view.clone(),
+            promotion,
+        });
+        if self.in_flight.is_empty() {
+            self.set_plan(view);
+        }
+    }
+
+    /// The launch `ticket` did not happen (bug-log #244): the binary could not send it, or the
+    /// agent could not build it, or the agent runs in research mode. Only that launch is
+    /// retired (a refusal says nothing about older launches still in flight). When it was the
+    /// newest, the screen falls back to the newest launch still in flight (still `Loading`),
+    /// else to the plan still running, else to `Empty`, and returns that provenance.
+    pub fn refuse(&mut self, ticket: ForwardLaunchTicket) -> ForwardRefusal {
+        let Some(refused) = self.in_flight.iter().position(|l| l.ticket == ticket) else {
+            return ForwardRefusal::Unchanged;
+        };
+        self.in_flight.remove(refused);
+        if refused < self.in_flight.len() {
+            return ForwardRefusal::Unchanged;
+        }
+        if let Some(waiting) = self.in_flight.last() {
+            return ForwardRefusal::Restored {
+                promotion: waiting.promotion.clone(),
+            };
+        }
+        let Some(running) = &self.landed else {
+            self.plan = PanelState::Empty;
+            return ForwardRefusal::Restored { promotion: None };
+        };
+        self.plan = PanelState::Ready(running.view.clone());
+        ForwardRefusal::Restored {
+            promotion: running.promotion.clone(),
+        }
+    }
+
+    /// The agent's reply channel closed (bug-log #244): nothing will answer a launch still in
+    /// flight, so every one is retired, and the screen falls back to the plan still running,
+    /// else to `Empty`, and returns that provenance. With nothing in flight nothing changes.
+    pub fn refuse_all(&mut self) -> ForwardRefusal {
+        if self.in_flight.is_empty() {
+            return ForwardRefusal::Unchanged;
+        }
+        self.in_flight.clear();
+        let Some(running) = &self.landed else {
+            self.plan = PanelState::Empty;
+            return ForwardRefusal::Restored { promotion: None };
+        };
+        self.plan = PanelState::Ready(running.view.clone());
+        ForwardRefusal::Restored {
+            promotion: running.promotion.clone(),
+        }
     }
 }
 

@@ -238,6 +238,7 @@ fn fwd_cfg(arm: &str) -> ForwardRunConfig {
         lookback: None,
         param_override: None,
         confidence: None,
+        launch_id: 0, // bug-log #244: no cockpit ticket here
     }
 }
 

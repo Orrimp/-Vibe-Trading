@@ -173,6 +173,8 @@ pub fn build_forward_plan(
         // P0-3: thread the scorecard summary from the ForwardRunConfig (a crowned
         // launch's own bake-off scorecard; `None` for a promotion, bug-log #213).
         confidence: cfg.confidence,
+        // bug-log #244: echo the launch's ticket, so the cockpit lands this plan on it.
+        launch_id: cfg.launch_id,
     }
 }
 
@@ -538,6 +540,7 @@ mod tests {
             lookback: None,
             param_override: None,
             confidence: None, // P0-3: no scorecard in unit tests
+            launch_id: 0,     // bug-log #244: no cockpit ticket in unit tests
         }
     }
 

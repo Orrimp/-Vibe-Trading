@@ -83,6 +83,13 @@ pub struct ForwardRunConfig {
     /// **`backtest` is already a `ui` dep**, so this does not add a new edge.
     /// The type crosses as plain `f64`/`bool`/`usize` at the UI mirror boundary.
     pub confidence: Option<backtest::bakeoff::ScorecardSummary>,
+    /// Bug-log #244 — the cockpit's ticket for this launch (`ui::forward_plan::ForwardLaunchTicket`),
+    /// echoed by the plan built for it (`ForwardPlan::launch_id`) and by a refusal
+    /// (`ForwardLaunchReply::Refused`), so the cockpit draws each plan with the
+    /// provenance of the launch it answers. `0` is never minted (tickets start at 1), so a
+    /// config built without a ticket (the builders before the dispatch stamps it, tests,
+    /// the headless bin) is answered with a ticket no cockpit holds.
+    pub launch_id: u64,
 }
 
 // ── F6 forward-plan types (ADR-0062) ─────────────────────────────────────────
@@ -289,6 +296,45 @@ pub struct ForwardPlan {
     /// **REPORT-ONLY** — does NOT change crowning, ranking, or the FROZEN gate.
     /// The forward-plan screen frames it as "confidence check, not verdict".
     pub confidence: Option<backtest::bakeoff::ScorecardSummary>,
+    /// Bug-log #244 (ADR-0062 § D4 as amended) — a copy of the answering launch's
+    /// `ForwardRunConfig::launch_id`, made by `build_forward_plan` (the single constructor),
+    /// so the cockpit lands this plan only on the launch it answers. A primitive: the
+    /// core-types-only invariant holds.
+    pub launch_id: u64,
+}
+
+/// Bug-log #244 — the agent's answer to one `ForwardCommand::Launch`, over the plan
+/// channel (ADR-0062 § D4 as amended). Each carries the launch's `launch_id`.
+#[derive(Debug, Clone)]
+pub enum ForwardLaunchReply {
+    /// The launch built, its loop was swapped in, and this is its plan (`plan.launch_id`).
+    Planned(ForwardPlan),
+    /// The launch did not start: its strategy did not build (the old loop keeps running,
+    /// the F5b no-teardown gate), or the agent runs in research mode, where no paper-loop
+    /// supervisor runs. No plan follows.
+    Refused {
+        /// The refused launch's `ForwardRunConfig::launch_id`.
+        launch_id: u64,
+    },
+}
+
+impl ForwardLaunchReply {
+    /// The refusal of `cfg`'s launch.
+    #[must_use]
+    pub fn refused(cfg: &ForwardRunConfig) -> Self {
+        Self::Refused {
+            launch_id: cfg.launch_id,
+        }
+    }
+
+    /// The ticket this reply answers.
+    #[must_use]
+    pub fn launch_id(&self) -> u64 {
+        match self {
+            Self::Planned(plan) => plan.launch_id,
+            Self::Refused { launch_id } => *launch_id,
+        }
+    }
 }
 
 // ── T1928 (pass 6) — `LlmConfig` re-exported from the llm crate ───────────────

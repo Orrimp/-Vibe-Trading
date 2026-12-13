@@ -12,10 +12,12 @@
 //! what, and in which prior state. A refactor that "simplifies" one of these
 //! guards changes what the operator sees and leaves every relay test green:
 //!
-//! - **§1 forward plan.** `ForwardPlanReceived` lands on whatever plan is on
-//!   screen: here the cold `Empty`, the `Loading` a promotion sets, and a
-//!   `Ready` plan already there. It leaves the promotion itself in place: the
-//!   forward plan's "you tuned this" strip reads it over the tuned plan.
+//! - **§1 forward plan.** `ForwardPlanReceived` lands the plan of the launch it
+//!   answers (bug-log #244): here a crowned bake-off's launch, the `Loading` a
+//!   promotion's launch sets, and a second crowned launch over a `Ready` plan
+//!   already there. It leaves the promotion itself in place: the forward plan's
+//!   "you tuned this" strip reads it over the tuned plan. Which answers land, and
+//!   which are held, is `forward_launch_ticket.rs`'s (K1-K5).
 //! - **§2 narration.** "Explain" is refused unless a `Ready` bake-off result is
 //!   on screen, and a re-press never clobbers a narration that has resolved
 //!   (`Ready` or `FellBack`, the two resolved states of `NarrationState`).
@@ -68,9 +70,10 @@
 //!   a fresh ticket, bug-log #202); a
 //!   press mid-run keeps the bar and the run where an idle press clears the bar
 //!   and starts one; an idle press on an unrunnable sweep form is refused where
-//!   a runnable one starts. `set_plan` is unconditional, so its pair (an
-//!   `Empty` or a `Ready` plan before the relay) expects the same outcome on
-//!   both sides, by design.
+//!   a runnable one starts. A landing's two-sided pair is the ticket since
+//!   bug-log #244 (an answer to the newest launch draws, an answer to an older
+//!   one is held), pinned in `forward_launch_ticket.rs` (K1-K4); here every plan
+//!   is relayed under the ticket of the launch it answers.
 //! - **Expected values are derived from the inputs, never read off the
 //!   subject:** `ForwardPlanView::from_plan(&plan)` for a relayed plan, the
 //!   fixture mirror itself for a landed result, the params and grid sent for a
@@ -108,10 +111,10 @@
 //!
 //! | # | symbol (file) | quoted line today | mutation | expected RED |
 //! |---|---|---|---|---|
-//! | D-P1 | `ui::state::update`, arm `Message::ForwardPlanReceived` (`crates/ui/src/state.rs`) | `model.forward_plan_screen_state.set_plan(view);` | wrap in `if !matches!(model.forward_plan_screen_state.plan, PanelState::Loading) { … }` | `relayed_plan_resolves_promotion_loading_to_ready` (the tuned plan never resolves the promotion's `Loading`) |
-//! | D-P2 | same arm | `model.forward_plan_screen_state.set_plan(view);` | wrap in `if !matches!(model.forward_plan_screen_state.plan, PanelState::Ready(_)) { … }` | `relayed_second_plan_replaces_the_first` (plan A stays on screen). `relayed_plan_resolves_promotion_loading_to_ready` stays green: it relays only onto `Empty` and `Loading` |
-//! | D-P16 | same arm | `model.forward_plan_screen_state.set_plan(view);` | insert `model.pending_forward_promotion = None;` on the line before it (the promotion "consumed" once its plan arrives) | `relayed_plan_resolves_promotion_loading_to_ready`, at its `D-P16` check (the tuned plan lands, but the promotion the provenance strip reads is gone) |
-//! | D-P15 | `ui::state::promote_swept_config` (private; `crates/ui/src/state.rs`) | `model.forward_plan_screen_state.plan = PanelState::Loading;` | delete the line | `relayed_plan_resolves_promotion_loading_to_ready`, at its `precondition:` that the promotion flipped the seeded crowned plan to `Loading`. Also `promote_swept_config.rs::promote_swept_config_preseeds_target_and_navigates`, at its `D-P15` check (its seeded crowned plan stays `Ready`) |
+//! | D-P1 | RETIRED by bug-log #244 | — | — | Its dimension (a landing onto `Loading` versus onto `Ready`) no longer exists: a launch in flight implies `Loading`, and a plan draws only when its launch is the last in flight. Re-pointed onto `land`, it would mean "no landing ever shows". The landing guard is the ticket, pinned by `forward_launch_ticket.rs` (T-P1..T-P3, K1-K4). The `D-P1:` assertion stays |
+//! | D-P2 | RETIRED by bug-log #244 | — | — | As D-P1: the second plan lands on its own launch's `Loading`, never onto a `Ready` plan |
+//! | D-P16 | `ui::state::update`, arm `Message::ForwardPlanReceived` (`crates/ui/src/state.rs`) | `model.forward_plan_screen_state.land(ticket, view);` (bug-log #244) | insert `model.pending_forward_promotion = None;` on the line before it (the promotion "consumed" once its plan arrives) | `relayed_plan_resolves_promotion_loading_to_ready`, at its `D-P16` check (the tuned plan lands, but the promotion the provenance strip reads is gone) |
+//! | D-P15 | `ui::forward_plan::ForwardPlanScreenState::begin_launch` (`crates/ui/src/forward_plan/state.rs`; every launch, a promotion's included, since bug-log #244) | `self.plan = PanelState::Loading;` | delete the line | `relayed_plan_resolves_promotion_loading_to_ready`, at its `precondition:` that the promotion flipped the seeded crowned plan to `Loading`. Also `promote_swept_config.rs::promote_swept_config_preseeds_target_and_navigates`, at its `D-P15` check (its seeded crowned plan stays `Ready`) |
 //! | D-P17 | `ui::state::promote_swept_config` | `.map_or_else(\|\| model.tune_coin.clone(), Symbol::new);` (bug-log #200; `coin: model.tune_coin.clone(),` before it) | → `.map_or_else(\|\| model.tune_coin.clone(), \|_\| Symbol::new(crate::leaderboard::runner::DEFAULT_BAKEOFF_COIN));` | `promote_swept_config.rs::promote_swept_config_preseeds_target_and_navigates`, at its `D-P17 / D-P18` check, first case (the cold default is neither coin); also `promote_swept_config_carries_the_landed_grids_coin_not_the_tune_coin`, at its `#200: the promotion must carry the coin` check, cases a–d. Outside this command: `forward_plan_promoted_strip_names_the_landed_grids_coin` (2), in the `#200` table of `promote_swept_config.rs` |
 //! | D-P18 | `ui::state::promote_swept_config` | `.map_or_else(\|\| model.tune_coin.clone(), Symbol::new);` | → `.map_or_else(\|\| model.tune_coin.clone(), \|_\| model.leaderboard_screen_state.coin.clone());` | `promote_swept_config.rs::promote_swept_config_preseeds_target_and_navigates`, at its `D-P17 / D-P18` check, first case (the leaderboard has moved on to the other coin); also `promote_swept_config_carries_the_landed_grids_coin_not_the_tune_coin`, at its `#200: the promotion must carry the coin` check, cases a–d (the leaderboard stays on the cold default). Outside this command: as D-P17 |
 //! | D-P19 | `ui::tune::TuneScreenState::range_label_or_default` (`crates/ui/src/tune/screen_state.rs`) | `_ => SmolStr::new(crate::strings::TUNE_PROMOTE_WINDOW_FALLBACK),` | → `_ => SmolStr::default(),` | `promote_swept_config.rs::promote_swept_config_carries_the_swept_window_label`, at its `D-P19` check, first non-`Ready` case (a failed sweep). Its three `Ready` cases pass |
@@ -138,11 +141,13 @@
 //! | D-P14 | `ui::tune::TuneScreenState::finish_run` | `self.running = false;` (its first line) | delete the line | `sweep_lifecycle_running_and_progress_transitions`, at its `D-P14` check; also `sweep_rerun_clears_late_stale_progress`, at its `precondition:` that the sweep completed, and `sweep_double_run_request_mid_run_keeps_progress`, at its `seed: the prior sweep is over` |
 //!
 //! Not pinned here: the binary's half of each arm (the `spawn_bakeoff` /
-//! `spawn_sweep` dispatch, the promotion's `ForwardCommand::Launch`). They live
-//! in `cockpit_live.rs`, a bin target an integration test cannot link
-//! (the K3 #6 `AppState` residual). The Explain `try_send` moved into the
-//! library in bug-log `#202`: `ui::live::update_and_dispatch_explain`, which
-//! `narration_request_correlation.rs` drives.
+//! `spawn_sweep` dispatch). They live in `cockpit_live.rs`, a bin target an
+//! integration test cannot link (the K3 #6 `AppState` residual). The Explain
+//! `try_send` moved into the library in bug-log `#202`:
+//! `ui::live::update_and_dispatch_explain`, which
+//! `narration_request_correlation.rs` drives. The forward launch's `try_send`
+//! moved there in bug-log `#244`: `ui::live::send_forward_launch`, which
+//! `forward_launch_ticket.rs` drives.
 //!
 //! Gated on `live` (the build where the relay seams and the `agent` types
 //! exist), NOT on `fixtures` (`ui::fixtures` is always compiled) and NOT on
@@ -161,7 +166,7 @@ use tokio::time::timeout;
 
 use backtest::progress::BakeoffProgress;
 use trading_core::Symbol;
-use ui::forward_plan::ForwardPlanView;
+use ui::forward_plan::{ForwardLaunchTicket, ForwardPlanView};
 use ui::leaderboard::runner::BakeoffRunResult;
 use ui::leaderboard::{BakeoffReportMirror, LeaderboardLookback, NarrationState};
 use ui::state::{Cockpit, Message, PanelState, Screen, update};
@@ -245,8 +250,14 @@ fn sweep_landed(result: &PanelState<SweepReportMirror>, outcome: &SweepRunResult
 
 /// A populated agent-side `ForwardPlan` (the type the supervisor sends over
 /// `plan_tx`): LONG, last signal BUY, BTCUSDT, 7-day horizon, an SMA rule with
-/// the given windows. Tests vary single fields on the returned value.
-fn agent_plan(strategy: &str, fast_len: u32, slow_len: u32) -> agent::config::ForwardPlan {
+/// the given windows, answering the launch `launch_id` (bug-log #244). Tests
+/// vary single fields on the returned value.
+fn agent_plan(
+    strategy: &str,
+    fast_len: u32,
+    slow_len: u32,
+    launch_id: u64,
+) -> agent::config::ForwardPlan {
     use trading_core::{Money, Price, Quantity, StrategyId, Timestamp, Usdt};
     agent::config::ForwardPlan {
         strategy: StrategyId::new(strategy),
@@ -261,7 +272,25 @@ fn agent_plan(strategy: &str, fast_len: u32, slow_len: u32) -> agent::config::Fo
         sizing_capped: false,
         horizon_days: 7,
         confidence: None,
+        launch_id,
     }
+}
+
+/// Record a crowned bake-off's forward launch through `update` (bug-log #244:
+/// the stock bake-off crowns a row, so its completion is a launch) and return
+/// the ticket it was recorded under, as the `launch_id` its plan echoes.
+fn record_crowned_launch(cockpit: &mut Cockpit) -> u64 {
+    let before = cockpit.forward_plan_screen_state.latest_ticket();
+    update(
+        cockpit,
+        Message::BakeoffRunCompleted(Ok(ui::fixtures::fake_bakeoff_report_mirror())),
+    );
+    let ticket = cockpit.forward_plan_screen_state.latest_ticket();
+    assert!(
+        ticket.is_some() && ticket != before,
+        "seed: the crowned bake-off recorded a forward launch (ticket {before:?} -> {ticket:?})"
+    );
+    ticket.expect("checked above").raw()
 }
 
 /// Await the next item, FAILING the test if nothing resolves in `secs`.
@@ -277,22 +306,25 @@ async fn next_or_fail(
         .unwrap_or_else(|_| panic!("timed out after {secs}s waiting for {what}"))
 }
 
-/// Send one plan into the agent→ui plan channel and return what the relay
-/// yields for it, which must be a `ForwardPlanReceived`.
+/// Send one plan into the agent→ui plan channel (as the agent's
+/// `ForwardLaunchReply::Planned`, bug-log #244) and return what the relay
+/// yields for it, which must be a `ForwardPlanReceived` under the plan's
+/// `launch_id`.
 async fn relay_plan(
-    tx: &tokio::sync::mpsc::Sender<agent::ForwardPlan>,
+    tx: &tokio::sync::mpsc::Sender<agent::ForwardLaunchReply>,
     stream: &mut BoxStream<'static, Message>,
     plan: &agent::config::ForwardPlan,
 ) -> Message {
-    tx.send(plan.clone())
+    tx.send(agent::ForwardLaunchReply::Planned(plan.clone()))
         .await
         .expect("the plan entered the channel (receiver alive)");
     let msg = next_or_fail(stream, 2, "the relayed plan")
         .await
         .expect("the relay yielded the plan, it did not END");
+    let want = ForwardLaunchTicket::from_raw(plan.launch_id);
     assert!(
-        matches!(msg, Message::ForwardPlanReceived(_)),
-        "the plan relay yields ForwardPlanReceived, got {msg:?}"
+        matches!(msg, Message::ForwardPlanReceived(t, _) if t == want),
+        "the plan relay yields ForwardPlanReceived under the plan's launch ticket {want:?}, got {msg:?}"
     );
     msg
 }
@@ -351,22 +383,24 @@ fn bakeoff_mirror_without_rows() -> BakeoffReportMirror {
 /// **D-P1, D-P16 (and D-P15, D-P20).** The production promotion path, end to
 /// end through `update`: a crowned plan is on screen; the operator opens Tune
 /// ("Tune…", `OpenTuneEditor`), runs a sweep, and presses "Use this config" on
-/// a `Ready` grid; `PromoteSweptConfig` flips the plan to `Loading` (no stale
-/// crowned plan) and navigates; the agent resolves the tuned plan and the
-/// relay delivers it. That plan must resolve the `Loading`, and the promotion
-/// must survive it.
+/// a `Ready` grid; `PromoteSweptConfig` records a launch, flips the plan to
+/// `Loading` (no stale crowned plan) and navigates; the agent resolves the
+/// tuned plan and the relay delivers it under the promotion's ticket. That
+/// plan must resolve the `Loading`, and the promotion must survive it.
 ///
-/// - The crowned plan is seeded first, so the `Loading` precondition can fail:
-///   with it on screen, a promotion that leaves the plan alone leaves it
-///   `Ready` (D-P15 is red at that precondition).
+/// - The crowned plan is seeded first, through a crowned bake-off's launch and
+///   the plan relayed under its ticket (bug-log #244), so the `Loading`
+///   precondition can fail: with it on screen, a promotion that leaves the plan
+///   alone leaves it `Ready` (D-P15 is red at that precondition).
 /// - The grid's window is "2024 H2" (Tune is opened on that lookback), not the
 ///   fixture's "2024 H1" and not the fallback phrase, so a promotion that names
 ///   either of those fails the D-P20 precondition. The Tune lookback names the same
 ///   window here, so this test does not tell the grid's label from the
 ///   lookback's; `promote_swept_config.rs` does (D-P24).
-/// - "Nothing is promoted yet" reads the cold default by necessity: nothing in
-///   `update` clears a promotion once one is made (see the
-///   `promote_swept_config.rs` module doc).
+/// - "Nothing is promoted yet" reads the cold default. A crowned bake-off clears
+///   a promotion in `update` since bug-log #244, and this test's seed is one,
+///   made before any promotion, so the check still proves that only the press
+///   wrote the promotion (see the `promote_swept_config.rs` module doc).
 /// - Only the relayed tuned plan can turn `Loading` into `Ready`, and the plan
 ///   on screen is compared with `ForwardPlanView::from_plan` of what was sent,
 ///   not with what arrived.
@@ -376,12 +410,13 @@ fn bakeoff_mirror_without_rows() -> BakeoffReportMirror {
 ///   (`cockpit_live.rs`: "We READ (do NOT take) the promotion").
 #[tokio::test]
 async fn relayed_plan_resolves_promotion_loading_to_ready() {
-    let (tx, rx) = tokio::sync::mpsc::channel::<agent::ForwardPlan>(4);
+    let (tx, rx) = tokio::sync::mpsc::channel::<agent::ForwardLaunchReply>(4);
     let mut stream = ui::live::forward_plan_stream_impl(Some(rx));
     let mut cockpit = Cockpit::new();
 
-    // Seed: the crowned plan is on screen.
-    let crowned = agent_plan("v0.sma", 20, 50);
+    // Seed: a crowned bake-off's launch, and its plan on screen.
+    let t1 = record_crowned_launch(&mut cockpit);
+    let crowned = agent_plan("v0.sma", 20, 50, t1);
     let crowned_view = ForwardPlanView::from_plan(&crowned);
     let msg = relay_plan(&tx, &mut stream, &crowned).await;
     update(&mut cockpit, msg);
@@ -447,6 +482,15 @@ async fn relayed_plan_resolves_promotion_loading_to_ready() {
         grid.range_label.to_string(),
     ));
     update(&mut cockpit, Message::PromoteSweptConfig(params));
+    let t2 = cockpit
+        .forward_plan_screen_state
+        .latest_ticket()
+        .expect("precondition: the promotion recorded a forward launch")
+        .raw();
+    assert_ne!(
+        t2, t1,
+        "precondition: the promotion's launch has its own ticket"
+    );
     assert_eq!(
         cockpit.current_screen,
         Screen::ForwardPlan,
@@ -463,8 +507,9 @@ async fn relayed_plan_resolves_promotion_loading_to_ready() {
         "precondition: the promotion names the tuned config and the window of the grid it came from (D-P20)"
     );
 
-    // The agent resolves the tuned config and the relay delivers its plan.
-    let tuned = agent_plan("v0.5.sma", 10, 20);
+    // The agent resolves the tuned config and the relay delivers its plan,
+    // under the promotion's ticket.
+    let tuned = agent_plan("v0.5.sma", 10, 20, t2);
     let tuned_view = ForwardPlanView::from_plan(&tuned);
     assert_ne!(
         tuned_view, crowned_view,
@@ -495,20 +540,21 @@ async fn relayed_plan_resolves_promotion_loading_to_ready() {
     );
 }
 
-/// **D-P2.** One plan stream for the session, two plans relayed. The first
-/// lands on the cold `Empty`; the second must REPLACE it (a re-crowned pick, or
-/// the agent's next resolution). The two plans differ in strategy, stance,
-/// last signal, rule (an SMA cross against an RSI reversion), last close and
-/// horizon, each asserted below as a fixture pair, so a screen that kept the
-/// first plan cannot match the second.
+/// **D-P2.** One plan stream for the session, two crowned launches, two plans
+/// relayed, each under its own launch's ticket (bug-log #244). The first lands
+/// on its launch's `Loading`; the second must REPLACE it (a re-crowned pick).
+/// The two plans differ in strategy, stance, last signal, rule (an SMA cross
+/// against an RSI reversion), last close and horizon, each asserted below as a
+/// fixture pair, so a screen that kept the first plan cannot match the second.
 #[tokio::test]
 async fn relayed_second_plan_replaces_the_first() {
-    let (tx, rx) = tokio::sync::mpsc::channel::<agent::ForwardPlan>(4);
+    let (tx, rx) = tokio::sync::mpsc::channel::<agent::ForwardLaunchReply>(4);
     let mut stream = ui::live::forward_plan_stream_impl(Some(rx));
     let mut cockpit = Cockpit::new();
 
-    let first = agent_plan("v0.sma", 20, 50);
-    let mut second = agent_plan("v0.5.rsi", 20, 50);
+    let t1 = record_crowned_launch(&mut cockpit);
+    let first = agent_plan("v0.sma", 20, 50, t1);
+    let mut second = agent_plan("v0.5.rsi", 20, 50, 0);
     second.rule = agent::config::PlanRuleKind::RsiReversion { len: 14, lower: 30 };
     second.stance = agent::config::PlanStance::Flat;
     second.latest_signal = Some(agent::config::PlanSignal::Sell);
@@ -551,6 +597,8 @@ async fn relayed_second_plan_replaces_the_first() {
         "precondition: the first plan landed (Ready)"
     );
 
+    // A re-crowned pick: a second bake-off's launch, answered under its ticket.
+    second.launch_id = record_crowned_launch(&mut cockpit);
     let msg = relay_plan(&tx, &mut stream, &second).await;
     update(&mut cockpit, msg);
     assert_eq!(

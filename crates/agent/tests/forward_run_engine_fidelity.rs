@@ -41,6 +41,7 @@ fn fwd_cfg(strategy_id: &str) -> ForwardRunConfig {
         lookback: None,
         param_override: None,
         confidence: None, // P0-3: no scorecard in integration tests
+        launch_id: 0,     // bug-log #244: no cockpit ticket here
     }
 }
 

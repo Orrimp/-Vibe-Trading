@@ -268,8 +268,8 @@ The table is **best-first**. For each strategy you'll see its in-sample
 
 6. **Promote a robust config.** On a **non-fragile** row, press the enabled
    **"Use this config"**. The cockpit records the promotion and **navigates you
-   to ForwardPlan**, which flips to a brief "resolving rules" spinner while the
-   tuned plan is built.
+   to ForwardPlan**, which shows a *"Reading the strategy's standing rules…"*
+   spinner until the tuned plan arrives.
 
 ### Step 5 — Read the forward plan (screen: **ForwardPlan**)
 
@@ -279,8 +279,16 @@ a forecast*:
 
 - A **header that says where the plan came from**: **"Confidence check"** for the
   bake-off's crowned pick, **"Your tuned config"** for a promoted config, which has
-  no confidence check. While a promoted plan is being built the screen shows
-  *"Reading the strategy's standing rules…"* under that header.
+  no confidence check. While a plan is being built (after a crowned bake-off or a
+  promotion) the screen shows *"Reading the strategy's standing rules…"* under that
+  launch's header, and only that launch's own plan replaces it. If the paper run
+  does not start, a *"That paper run didn't start."* warning appears and the screen
+  goes back to what it showed before: the plan that is running, under its own
+  header, or the *"No plan yet"* prompt if no plan has arrived yet (or the spinner,
+  if an earlier launch is still pending). If the paper-trading side stops (for
+  example after the kill switch) while plans are still being built, the warning
+  appears once and the screen shows the plan that is running, or the *"No plan
+  yet"* prompt.
 - A **dated current-stance badge** (FLAT / LONG) as of the last bar.
 - The standing **IF/THEN entry/exit rules** the strategy will follow.
 - The **budget-aware €200 next-BUY sizing** "at the last close".

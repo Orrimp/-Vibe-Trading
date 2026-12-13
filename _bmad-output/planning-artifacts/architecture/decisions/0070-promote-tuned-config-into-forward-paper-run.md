@@ -5,7 +5,7 @@ status: accepted
 date: 2026-06-25
 supersedes: none
 superseded-by: none
-updated: 2026-11-28
+updated: 2026-12-13
 ---
 
 # ADR-0070: Promotion wiring — carry a robust Tune config into the forward paper-trade
@@ -121,7 +121,12 @@ and `PromoteParams → ForwardParamOverride` (binary). Carrying the closed
 `PromoteParams → ForwardParamOverride` map and both forward launch configs now live in
 `ui::live` (`promote_params_to_override`, `crowned_forward_run_config`,
 `promoted_forward_run_config`), and the binary calls them, so a test can pin what each launch
-carries. The boundary is still crossed once. See D11.)*
+carries. The boundary is still crossed once. See D11.)* *(Amended 2026-12-13, bug-log `#244`:
+the press is recorded as a forward launch in `update` (`state::begin_forward_launch`, a ticket
+plus the promotion); the binary sends that launch under its ticket through
+`ui::live::launch_forward_paper_run` (which sends through `ui::live::send_forward_launch` and
+starts the paper run only for a launch it sent), and a launch it cannot send is refused through
+`update`.)*
 
 **D5 — Only `promotable` (non-FRAGILE) configs promote; the FRAGILE lock and the
 frozen gate are untouched; Marginal stays promotable.** `promotable == !Fragile` is
@@ -156,7 +161,21 @@ strategy’s standing rules…"), since only a promotion flips the plan to `Load
 (`screens::forward_plan::tests::header_copy_follows_the_promotion_not_the_bakeoff`), W1
 (`forward_plan_provenance.rs::promoted_copy_says_tuned_not_crowned`) and LR-222
 (`forward_plan_populated_render.rs::promoted_header_is_not_the_crowned_header_on_one_bakeoff`,
-the crowned header on the same bake-off its negative control).)*
+the crowned header on the same bake-off its negative control).)* *(Amended 2026-12-13, bug-log
+`#244`: provenance is per launch. A bake-off that crowns a row (`ui::state::crowned_launch`, the
+one definition `update` and the binary share) and "Use this config" each record a launch with
+its provenance; the plan is `Loading` under the newest launch's provenance until that launch's
+own plan lands; a plan answering any other launch is not drawn (an older one is kept as the
+running plan); a refused launch falls back to the newest launch still in flight, else the running
+plan, else `Empty`, under its own provenance, with a Warning toast ("That paper run didn’t
+start."). `pending_forward_promotion` is the newest in-flight launch's provenance, else the
+landed plan's, written only in `update`; the binary's clear at the send is gone. When the agent's
+reply channel closes, every launch still in flight is refused at once (the plan still running,
+else `Empty`, one toast). The `#222` note "only a promotion flips the plan to `Loading`" no
+longer holds: every launch does. Pinned by `forward_launch_ticket.rs` K1-K6, R1-R3, W1, W2,
+`forward_launch_echo.rs` A1-A3, `runtime::tests` R-A, LR-244
+(`forward_plan_populated_render.rs::a_plan_draws_only_under_the_launch_it_answers`) and LR-244b
+(`a_refused_launch_keeps_the_running_plans_budget_line`).)*
 
 **D7 — Day-1 divergence + fidelity gate (CLAUDE.md non-negotiable, the
 v3-vol-overlay-noop precedent).** New `crates/agent/tests/forward_promotion_divergence.rs`
@@ -224,6 +243,7 @@ the reverse race, a late plan landing under a fresh promotion), filed as `#244` 
 by the D6 amendment, `#223` by ADR-0088 § D5 as amended (a promoted plan offers no export, and
 the export's weak-evidence hint prints only over its TRUST section, ADR-0088 § D3 as amended).
 In `#244`'s windows the header can mislabel the plan on screen; the export is refused there.)*
+*(`#244` resolved 2026-12-13 by the D6 amendment: a plan draws only under the launch it answers.)*
 
 ## Alternatives considered
 
@@ -272,6 +292,17 @@ In `#244`'s windows the header can mislabel the plan on screen; the export is re
 
 ## Changelog
 
+- 2026-12-13 (developer, bug-log `#244`): **D4** the press is recorded as a forward launch in
+  `update` and sent under its ticket by `ui::live::launch_forward_paper_run` (through
+  `send_forward_launch`), which starts the paper run only for a sent launch; a launch that cannot
+  be sent is refused through `update`. **D6** provenance is per launch: a crowned bake-off
+  (`ui::state::crowned_launch`) and a promotion each record a launch; the plan is `Loading` under
+  the newest launch's provenance until its own plan lands, no other plan draws, and a refused
+  launch (or every launch in flight, when the agent's reply channel closes) restores the fallback
+  under its own provenance with a Warning toast;
+  `pending_forward_promotion` is written only in `update`, the binary's clear at the send is
+  gone. **D11** `#244` resolved by D6. D1–D3, D5, D7–D10, the FRAGILE lock, the frozen gate and
+  the scorecard maths unchanged; anchor-neutral (119/119).
 - 2026-11-28 (developer, bug-log `#222`, `#223`): **D6** the header follows the provenance: a
   promotion draws "Your tuned config" and its own caption over the strip, a crowned plan keeps
   "Confidence check"; `screens::forward_plan::header_copy` reads `pending_forward_promotion`

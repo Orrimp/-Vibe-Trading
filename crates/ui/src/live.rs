@@ -867,28 +867,30 @@ pub fn toast_dismiss_stream_impl(
 
 // ── F6 forward-plan recipe (advisor-forward-plan v0.1.0 / ADR-0062 § D4) ─────
 //
-// The agent supervisor sends a `core`-typed `agent::ForwardPlan` over the
-// `RunHandles.plan_tx` channel on each `ForwardCommand::Launch`; the iced thread
-// holds the matching `mpsc::Receiver`. THIS recipe is the "last mile": it drains
-// that receiver, mirrors each `ForwardPlan` into the pure-`ui` `ForwardPlanView`
-// at the recipe boundary (the existing `#[cfg(feature = "live")]` adapter — the
-// engine/agent type never reaches iced state), and emits
-// `Message::ForwardPlanReceived(view)`. Without it, `plan_rx` is never consumed
-// and the live Plan screen stays Empty (the gap this wiring closes).
+// The agent supervisor sends a `core`-typed `agent::ForwardLaunchReply` over the
+// `RunHandles.plan_tx` channel for each `ForwardCommand::Launch` (bug-log #244: the
+// launch's plan, or its refusal, under the launch's ticket); the iced thread holds
+// the matching `mpsc::Receiver`. THIS recipe is the "last mile": it drains that
+// receiver, mirrors each plan into the pure-`ui` `ForwardPlanView` at the recipe
+// boundary (the existing `#[cfg(feature = "live")]` adapter — the engine/agent type
+// never reaches iced state), and emits `Message::ForwardPlanReceived(ticket, view)`
+// or `Message::ForwardLaunchRefused(ticket)` (`forward_launch_reply_to_message`).
+// Without it, `plan_rx` is never consumed and the live Plan screen stays Empty (the
+// gap this wiring closes).
 //
 // mpsc precedent: `LabProgressRecipe` (tokio mpsc in `Arc<Mutex<Option<_>>>`,
 // taken once in `stream()`). The Plan channel is process-lifetime (one cockpit,
 // one launch supervisor) so no salt is needed — a single take is correct.
 
-/// iced `Recipe` that drains the F6 forward-plan return channel and emits
-/// `Message::ForwardPlanReceived` per `agent::ForwardPlan`.
+/// iced `Recipe` that drains the F6 forward-plan return channel and emits one
+/// message per `agent::ForwardLaunchReply` (bug-log #244).
 ///
 /// Batched by [`subscription_batch`] while `SubscriptionCtx::forward_plan` is `Some`.
 /// Mirrors `LabProgressRecipe`'s tokio-mpsc-in-`Mutex` ownership: the receiver
 /// is `take()`-n from the `Arc<Mutex<Option<_>>>` in `stream()`.
 pub struct ForwardPlanRecipe {
     pub rt_handle: tokio::runtime::Handle,
-    pub rx: Arc<std::sync::Mutex<Option<tokio::sync::mpsc::Receiver<agent::ForwardPlan>>>>,
+    pub rx: Arc<std::sync::Mutex<Option<tokio::sync::mpsc::Receiver<agent::ForwardLaunchReply>>>>,
 }
 
 impl Recipe for ForwardPlanRecipe {
@@ -922,27 +924,47 @@ impl Recipe for ForwardPlanRecipe {
 /// an `EventStream`. THIS is the function the relay test exercises — proving the
 /// channel→`Message` "last mile" the fixture render tests bypass.
 ///
-/// - `Some(rx)`: maps each received `agent::ForwardPlan` to
-///   `Message::ForwardPlanReceived(ForwardPlanView::from_plan(&plan))` until the
-///   sender drops (channel closed → stream ends cleanly).
+/// - `Some(rx)`: maps each received `agent::ForwardLaunchReply` through
+///   [`forward_launch_reply_to_message`] (a plan to
+///   `Message::ForwardPlanReceived(ticket, ForwardPlanView::from_plan(&plan))`, a
+///   refusal to `Message::ForwardLaunchRefused(ticket)`, bug-log #244) until the
+///   sender drops; then yields `Message::ForwardLaunchChannelClosed` once (the agent
+///   side ended, so no launch in flight will be answered: bug-log #244, the
+///   `BakeoffNarrationTaskEnded` precedent of bug-log #202) and ends.
 /// - `None` (double-`stream()` after the receiver was already taken): yields
 ///   nothing.
 #[must_use]
 pub fn forward_plan_stream_impl(
-    rx_opt: Option<tokio::sync::mpsc::Receiver<agent::ForwardPlan>>,
+    rx_opt: Option<tokio::sync::mpsc::Receiver<agent::ForwardLaunchReply>>,
 ) -> BoxStream<'static, Message> {
     Box::pin(async_stream::stream! {
         if let Some(mut rx) = rx_opt {
-            while let Some(plan) = rx.recv().await {
+            while let Some(reply) = rx.recv().await {
                 // The ONE place `ui` reads the agent plan type (the INVARIANT
                 // seam) — mirror at the recipe boundary so iced state stays pure.
-                let view = crate::forward_plan::ForwardPlanView::from_plan(&plan);
-                yield Message::ForwardPlanReceived(view);
+                yield forward_launch_reply_to_message(reply);
             }
             debug!(channel = "forward_plan", "plan channel closed — stopping recipe");
+            yield Message::ForwardLaunchChannelClosed;
         }
         // If rx_opt was None: yields nothing (double-stream() after .take()).
     })
+}
+
+/// Map one agent reply into the message that lands it (bug-log #244): the echoed
+/// `launch_id` becomes the [`ForwardLaunchTicket`](crate::forward_plan::ForwardLaunchTicket)
+/// it may land on.
+#[must_use]
+pub fn forward_launch_reply_to_message(reply: agent::ForwardLaunchReply) -> Message {
+    match reply {
+        agent::ForwardLaunchReply::Planned(plan) => Message::ForwardPlanReceived(
+            crate::forward_plan::ForwardLaunchTicket::from_raw(plan.launch_id),
+            crate::forward_plan::ForwardPlanView::from_plan(&plan),
+        ),
+        agent::ForwardLaunchReply::Refused { launch_id } => Message::ForwardLaunchRefused(
+            crate::forward_plan::ForwardLaunchTicket::from_raw(launch_id),
+        ),
+    }
 }
 
 // ── F9 narration-outcome recipe (advisor-llm-narration / ADR-0064 § D3) ──────
@@ -1414,7 +1436,7 @@ pub fn build_subscription_batch_descriptor(
 /// The F6 plan return channel as `cockpit_live` holds it; [`ForwardPlanRecipe`]
 /// takes the receiver once.
 pub type ForwardPlanCell =
-    Arc<std::sync::Mutex<Option<tokio::sync::mpsc::Receiver<agent::ForwardPlan>>>>;
+    Arc<std::sync::Mutex<Option<tokio::sync::mpsc::Receiver<agent::ForwardLaunchReply>>>>;
 
 /// The F9 narration return channel; [`NarrationOutcomeRecipe`] takes it once.
 pub type NarrationOutcomeCell =
@@ -1773,6 +1795,107 @@ pub fn update_and_dispatch_explain(
     ExplainDispatch::Refused(refusal)
 }
 
+// ── Forward launch dispatch (bug-log #244) ─────────────────────────────────
+
+/// Why a forward launch `update` recorded could not be sent to the agent's supervisor.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForwardLaunchSendRefusal {
+    /// No launch config could be built for it.
+    NoConfig,
+    /// The launch channel is full (its four slots hold queued launches).
+    Full,
+    /// The agent side has ended: nothing receives.
+    Closed,
+    /// No launch channel is wired (`forward_tx` is `None`).
+    Unwired,
+}
+
+/// What [`send_forward_launch`] did.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ForwardLaunchDispatch {
+    /// The message recorded no new launch: nothing was sent.
+    Idle,
+    /// The launch was sent under its ticket.
+    Sent(crate::forward_plan::ForwardLaunchTicket),
+    /// The launch could not be sent; `update` landed `ForwardLaunchRefused` for it.
+    Refused(
+        crate::forward_plan::ForwardLaunchTicket,
+        ForwardLaunchSendRefusal,
+    ),
+}
+
+/// Send the forward launch `update` just recorded, if any, under its ticket (bug-log #244).
+/// `launch_before` is `latest_ticket()` read before `update`; a launch was recorded when the
+/// latest ticket differs now. `update` decides what is a launch; this never does. A launch that
+/// cannot be sent lands `ForwardLaunchRefused` through `update`, which restores the fallback.
+#[allow(clippy::result_large_err)] // tokio's TrySendError hands the unsent launch back
+pub fn send_forward_launch(
+    cockpit: &mut crate::state::Cockpit,
+    launch_before: Option<crate::forward_plan::ForwardLaunchTicket>,
+    cfg: Option<agent::ForwardRunConfig>,
+    tx: Option<&tokio::sync::mpsc::Sender<agent::ForwardCommand>>,
+) -> ForwardLaunchDispatch {
+    use tokio::sync::mpsc::error::TrySendError;
+    let Some(ticket) = cockpit.forward_plan_screen_state.latest_ticket() else {
+        return ForwardLaunchDispatch::Idle;
+    };
+    if launch_before == Some(ticket) {
+        return ForwardLaunchDispatch::Idle;
+    }
+    let refusal = match (cfg, tx) {
+        (None, _) => ForwardLaunchSendRefusal::NoConfig,
+        (Some(_), None) => ForwardLaunchSendRefusal::Unwired,
+        (Some(cfg), Some(tx)) => {
+            let (strategy, symbol) = (cfg.strategy.clone(), cfg.symbol.clone());
+            match tx.try_send(agent::ForwardCommand::Launch(agent::ForwardRunConfig {
+                launch_id: ticket.raw(),
+                ..cfg
+            })) {
+                Ok(()) => {
+                    tracing::info!(
+                        strategy = %strategy.0,
+                        symbol = %symbol.0,
+                        launch_id = ticket.raw(),
+                        "F5-LAUNCH: ForwardCommand::Launch sent (bug-log #244)"
+                    );
+                    return ForwardLaunchDispatch::Sent(ticket);
+                }
+                Err(TrySendError::Full(_)) => ForwardLaunchSendRefusal::Full,
+                Err(TrySendError::Closed(_)) => ForwardLaunchSendRefusal::Closed,
+            }
+        }
+    };
+    warn!(
+        ?refusal,
+        launch_id = ticket.raw(),
+        "F5-LAUNCH: forward launch not sent — ForwardLaunchRefused (bug-log #244)"
+    );
+    crate::state::update(cockpit, Message::ForwardLaunchRefused(ticket));
+    ForwardLaunchDispatch::Refused(ticket, refusal)
+}
+
+/// Send the forward launch `update` just recorded ([`send_forward_launch`]) and return the
+/// message that starts its paper run on screen: `ForwardPaperTradeStarted(budget, fx_note)`
+/// only when the launch was sent (bug-log #244). The binary's two dispatch sites (the
+/// promotion and the crowned bake-off) both return this, so they cannot differ in when a
+/// paper run starts. A refused launch, or no launch, starts nothing: `forward_budget` and
+/// `forward_fx` keep the values of the run still going, which the Live P/L, the restored
+/// plan's budget line and its export read.
+#[must_use]
+pub fn launch_forward_paper_run(
+    cockpit: &mut crate::state::Cockpit,
+    launch_before: Option<crate::forward_plan::ForwardLaunchTicket>,
+    cfg: Option<agent::ForwardRunConfig>,
+    tx: Option<&tokio::sync::mpsc::Sender<agent::ForwardCommand>>,
+    budget: trading_core::Money<trading_core::Usdt>,
+    fx_note: Option<trading_core::FxNote>,
+) -> Option<Message> {
+    match send_forward_launch(cockpit, launch_before, cfg, tx) {
+        ForwardLaunchDispatch::Sent(_) => Some(Message::ForwardPaperTradeStarted(budget, fx_note)),
+        ForwardLaunchDispatch::Idle | ForwardLaunchDispatch::Refused(..) => None,
+    }
+}
+
 // ── Forward launch configs (ADR-0060 D6, ADR-0070 D4/D11, bug-log #213) ─────
 //
 // The two `agent::ForwardRunConfig`s the live binary sends as
@@ -1820,6 +1943,7 @@ pub fn crowned_forward_run_config(
         lookback: None,
         param_override: None,
         confidence: bakeoff_confidence(mirror),
+        launch_id: 0, // the dispatch stamps the launch's ticket (send_forward_launch, bug-log #244)
     })
 }
 
@@ -1847,6 +1971,7 @@ pub fn promoted_forward_run_config(
         lookback: None,
         param_override: Some(promote_params_to_override(&promotion.params)),
         confidence: None,
+        launch_id: 0, // the dispatch stamps the launch's ticket (send_forward_launch, bug-log #244)
     })
 }
 

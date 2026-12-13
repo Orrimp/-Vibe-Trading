@@ -56,6 +56,14 @@
 //! promoted header is no taller, and that it shows from the `Loading` frame on.
 //! Writes `/tmp/forward_plan_222_*_render.png`.
 //!
+//! ## bug-log #244 (LR-244, LR-244b)
+//!
+//! [`a_plan_draws_only_under_the_launch_it_answers`] proves a forward plan draws only
+//! under the launch it answers, and `a_refused_launch_keeps_the_running_plans_budget_line`
+//! (cfg `live`, review round R1) that a refused launch leaves the restored plan's budget
+//! line and export button as the running launch drew them. Writes
+//! `/tmp/forward_plan_244_*_render.png` and `/tmp/forward_plan_244b_*_render.png`.
+//!
 //! ## macOS gate (ADR-0057 D2)
 //!
 //! Like `leaderboard_populated_render.rs`, real-renderer pixel assertions are
@@ -637,7 +645,15 @@ fn promoted_after_reopen(swept: &str, reopen: &str) -> Cockpit {
         "precondition: Use this config stored a promotion"
     );
     let plan = ui::fixtures::fake_forward_plan();
-    update(&mut cockpit, Message::ForwardPlanReceived(plan.clone()));
+    // bug-log #244: the tuned plan lands under the promotion's launch ticket.
+    let ticket = cockpit
+        .forward_plan_screen_state
+        .latest_ticket()
+        .expect("precondition: Use this config recorded a forward launch");
+    update(
+        &mut cockpit,
+        Message::ForwardPlanReceived(ticket, plan.clone()),
+    );
     assert!(
         matches!(&cockpit.forward_plan_screen_state.plan, PanelState::Ready(v) if *v == plan),
         "precondition: the tuned plan is on screen"
@@ -825,8 +841,8 @@ fn promote_through_update(cockpit: &mut Cockpit) {
 ///   carries), with the stock bake-off still on the leaderboard. A promotion beside
 ///   a Ready bake-off is the state #222 and #223 were filed against. (The
 ///   identical-view #161 pair, a promotion over the crowned view, is pinned at the
-///   predicate level instead: U1 (b) and `forward_plan_provenance.rs` E1 (d). It is
-///   reachable only through the late-plan race filed in bug-log #244.)
+///   predicate level instead: U1 (b) and `forward_plan_provenance.rs` E1 (d). It was
+///   reachable only through the late-plan race bug-log #244 fixed.)
 /// - P_load: P before the tuned view lands (plan `Loading`, the first frame after
 ///   "Use this config");
 /// - P2: `fake_cockpit_forward_plan_promoted()` (the same tuned view, no bake-off);
@@ -872,7 +888,15 @@ fn promoted_header_is_not_the_crowned_header_on_one_bakeoff() {
         fails.push("precondition: the promotion is pending and the plan is Loading".to_string());
     }
     let mut p = p_load.clone();
-    update(&mut p, Message::ForwardPlanReceived(tuned_view.clone()));
+    // bug-log #244: the tuned plan lands under the promotion's launch ticket.
+    let promoted_ticket = p
+        .forward_plan_screen_state
+        .latest_ticket()
+        .expect("precondition: the promotion recorded a forward launch");
+    update(
+        &mut p,
+        Message::ForwardPlanReceived(promoted_ticket, tuned_view.clone()),
+    );
     if !(matches!(&p.forward_plan_screen_state.plan, PanelState::Ready(v) if *v == tuned_view)
         && matches!(
             (&p.leaderboard_screen_state.result, &c.leaderboard_screen_state.result),
@@ -1004,6 +1028,403 @@ fn promoted_header_is_not_the_crowned_header_on_one_bakeoff() {
         fails.is_empty(),
         "LR-222: {} failure(s):\n  {}\nPNGs: /tmp/forward_plan_222_{{crowned,promoted,\
          promoted_loading,promoted_no_bakeoff,crowned_five_arm}}_render.png",
+        fails.len(),
+        fails.join("\n  ")
+    );
+}
+
+/// The RGBA bytes of the full-width rows `[from, to)` (bug-log #244's body band).
+fn rows_bytes(w: u32, rgba: &[u8], from: u32, to: u32) -> &[u8] {
+    let row = w as usize * 4;
+    &rgba[from as usize * row..to as usize * row]
+}
+
+/// How many rows of `[from, to)` differ between `a` and `b`, over the full width
+/// (`column = false`) or the header text column (`column = true`).
+fn differing_rows(w: u32, a: &[u8], b: &[u8], from: u32, to: u32, column: bool) -> usize {
+    (from..to)
+        .filter(|&y| {
+            if column {
+                column_bytes(w, a, y, y + 1) != column_bytes(w, b, y, y + 1)
+            } else {
+                rows_bytes(w, a, y, y + 1) != rows_bytes(w, b, y, y + 1)
+            }
+        })
+        .count()
+}
+
+/// **LR-244 (bug-log #244, AD-10, ADR-0062 § D4 and ADR-0070 § D6 as amended).** A
+/// forward plan draws only under the launch it answers. Every frame comes from
+/// `Cockpit::new()` through `update`, on the stock bake-off (BTCUSDT, crowned
+/// `v0.sma`, its completion a crowned launch); `crowned` is the plan that bake-off's
+/// launch carries (`fake_forward_plan_crowned_by`), `tuned` the promoted fixture's
+/// view. No `ForwardPaperTradeStarted` is sent, so no export button draws.
+///
+/// - L2 `promoted_loading`: the crowned bake-off (`t1`), then a promotion (`t2`).
+/// - S2 `late_crowned_held`: L2, then `t1`'s crowned plan arrives late (the race
+///   #244 was filed against: HEAD drew it under the promoted header).
+/// - M2 `tuned_after_late_crowned`: S2, then `t2`'s tuned plan.
+/// - M2ref `tuned_in_order`: `t1`, its crowned plan, `t2`, its tuned plan.
+/// - L1 `crowned_loading_over_tuned`: M2ref, then the stock bake-off again (`t3`):
+///   HEAD kept the tuned plan under the crowned header here.
+/// - L1ref `crowned_loading`: `Cockpit::new()`, then the stock bake-off.
+/// - C1 `crowned_after_tuned`: L1, then `t3`'s crowned plan.
+/// - C1ref `crowned_in_order`: the stock bake-off, then its crowned plan.
+/// - Rf `crowned_refused`: L1, then `t3` refused: the tuned plan still running, under
+///   its own (promoted) header.
+///
+/// The header band is `[0, HEADER_TEXT_RIGHT)` × `[0, PROVENANCE_TOP)`; the body band
+/// is the full width × `[PROVENANCE_BOTTOM, h)`.
+/// 1. S2 == L2 over the whole frame: the late crowned plan draws nothing.
+/// 2. M2 == M2ref over the whole frame, and M2 != L2 in the body band ((1)'s negative
+///    control: the matching answer does change the body).
+/// 3. L1 == L1ref over the whole frame, and L1 != M2ref in the header and body bands.
+/// 4. C1 == C1ref over the whole frame, and C1 != L1 in the body band.
+/// 5. Rf == M2ref over the whole frame, and Rf != C1 in the header band.
+///
+/// House rule `#187`: L2's header band has ink, and every frame has ink under its
+/// header (`[PROVENANCE_TOP, h)`, full width). Not the body band: a crowned `Loading`
+/// frame draws its one loading line at y ≈ 133, above `PROVENANCE_BOTTOM`, because no
+/// provenance strip pushes it down (measured on L1 and L1ref).
+///
+/// Writes `/tmp/forward_plan_244_{name}_render.png` for each frame.
+#[test]
+fn a_plan_draws_only_under_the_launch_it_answers() {
+    use ui::forward_plan::ForwardLaunchTicket;
+    use ui::state::{Message, update};
+    let mut fails: Vec<String> = Vec::new();
+
+    let stock = ui::fixtures::fake_bakeoff_report_mirror();
+    let crowned = ui::fixtures::fake_forward_plan_crowned_by(&stock)
+        .expect("precondition: the stock bake-off crowns a row");
+    let PanelState::Ready(tuned) = ui::fixtures::fake_cockpit_forward_plan_promoted()
+        .forward_plan_screen_state
+        .plan
+    else {
+        panic!("precondition: the promoted fixture carries a Ready tuned plan");
+    };
+    let bake = |c: &mut Cockpit| -> ForwardLaunchTicket {
+        let before = c.forward_plan_screen_state.latest_ticket();
+        update(c, Message::BakeoffRunCompleted(Ok(stock.clone())));
+        let t = c.forward_plan_screen_state.latest_ticket();
+        assert!(
+            t.is_some() && t != before,
+            "seed: the stock bake-off recorded a crowned launch"
+        );
+        t.expect("checked above")
+    };
+    let promote = |c: &mut Cockpit| -> ForwardLaunchTicket {
+        let before = c.forward_plan_screen_state.latest_ticket();
+        promote_through_update(c);
+        let t = c.forward_plan_screen_state.latest_ticket();
+        assert!(
+            t.is_some() && t != before && c.pending_forward_promotion.is_some(),
+            "seed: the promotion recorded a launch with its provenance"
+        );
+        t.expect("checked above")
+    };
+    let land =
+        |c: &mut Cockpit, t: ForwardLaunchTicket, view: &ui::forward_plan::ForwardPlanView| {
+            update(c, Message::ForwardPlanReceived(t, view.clone()));
+        };
+
+    let mut l2 = Cockpit::new();
+    let t1 = bake(&mut l2);
+    let t2 = promote(&mut l2);
+    let mut s2 = l2.clone();
+    land(&mut s2, t1, &crowned);
+    let mut m2 = s2.clone();
+    land(&mut m2, t2, &tuned);
+
+    let mut m2ref = Cockpit::new();
+    let r1 = bake(&mut m2ref);
+    land(&mut m2ref, r1, &crowned);
+    let r2 = promote(&mut m2ref);
+    land(&mut m2ref, r2, &tuned);
+
+    let mut l1 = m2ref.clone();
+    let t3 = bake(&mut l1);
+    let mut l1ref = Cockpit::new();
+    let _ = bake(&mut l1ref);
+    let mut c1 = l1.clone();
+    land(&mut c1, t3, &crowned);
+    let mut c1ref = Cockpit::new();
+    let q1 = bake(&mut c1ref);
+    land(&mut c1ref, q1, &crowned);
+    let mut rf = l1.clone();
+    update(&mut rf, Message::ForwardLaunchRefused(t3));
+
+    let is_ready = |c: &Cockpit, v: &ui::forward_plan::ForwardPlanView| matches!(&c.forward_plan_screen_state.plan, PanelState::Ready(p) if p == v);
+    let is_loading = |c: &Cockpit| matches!(c.forward_plan_screen_state.plan, PanelState::Loading);
+    for (ok, what) in [
+        (
+            is_loading(&l2) && l2.pending_forward_promotion.is_some(),
+            "L2 is Loading, promoted",
+        ),
+        (
+            is_loading(&s2) && s2.pending_forward_promotion.is_some(),
+            "S2 is still Loading, promoted",
+        ),
+        (
+            is_ready(&m2, &tuned) && is_ready(&m2ref, &tuned),
+            "M2 and M2ref show the tuned plan",
+        ),
+        (
+            is_loading(&l1) && l1.pending_forward_promotion.is_none(),
+            "L1 is Loading with the promotion cleared",
+        ),
+        (
+            is_ready(&c1, &crowned) && is_ready(&c1ref, &crowned),
+            "C1 and C1ref show the crowned plan",
+        ),
+        (
+            is_ready(&rf, &tuned)
+                && rf.pending_forward_promotion == m2ref.pending_forward_promotion,
+            "Rf shows the tuned plan under its own promotion",
+        ),
+    ] {
+        if !ok {
+            fails.push(format!("precondition: {what}"));
+        }
+    }
+
+    let frames = [
+        ("promoted_loading", l2),
+        ("late_crowned_held", s2),
+        ("tuned_after_late_crowned", m2),
+        ("tuned_in_order", m2ref),
+        ("crowned_loading_over_tuned", l1),
+        ("crowned_loading", l1ref),
+        ("crowned_after_tuned", c1),
+        ("crowned_in_order", c1ref),
+        ("crowned_refused", rf),
+    ]
+    .map(|(name, cockpit)| {
+        let (w, h, rgba) = render_forward_plan_rgba(cockpit);
+        if let Some(img) = image::RgbaImage::from_raw(w, h, rgba.clone()) {
+            let _ = img.save(format!("/tmp/forward_plan_244_{name}_render.png"));
+        }
+        (name, w, h, rgba)
+    });
+    let (w, h) = (frames[0].1, frames[0].2);
+    assert!(
+        frames.iter().all(|(_, fw, fh, _)| (*fw, *fh) == (w, h)),
+        "every frame renders at the same size"
+    );
+    let [l2, s2, m2, m2ref, l1, l1ref, c1, c1ref, rf] =
+        [0, 1, 2, 3, 4, 5, 6, 7, 8].map(|i| frames[i].3.as_slice());
+    let header = |a: &[u8], b: &[u8]| differing_rows(w, a, b, 0, PROVENANCE_TOP, true);
+    let body = |a: &[u8], b: &[u8]| differing_rows(w, a, b, PROVENANCE_BOTTOM, h, false);
+    let whole = |a: &[u8], b: &[u8]| differing_rows(w, a, b, 0, h, false);
+
+    // House rule #187: the frames draw.
+    let l2_header_ink: u64 = (0..PROVENANCE_TOP).map(|y| column_row_fg(w, l2, y)).sum();
+    if l2_header_ink == 0 {
+        fails.push("(#187) L2's header band must draw ink".to_string());
+    }
+    for (name, _, _, rgba) in &frames {
+        if foreground_in_band(w, rgba, PROVENANCE_TOP, h) == 0 {
+            fails.push(format!("(#187) {name} must draw ink under its header"));
+        }
+    }
+
+    let measured = [
+        ("(1) S2 vs L2 whole", whole(s2, l2)),
+        ("(2) M2 vs M2ref whole", whole(m2, m2ref)),
+        ("(2) M2 vs L2 body", body(m2, l2)),
+        ("(3) L1 vs L1ref whole", whole(l1, l1ref)),
+        ("(3) L1 vs M2ref header", header(l1, m2ref)),
+        ("(3) L1 vs M2ref body", body(l1, m2ref)),
+        ("(4) C1 vs C1ref whole", whole(c1, c1ref)),
+        ("(4) C1 vs L1 body", body(c1, l1)),
+        ("(5) Rf vs M2ref whole", whole(rf, m2ref)),
+        ("(5) Rf vs C1 header", header(rf, c1)),
+    ];
+    eprintln!(
+        "LR-244 MEASURED: differing rows {}; L2 header ink {l2_header_ink} px",
+        measured
+            .iter()
+            .map(|(k, n)| format!("{k} {n}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    for (key, rows) in measured {
+        let want_equal = key.ends_with("whole");
+        if want_equal != (rows == 0) {
+            fails.push(format!(
+                "{key}: {rows} differing row(s); want {}",
+                if want_equal {
+                    "none (byte-identical)"
+                } else {
+                    "some"
+                }
+            ));
+        }
+    }
+    assert!(
+        fails.is_empty(),
+        "LR-244: {} failure(s):\n  {}\nPNGs: /tmp/forward_plan_244_{{promoted_loading,\
+         late_crowned_held,tuned_after_late_crowned,tuned_in_order,crowned_loading_over_tuned,\
+         crowned_loading,crowned_after_tuned,crowned_in_order,crowned_refused}}_render.png",
+        fails.len(),
+        fails.join("\n  ")
+    );
+}
+
+/// **LR-244b (bug-log #244, review round R1, AD-10, ADR-0060 § D6 as amended).** A refused
+/// launch keeps the running plan's budget line. Every frame comes from `Cockpit::new()`
+/// through `update` and `ui::live::launch_forward_paper_run` (the helper both of the
+/// binary's dispatch sites return), applying what it returns as the binary's `Task::done`
+/// does, on the stock bake-off and its crowned plan. `run1` is €200 at 1 (200 USDT, the
+/// crowned plan's own budget, so its export button draws), `run2` €300 at 1.25.
+///
+/// - R0 `budget_running`: the bake-off, sent with run1, its crowned plan landed.
+/// - Rk `budget_kept_after_refusal`: R0, then the bake-off again with run2, its channel
+///   closed: refused, the crowned plan restored, no paper run started.
+/// - Rh `budget_of_refused_launch` (the negative control): Rk plus the
+///   `ForwardPaperTradeStarted(run2)` the binary sent before the review round.
+///
+/// 1. Rk == R0 over the whole frame.
+/// 2. Rh != R0 in the body band (the sizing block's budget line names run2's euros, USDT
+///    and rate) and in the full-width header band (run2's budget is not the plan's, so the
+///    export button is gone).
+///
+/// House rule `#187`: every frame draws ink under its header. Writes
+/// `/tmp/forward_plan_244b_{name}_render.png` for each frame.
+#[cfg(feature = "live")]
+#[test]
+fn a_refused_launch_keeps_the_running_plans_budget_line() {
+    use rust_decimal_macros::dec;
+    use ui::state::{Message, update};
+    let mut fails: Vec<String> = Vec::new();
+
+    let stock = ui::fixtures::fake_bakeoff_report_mirror();
+    let crowned = ui::fixtures::fake_forward_plan_crowned_by(&stock)
+        .expect("precondition: the stock bake-off crowns a row");
+    let conv =
+        |eur, rate| trading_core::BudgetConversion::new(eur, trading_core::FxRate::config(rate));
+    let (run1, run2) = (conv(dec!(200), dec!(1)), conv(dec!(300), dec!(1.25)));
+    assert!(
+        run1.usdt().amount() == crowned.budget && run2.usdt() != run1.usdt(),
+        "fixture: run1 is the crowned plan's budget, run2 another"
+    );
+    let launch = |c: &mut Cockpit,
+                  run: &trading_core::BudgetConversion,
+                  tx: &tokio::sync::mpsc::Sender<agent::ForwardCommand>|
+     -> Option<Message> {
+        let before = c.forward_plan_screen_state.latest_ticket();
+        update(c, Message::BakeoffRunCompleted(Ok(stock.clone())));
+        let got = ui::live::launch_forward_paper_run(
+            c,
+            before,
+            ui::live::crowned_forward_run_config(&stock, run.usdt()),
+            Some(tx),
+            run.usdt(),
+            Some(run.fx_note()),
+        );
+        if let Some(msg) = got.clone() {
+            update(c, msg);
+        }
+        got
+    };
+
+    let (tx, _rx) = tokio::sync::mpsc::channel::<agent::ForwardCommand>(4);
+    let mut r0 = Cockpit::new();
+    let started = launch(&mut r0, &run1, &tx);
+    let t0 = r0
+        .forward_plan_screen_state
+        .latest_ticket()
+        .expect("precondition: the bake-off recorded a launch");
+    update(&mut r0, Message::ForwardPlanReceived(t0, crowned.clone()));
+    let (closed_tx, closed_rx) = tokio::sync::mpsc::channel::<agent::ForwardCommand>(1);
+    drop(closed_rx);
+    let mut rk = r0.clone();
+    let refused = launch(&mut rk, &run2, &closed_tx);
+    let mut rh = rk.clone();
+    update(
+        &mut rh,
+        Message::ForwardPaperTradeStarted(run2.usdt(), Some(run2.fx_note())),
+    );
+
+    let is_crowned = |c: &Cockpit| matches!(&c.forward_plan_screen_state.plan, PanelState::Ready(p) if *p == crowned);
+    for (ok, what) in [
+        (
+            started.is_some() && is_crowned(&r0) && r0.forward_fx == Some(run1.fx_note()),
+            "R0 shows the crowned plan on run1's budget",
+        ),
+        (
+            refused.is_none() && is_crowned(&rk) && rk.forward_fx == Some(run1.fx_note()),
+            "Rk: the refused launch started nothing and restored the crowned plan",
+        ),
+        (
+            is_crowned(&rh) && rh.forward_fx == Some(run2.fx_note()),
+            "Rh carries run2's budget over the crowned plan",
+        ),
+    ] {
+        if !ok {
+            fails.push(format!("precondition: {what}"));
+        }
+    }
+
+    let frames = [
+        ("budget_running", r0),
+        ("budget_kept_after_refusal", rk),
+        ("budget_of_refused_launch", rh),
+    ]
+    .map(|(name, cockpit)| {
+        let (w, h, rgba) = render_forward_plan_rgba(cockpit);
+        if let Some(img) = image::RgbaImage::from_raw(w, h, rgba.clone()) {
+            let _ = img.save(format!("/tmp/forward_plan_244b_{name}_render.png"));
+        }
+        (name, w, h, rgba)
+    });
+    let (w, h) = (frames[0].1, frames[0].2);
+    assert!(
+        frames.iter().all(|(_, fw, fh, _)| (*fw, *fh) == (w, h)),
+        "every frame renders at the same size"
+    );
+    let [r0, rk, rh] = [0, 1, 2].map(|i| frames[i].3.as_slice());
+    for (name, _, _, rgba) in &frames {
+        if foreground_in_band(w, rgba, PROVENANCE_TOP, h) == 0 {
+            fails.push(format!("(#187) {name} must draw ink under its header"));
+        }
+    }
+    let measured = [
+        ("(1) Rk vs R0 whole", differing_rows(w, rk, r0, 0, h, false)),
+        (
+            "(2) Rh vs R0 body",
+            differing_rows(w, rh, r0, PROVENANCE_BOTTOM, h, false),
+        ),
+        (
+            "(2) Rh vs R0 header full width",
+            differing_rows(w, rh, r0, 0, PROVENANCE_TOP, false),
+        ),
+    ];
+    eprintln!(
+        "LR-244b MEASURED: differing rows {}",
+        measured
+            .iter()
+            .map(|(k, n)| format!("{k} {n}"))
+            .collect::<Vec<_>>()
+            .join(", ")
+    );
+    for (key, rows) in measured {
+        let want_equal = key.ends_with("whole");
+        if want_equal != (rows == 0) {
+            fails.push(format!(
+                "{key}: {rows} differing row(s); want {}",
+                if want_equal {
+                    "none (byte-identical)"
+                } else {
+                    "some"
+                }
+            ));
+        }
+    }
+    assert!(
+        fails.is_empty(),
+        "LR-244b: {} failure(s):\n  {}\nPNGs: /tmp/forward_plan_244b_{{budget_running,\
+         budget_kept_after_refusal,budget_of_refused_launch}}_render.png",
         fails.len(),
         fails.join("\n  ")
     );

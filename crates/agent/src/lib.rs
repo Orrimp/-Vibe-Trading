@@ -26,7 +26,8 @@ pub use activity::{
 pub use activity_audit_aggregator::spawn_aggregator;
 pub use bus::EventBus;
 pub use config::{
-    ForwardParamOverride, ForwardPlan, ForwardRunConfig, PlanRuleKind, PlanSignal, PlanStance,
+    ForwardLaunchReply, ForwardParamOverride, ForwardPlan, ForwardRunConfig, PlanRuleKind,
+    PlanSignal, PlanStance,
 };
 pub use kill_switch::{
     AgentMode, CommandIncidentSpawner, HaltReason, IncidentSpawnArgs, IncidentSpawner, KillSwitch,

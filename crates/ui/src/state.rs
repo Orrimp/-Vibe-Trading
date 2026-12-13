@@ -880,11 +880,13 @@ pub struct TrailScreenState {
 /// carried from the Tune editor's "Use this config".
 ///
 /// This is the UI→binary handoff for promotion: the pure `update` arm
-/// ([`promote_swept_config`]) sets `pending_forward_promotion =
-/// Some(ForwardPromotion { .. })` + navigates to the forward plan; on the press
-/// `cockpit_live.rs` fires the `ForwardCommand::Launch` that
-/// `ui::live::promoted_forward_run_config` builds from it (bug-log #213), reading
-/// it, not taking it. A crowned launch clears it (ADR-0070 § D6).
+/// ([`promote_swept_config`]) records the press as a forward launch with this
+/// promotion (`pending_forward_promotion = Some(ForwardPromotion { .. })`, a
+/// ticket, the plan `Loading`; bug-log #244) + navigates to the forward plan; on
+/// the press `cockpit_live.rs` sends, under that ticket, the `ForwardCommand::Launch`
+/// that `ui::live::promoted_forward_run_config` builds from it (bug-log #213),
+/// reading it, not taking it. A crowned launch clears it, in `update`
+/// (ADR-0070 § D6 as amended).
 /// Carries ONLY `core` + UI types — no engine type crosses into `update`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForwardPromotion {
@@ -1198,9 +1200,9 @@ pub struct Cockpit {
     /// forward-launch target, set when the operator clicks "Use this config" on a
     /// PROMOTABLE Tune row. Two jobs, both keyed on this ONE field (no extra
     /// bool):
-    /// - **launch (binary):** `cockpit_live.rs` fires `ForwardCommand::Launch`
-    ///   with the tuned override when it sees a `PromoteSweptConfig` message (the
-    ///   crowned-pick precedent); it does NOT clear this field, so it persists.
+    /// - **launch (binary):** `cockpit_live.rs` sends the `ForwardCommand::Launch`
+    ///   with the tuned override that `update` recorded for a `PromoteSweptConfig`
+    ///   message, under its ticket (bug-log #244); it never writes this field.
     /// - **provenance (view):** the forward-plan screen renders the "you tuned
     ///   this" strip while this is `Some` (distinct from the crowned "best of the
     ///   bake-off" framing), and two more readers key on the same field (ADR-0070 §
@@ -1209,8 +1211,11 @@ pub struct Cockpit {
     ///   `screens::forward_plan::crowned_export_pair` refuses the export (bug-log
     ///   #223).
     ///
-    /// `None` at cold-start. CLEARED when a crowned bake-off pick launches (so a
-    /// prior promotion's header never lingers over a crowned plan).
+    /// Bug-log #244 (ADR-0070 § D6 as amended): this is the provenance of the newest
+    /// forward launch in flight, or, when none is, of the plan that last landed. It is
+    /// written only in `update`, by `begin_forward_launch` (every launch: a promotion
+    /// sets it, a crowned bake-off clears it) and by the `ForwardLaunchRefused` arm (the
+    /// fallback's provenance); a landing plan never writes it. `None` at cold-start.
     pub pending_forward_promotion: Option<ForwardPromotion>,
 
     /// Phase F — Memory-screen per-session state (ui-rethink-phase-f-memory-models-assistant
@@ -2715,8 +2720,25 @@ pub enum Message {
     /// pure-`ui` `ForwardPlanView` at the recipe boundary (the engine/agent
     /// type never crosses into iced state — the INVARIANT seam, exactly like
     /// `BakeoffRunCompleted` carrying a `BakeoffReportMirror`, not the engine
-    /// `BakeoffReport`). Lands `Ready(view)` on the forward-plan screen state.
-    ForwardPlanReceived(crate::forward_plan::ForwardPlanView),
+    /// `BakeoffReport`), under the ticket of the forward launch it answers
+    /// (bug-log #244; `ui::live::forward_launch_reply_to_message`). Lands only on
+    /// that launch.
+    ForwardPlanReceived(
+        crate::forward_plan::ForwardLaunchTicket,
+        crate::forward_plan::ForwardPlanView,
+    ),
+    /// The forward launch `ticket` did not start (bug-log #244): not sent
+    /// (`ui::live::send_forward_launch`), not built, or refused in research mode
+    /// (`agent::ForwardLaunchReply::Refused`). Restores the fallback, with a Warning
+    /// toast, when it was the newest launch.
+    ForwardLaunchRefused(crate::forward_plan::ForwardLaunchTicket),
+    /// The agent's plan-return channel closed (the agent side ended: a kill-switch halt,
+    /// a cancelled run or a panicked supervisor), so no launch still in flight will be
+    /// answered (bug-log #244, the `BakeoffNarrationTaskEnded` precedent of bug-log #202).
+    /// Yielded once by `ui::live::forward_plan_stream_impl` when its sender drops. Retires
+    /// every launch in flight and restores the plan still running, else `Empty`, with one
+    /// Warning toast; with nothing in flight it changes nothing.
+    ForwardLaunchChannelClosed,
 
     // ── advisor-handoff-export v0.1.0 (P5, ADR-0088) — the SUGGEST export ─────
     /// The operator pressed "Export this plan" on the `Screen::ForwardPlan`
@@ -2741,8 +2763,8 @@ pub enum Message {
     ActivityEventReceived(ActivityEvent),
 
     // ── F5 — Forward paper-trade budget framing ───────────────────────────────
-    /// The cockpit binary emits this ONCE when it starts a forward paper run
-    /// with a concrete budget (€200 ≈ 200 USDT). The update arm sets
+    /// The cockpit binary emits this ONCE when it has sent a forward launch with a concrete
+    /// budget (€200 ≈ 200 USDT), never for one it could not send (bug-log #244). The arm sets
     /// `Cockpit::forward_budget = Some(budget)` so the Live screen can
     /// render the P/L = equity − budget framing.
     ///
@@ -2793,8 +2815,8 @@ fn parse_sma_window(s: &str) -> Option<usize> {
 /// - Stamps `created_at: Instant::now()` so the `ToastTick` auto-dismiss arm
 ///   can compare elapsed time against `TOAST_AUTODISMISS`.
 ///
-/// Called by the `ShowToast`, `ShowToastWithSeverity`, and `LabToggleCompare`
-/// arms in `update`.
+/// Called by the `ShowToast`, `ShowToastWithSeverity`, `LabToggleCompare` and
+/// `ForwardLaunchRefused` arms in `update`, among others.
 fn enqueue_toast(model: &mut Cockpit, message: SmolStr, severity: ToastSeverity) {
     let id = model.toast_next_id.get();
     model.toast_next_id.set(id.wrapping_add(1));
@@ -2872,15 +2894,17 @@ fn open_lab_from_compare(
 ///
 /// Mirrors the [`open_strategy_in_lab`] navigate-and-preseed precedent: a PURE
 /// state transition (no async, no engine type). It (a) resolves the family →
-/// the `StrategyId` the forward path dispatches on, (b) stores the
-/// [`ForwardPromotion`] the binary launches from AND the view renders the
-/// "you tuned this" provenance header from (ONE field, no extra flag), and
-/// (c) navigates to `Screen::ForwardPlan`.
+/// the `StrategyId` the forward path dispatches on, (b) records the press as a
+/// forward launch with its [`ForwardPromotion`] ([`begin_forward_launch`], bug-log
+/// #244): the promotion the binary launches from AND the view renders the "you
+/// tuned this" provenance header from (ONE field, no extra flag), under a ticket the
+/// binary sends it by, and (c) navigates to `Screen::ForwardPlan`.
 ///
-/// The plan flips to `Loading` so the operator sees the "reading the strategy's
-/// rules" spinner until the agent returns the tuned plan over the plan channel —
-/// never a stale crowned plan. Only PROMOTABLE rows reach here (the view gates
-/// the affordance), so the gate verdict is never re-read.
+/// The launch flips the plan to `Loading` so the operator sees the "reading the
+/// strategy's rules" spinner until the agent returns THIS launch's plan over the plan
+/// channel — never a stale crowned plan, and never a late plan of an older launch.
+/// Only PROMOTABLE rows reach here (the view gates the affordance), so the gate
+/// verdict is never re-read.
 fn promote_swept_config(model: &mut Cockpit, params: crate::tune::PromoteParams) {
     use crate::tune::PromoteParams;
 
@@ -2900,18 +2924,60 @@ fn promote_swept_config(model: &mut Cockpit, params: crate::tune::PromoteParams)
         .tune_screen_state
         .landed_coin()
         .map_or_else(|| model.tune_coin.clone(), Symbol::new);
-    // (b) Store the promotion: the binary's launch target AND the view's provenance.
-    model.pending_forward_promotion = Some(ForwardPromotion {
+    // (b) Record the launch: the binary's launch target AND the view's provenance,
+    // under a ticket, with the plan Loading until this launch's plan lands (#244).
+    let promotion = ForwardPromotion {
         strategy_id,
         coin,
         params,
         window_label,
-    });
+    };
+    begin_forward_launch(model, Some(promotion));
 
-    // (c) Navigate to the forward plan. The plan flips to Loading so the operator
-    // never sees a stale crowned plan while the agent resolves the tuned one.
-    model.forward_plan_screen_state.plan = PanelState::Loading;
+    // (c) Navigate to the forward plan.
     model.current_screen = Screen::ForwardPlan;
+}
+
+/// Bug-log #244 (ADR-0060 § D6, ADR-0070 § D6 as amended) — the bake-off a forward launch
+/// answers: `Some(mirror)` exactly when `outcome` crowns a row. The one definition of "this
+/// bake-off is a forward launch": `update`'s `BakeoffRunCompleted` arm records the launch by
+/// it, and `cockpit_live.rs` fetches its FX rate and builds the crowned config by it, so the
+/// two cannot disagree (bug-log #300's one-predicate rule).
+#[must_use]
+pub fn crowned_launch(
+    outcome: &crate::leaderboard::runner::BakeoffRunResult,
+) -> Option<&crate::leaderboard::BakeoffReportMirror> {
+    outcome
+        .as_ref()
+        .ok()
+        .filter(|mirror| mirror.crowned_row().is_some())
+}
+
+/// Record a forward launch (bug-log #244, ADR-0070 § D6 as amended): its provenance is the
+/// screen's from now on, over a `Loading` plan, until the agent answers it or it is refused.
+/// `None` is a bake-off's crowned launch, which clears any promotion (the binary used to, at
+/// the send). The binary's promoted config reads `pending_forward_promotion` right after.
+fn begin_forward_launch(model: &mut Cockpit, promotion: Option<ForwardPromotion>) {
+    model.pending_forward_promotion.clone_from(&promotion);
+    model.forward_plan_screen_state.begin_launch(promotion);
+}
+
+/// After a refusal (bug-log #244): when the screen fell back, its provenance becomes the
+/// fallback's and ONE Warning toast says the run did not start. Shared by
+/// `ForwardLaunchRefused` (one launch) and `ForwardLaunchChannelClosed` (every launch in
+/// flight), so the two cannot differ in what a refusal shows.
+fn restore_after_forward_refusal(
+    model: &mut Cockpit,
+    refusal: crate::forward_plan::ForwardRefusal,
+) {
+    if let crate::forward_plan::ForwardRefusal::Restored { promotion } = refusal {
+        model.pending_forward_promotion = promotion;
+        enqueue_toast(
+            model,
+            SmolStr::new(crate::strings::FORWARD_LAUNCH_REFUSED),
+            ToastSeverity::Warning,
+        );
+    }
 }
 
 /// Where `Cockpit::boot` opens the session log, or `None` for no log (bug-log `#259`,
@@ -4033,7 +4099,13 @@ fn update_state_machine(model: &mut Cockpit, msg: Message) {
             // (and any lingering progress). The engine `BakeoffReport` was
             // already mirrored into the pure-`ui` `BakeoffReportMirror` at the
             // dispatch boundary in `spawn_bakeoff`.
+            // bug-log #244: a bake-off that crowns a row is a forward launch (ADR-0060 § D6),
+            // recorded here by `crowned_launch`, the one definition the binary sends by.
+            let crowned = crowned_launch(&outcome).is_some();
             model.leaderboard_screen_state.finish_run(outcome);
+            if crowned {
+                begin_forward_launch(model, None);
+            }
         }
         Message::BakeoffProgress(progress) => {
             // Candidate-level progress from the in-flight bake-off → drives the
@@ -4182,12 +4254,36 @@ fn update_state_machine(model: &mut Cockpit, msg: Message) {
         }
 
         // ── advisor-forward-plan v0.1.0 (roadmap F6) — the forward plan ──────
-        Message::ForwardPlanReceived(view) => {
+        Message::ForwardPlanReceived(ticket, view) => {
             // Land the already-mirrored plan view on the forward-plan screen
-            // state (Ready). Pure — the `ForwardPlan` → `ForwardPlanView`
-            // mirror happened at the recipe boundary (the binary side), so the
-            // engine/agent type never reaches `update` (the INVARIANT seam).
-            model.forward_plan_screen_state.set_plan(view);
+            // state. Pure — the `ForwardPlan` → `ForwardPlanView` mirror happened
+            // at the recipe boundary (the binary side), so the engine/agent type
+            // never reaches `update` (the INVARIANT seam).
+            // bug-log #244: a plan lands only on the launch it answers; an answer to an
+            // older launch, while a newer one is in flight, is recorded as running and not
+            // drawn under the newer launch's provenance. A landing writes no provenance:
+            // `pending_forward_promotion` already is the answered launch's when it draws.
+            model.forward_plan_screen_state.land(ticket, view);
+        }
+        Message::ForwardLaunchRefused(ticket) => {
+            // bug-log #244: the launch did not start (not sent, not built, or research
+            // mode). When it was the newest, the screen falls back, under the fallback's
+            // own provenance, and a Warning toast says the run did not start.
+            let refusal = model.forward_plan_screen_state.refuse(ticket);
+            restore_after_forward_refusal(model, refusal);
+        }
+        Message::ForwardLaunchChannelClosed => {
+            // bug-log #244: the agent side ended, so no launch in flight will be answered.
+            // All are retired at once: the screen falls back to the plan still running, else
+            // `Empty`, under its own provenance, with ONE Warning toast.
+            let refusal = model.forward_plan_screen_state.refuse_all();
+            if refusal != crate::forward_plan::ForwardRefusal::Unchanged {
+                tracing::warn!(
+                    "F6-PLAN: the plan channel closed with forward launches in flight \
+                     — refused (bug-log #244)"
+                );
+            }
+            restore_after_forward_refusal(model, refusal);
         }
 
         // ── advisor-handoff-export v0.1.0 (P5, ADR-0088) — the SUGGEST export ─

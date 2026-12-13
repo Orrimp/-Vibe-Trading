@@ -35,7 +35,9 @@
 //! with the whole list; of each `OpenTuneEditor` it checks the Tune coin, not
 //! the navigation).
 //! The crowned plan of the first test is handed to `update` as the
-//! `ForwardPlanReceived` the agent's relay yields. The relay seam
+//! `ForwardPlanReceived` the agent's relay yields, under the ticket of the
+//! crowned bake-off's launch, recorded first (`BakeoffRunCompleted`, bug-log
+//! #244: a plan lands only on the launch it answers). The relay seam
 //! (`ui::live::forward_plan_stream_impl`) exists only under `live`, and this
 //! file carries no `cfg` gate; `advisor_recipe_state_gating.rs` drives the same
 //! promotion with the plan relayed over a real channel.
@@ -70,13 +72,12 @@
 //!
 //! Two preconditions read a cold default, by necessity:
 //!
-//! - "nothing is promoted yet", before the press. `update` has one writer of
-//!   `pending_forward_promotion` (`ui::state::promote_swept_config`) and
-//!   nothing in it clears the field (the binary does, in `cockpit_live.rs`), so
-//!   no message sequence can put a promotion there and take it away again. The
-//!   check fails only if a message on the way to the press writes one, which is
-//!   what it is for: it proves the promotion checked afterwards came from the
-//!   press.
+//! - "nothing is promoted yet", before the press. A crowned bake-off clears
+//!   `pending_forward_promotion` in `update` (bug-log #244: every forward
+//!   launch writes its provenance), and the seed's bake-off runs before any
+//!   promotion, so the check still proves the promotion checked afterwards came
+//!   from the press: it fails only if a message on the way to the press writes
+//!   one, which is what it is for.
 //! - the SMA family after `OpenTuneEditor` on SMA. SMA is the default family
 //!   of `TuneScreenState`; the MACD, RSI and Bollinger cases do move it.
 //!
@@ -280,9 +281,20 @@ fn promote_swept_config_preseeds_target_and_navigates() {
     for (tune, board) in cases {
         let mut cockpit = Cockpit::new();
 
-        // Seed: the crowned plan is on screen.
+        // Seed: a crowned bake-off's launch, and its plan on screen (bug-log #244).
+        update(
+            &mut cockpit,
+            Message::BakeoffRunCompleted(Ok(ui::fixtures::fake_bakeoff_report_mirror())),
+        );
+        let ticket = cockpit
+            .forward_plan_screen_state
+            .latest_ticket()
+            .unwrap_or_else(|| panic!("[{tune}] seed: the crowned bake-off recorded a launch"));
         let crowned = ui::fixtures::fake_forward_plan();
-        update(&mut cockpit, Message::ForwardPlanReceived(crowned.clone()));
+        update(
+            &mut cockpit,
+            Message::ForwardPlanReceived(ticket, crowned.clone()),
+        );
         assert!(
             matches!(&cockpit.forward_plan_screen_state.plan, PanelState::Ready(v) if *v == crowned),
             "[{tune}] seed: the crowned plan is on screen, got {}",

@@ -415,13 +415,14 @@ fn main() -> Result<()> {
     let (forward_tx_live, forward_rx_live) = tokio::sync::mpsc::channel::<agent::ForwardCommand>(4);
 
     // F6-PLAN (ADR-0062 § D4) — build the forward-plan return channel.
-    // The runtime side holds `plan_tx` (Sender) and sends a ForwardPlan on
-    // each ForwardCommand::Launch. The iced side holds `plan_rx_live`
-    // (Receiver), consumed by `ForwardPlanRecipe` in `subscription()` (the
-    // "last mile" that feeds the F6 Plan surface). Depth = 4 (same rationale
-    // as the forward_command channel).
+    // The runtime side holds `plan_tx` (Sender) and answers each
+    // ForwardCommand::Launch with an `agent::ForwardLaunchReply` under the launch's
+    // ticket: its plan, or its refusal (a failed build, or research mode; bug-log
+    // #244). The iced side holds `plan_rx_live` (Receiver), consumed by
+    // `ForwardPlanRecipe` in `subscription()` (the "last mile" that feeds the F6
+    // Plan surface). Depth = 4 (same rationale as the forward_command channel).
     #[cfg(feature = "live")]
-    let (plan_tx_live, plan_rx_live) = tokio::sync::mpsc::channel::<agent::ForwardPlan>(4);
+    let (plan_tx_live, plan_rx_live) = tokio::sync::mpsc::channel::<agent::ForwardLaunchReply>(4);
 
     // F9-NARRATION (ADR-0064 § D3) — build the two narration channels.
     // iced→agent: `narration_request_tx_live` (Sender) is held on the iced side
@@ -453,13 +454,15 @@ fn main() -> Result<()> {
             tokio::sync::mpsc::Receiver<agent::ForwardCommand>,
         > = None;
 
-        // F6-PLAN: pass the Sender into RunHandles so the supervisor can
-        // emit a ForwardPlan on each Launch. When compiled without `live`
-        // feature, plan_tx = None → byte-identical pre-F6 path.
+        // F6-PLAN: pass the Sender into RunHandles so the agent can answer
+        // each Launch (a plan or a refusal, bug-log #244). When compiled without
+        // `live` feature, plan_tx = None → byte-identical pre-F6 path.
         #[cfg(feature = "live")]
         let plan_tx_for_handles = Some(plan_tx_live);
         #[cfg(not(feature = "live"))]
-        let plan_tx_for_handles: Option<tokio::sync::mpsc::Sender<agent::ForwardPlan>> = None;
+        let plan_tx_for_handles: Option<
+            tokio::sync::mpsc::Sender<agent::ForwardLaunchReply>,
+        > = None;
 
         // F9-NARRATION: pass the request Receiver + outcome Sender into
         // RunHandles so the agent narration task spawns (both `Some` ⇒ the task
@@ -1177,10 +1180,11 @@ struct AppState {
 
     /// F5-LAUNCH — sender side of the forward-command channel (ADR-0060 § D6).
     ///
-    /// Held on the iced side. When the bake-off completes with a crowned row
-    /// the iced `update` arm sends `ForwardCommand::Launch(cfg)` on this
-    /// channel; the `paper_loop_supervisor` in the side-thread runtime receives
-    /// it and hot-swaps the trading-loop task to the selected strategy at €200.
+    /// Held on the iced side. When `update` records a forward launch (a bake-off
+    /// that crowns a row, or "Use this config"), `update_inner` sends it on this
+    /// channel under its ticket through `ui::live::send_forward_launch` (bug-log
+    /// #244); the `paper_loop_supervisor` in the side-thread runtime receives it and
+    /// hot-swaps the trading-loop task to the selected strategy at €200.
     ///
     /// `Some` when built for the cockpit (feature "live"); `None` in tests that
     /// do not exercise the forward-launch path.
@@ -1192,13 +1196,16 @@ struct AppState {
     /// Held in an `Arc<Mutex<Option<_>>>` so `ForwardPlanRecipe` can `take()` the
     /// receiver in its `stream()` without moving `AppState` into the subscription
     /// (the `lab_progress_rx` ownership pattern). `subscription()` builds the
-    /// recipe whenever this is `Some`. The recipe drains `agent::ForwardPlan`,
-    /// mirrors each into `ForwardPlanView`, and emits `ForwardPlanReceived` —
+    /// recipe whenever this is `Some`. The recipe drains `agent::ForwardLaunchReply`,
+    /// mirrors each plan into `ForwardPlanView`, and emits `ForwardPlanReceived` or
+    /// `ForwardLaunchRefused` under the launch's ticket (bug-log #244) —
     /// THIS is the wiring that fills the F6 Plan screen (it was empty because the
     /// receiver was never consumed).
     #[cfg(feature = "live")]
     plan_rx: Option<
-        std::sync::Arc<std::sync::Mutex<Option<tokio::sync::mpsc::Receiver<agent::ForwardPlan>>>>,
+        std::sync::Arc<
+            std::sync::Mutex<Option<tokio::sync::mpsc::Receiver<agent::ForwardLaunchReply>>>,
+        >,
     >,
 
     /// F9-NARRATION — sender side of the narration-REQUEST channel (ADR-0064 § D3).
@@ -1521,10 +1528,15 @@ impl AppState {
         // advisor-param-promotion (ADR-0070) — detect "Use this config" BEFORE
         // state::update so the one-shot launch fires exactly once on the press
         // (the `BakeoffRunCompleted` crowned-launch keys on the message the same
-        // way). The pure arm sets `pending_forward_promotion`; the launch below
-        // READS (does not take) it, so it persists for the provenance header.
+        // way). The pure arm records the launch (`pending_forward_promotion`, a ticket,
+        // the plan `Loading`; bug-log #244); the launch below READS (does not take) the
+        // promotion, so it persists for the provenance header.
         #[cfg(feature = "live")]
         let promote_requested = matches!(&msg, Message::PromoteSweptConfig(_));
+        // bug-log #244: the latest forward launch before `update`, so the dispatch below
+        // sends only a launch this message recorded.
+        #[cfg(feature = "live")]
+        let launch_before = self.cockpit.forward_plan_screen_state.latest_ticket();
 
         // ── Story 3-19 / ADR-0101 — the two fetch triggers, and ONLY these ────
         //
@@ -1539,7 +1551,9 @@ impl AppState {
         if matches!(msg, Message::FxRateRefreshRequested) {
             self.refresh_live_fx_rate();
         }
-        let plan_render_fetch = matches!(&msg, Message::BakeoffRunCompleted(Ok(mirror)) if mirror.crowned_row().is_some())
+        // bug-log #244: (b)'s crowned bake-off is `ui::state::crowned_launch`, the one
+        // definition `update` records a forward launch by.
+        let plan_render_fetch = matches!(&msg, Message::BakeoffRunCompleted(outcome) if ui::state::crowned_launch(outcome).is_some())
             || matches!(&msg, Message::PromoteSweptConfig(_));
         let plan_fx: Option<trading_core::FxRate> = if plan_render_fetch {
             Some(self.plan_fx_rate())
@@ -1548,11 +1562,13 @@ impl AppState {
         };
 
         // F5-LAUNCH (ADR-0060 § D6) — when a bake-off completes with a crowned
-        // row, build a ForwardRunConfig from the crowned/picked strategy + bake-off
-        // coin + F3 budget, then send ForwardCommand::Launch(cfg) to the
-        // paper_loop_supervisor on the side-thread runtime. ALSO emit
-        // ForwardPaperTradeStarted(budget) to paint the UI frame (set
-        // forward_budget so the Live P/L card renders). The real equity now
+        // row (`ui::state::crowned_launch`, the one definition `update` records the
+        // launch by, bug-log #244), build a ForwardRunConfig from the crowned/picked
+        // strategy + bake-off coin + F3 budget; after `update` the crowned block below
+        // sends it to the paper_loop_supervisor on the side-thread runtime under the
+        // ticket `update` minted (`ui::live::launch_forward_paper_run`), which ALSO emits
+        // ForwardPaperTradeStarted(budget) to paint the UI frame, only for a sent launch
+        // (bug-log #244; it sets forward_budget so the Live P/L card renders). The real equity now
         // comes from the SWAPPED loop (selected strategy / €200 capital), NOT the
         // default loop. The fake "No runtime re-launch is needed" comment is GONE.
         // ADR-0060 § D6 (launch-lifecycle amendment).
@@ -1565,59 +1581,46 @@ impl AppState {
         let forward_paper_budget: Option<(
             trading_core::Money<trading_core::Usdt>,
             Option<trading_core::FxNote>,
+            Option<_>,
         )> = match &msg {
-            Message::BakeoffRunCompleted(Ok(mirror)) if mirror.crowned_row().is_some() => {
-                use rust_decimal_macros::dec;
-                let budget_eur = self
-                    .cockpit
-                    .leaderboard_screen_state
-                    .budget_eur()
-                    .unwrap_or(dec!(200));
+            Message::BakeoffRunCompleted(outcome) => {
+                ui::state::crowned_launch(outcome).map(|mirror| {
+                    use rust_decimal_macros::dec;
+                    let budget_eur = self
+                        .cockpit
+                        .leaderboard_screen_state
+                        .budget_eur()
+                        .unwrap_or(dec!(200));
 
-                // F7 seam: ONE FxRate → ONE BudgetConversion. The rate is the
-                // live ECB reference rate when the fetch above succeeded and the
-                // configured static rate otherwise (story 3-19 / ADR-0101 D5);
-                // the multiply itself is unchanged and still the only EUR→USDT
-                // arithmetic in the codebase (grep guard in core's tests).
-                let fx = plan_fx
-                    .clone()
-                    .unwrap_or_else(|| self.cockpit.resolved_fx_rate());
-                let conversion = trading_core::BudgetConversion::new(budget_eur, fx);
-                let budget: trading_core::Money<trading_core::Usdt> = conversion.usdt();
-                let fx_note = Some(conversion.fx_note());
+                    // F7 seam: ONE FxRate → ONE BudgetConversion. The rate is the
+                    // live ECB reference rate when the fetch above succeeded and the
+                    // configured static rate otherwise (story 3-19 / ADR-0101 D5);
+                    // the multiply itself is unchanged and still the only EUR→USDT
+                    // arithmetic in the codebase (grep guard in core's tests).
+                    let fx = plan_fx
+                        .clone()
+                        .unwrap_or_else(|| self.cockpit.resolved_fx_rate());
+                    let conversion = trading_core::BudgetConversion::new(budget_eur, fx);
+                    let budget: trading_core::Money<trading_core::Usdt> = conversion.usdt();
+                    let fx_note = Some(conversion.fx_note());
 
-                // The crowned launch config comes from `ui::live` (bug-log #213):
-                // the crowned strategy on this bake-off's coin, real-time only,
-                // params from Config/disk (anchor-safe), and THIS bake-off's own
-                // scorecard as the plan's P0-3 confidence check. Core types only,
-                // so cargo tree -p ui stays unchanged — no ui → strategy edge.
-                if let Some(fwd_cfg) = ui::live::crowned_forward_run_config(mirror, budget) {
-                    let strategy = fwd_cfg.strategy.clone();
-                    if let Some(ref tx) = self.forward_tx {
-                        match tx.try_send(agent::ForwardCommand::Launch(fwd_cfg)) {
-                            Ok(()) => {
-                                info!(
-                                    strategy = %strategy.0,
-                                    coin = %mirror.coin,
-                                    budget_eur = %budget_eur,
-                                    budget_usdt = %budget.amount(),
-                                    rate = %self.advisor_eur_usd_rate,
-                                    "F7/F5-LAUNCH: ForwardCommand::Launch sent (EUR→USDT converted)"
-                                );
-                            }
-                            Err(e) => {
-                                warn!(
-                                    error = %e,
-                                    "F5-LAUNCH: ForwardCommand channel full — launch deferred"
-                                );
-                            }
-                        }
-                    } else {
-                        warn!("F5-LAUNCH: forward_tx is None — supervisor not wired (non-fatal)");
-                    }
-                }
+                    // The crowned launch config comes from `ui::live` (bug-log #213):
+                    // the crowned strategy on this bake-off's coin, real-time only,
+                    // params from Config/disk (anchor-safe), and THIS bake-off's own
+                    // scorecard as the plan's P0-3 confidence check. Core types only,
+                    // so cargo tree -p ui stays unchanged — no ui → strategy edge. It is
+                    // sent after `update`, under the launch's ticket (bug-log #244).
+                    let crowned_cfg = ui::live::crowned_forward_run_config(mirror, budget);
+                    info!(
+                        coin = %mirror.coin,
+                        budget_eur = %budget_eur,
+                        budget_usdt = %budget.amount(),
+                        rate = %self.advisor_eur_usd_rate,
+                        "F7: crowned launch built (EUR→USDT converted)"
+                    );
 
-                Some((budget, fx_note))
+                    (budget, fx_note, crowned_cfg)
+                })
             }
             _ => None,
         };
@@ -1779,14 +1782,18 @@ impl AppState {
         // advisor-param-promotion (ADR-0070 § D4/E) — PROMOTE launch dispatch.
         //
         // The pure `Message::PromoteSweptConfig` arm (in `ui::state::update`,
-        // already run above) set `cockpit.pending_forward_promotion` + navigated
-        // to the forward plan. Here — the binary layer, gated on the one-shot
-        // `promote_requested` (the press) — we fire the `ForwardCommand::Launch`
-        // that `ui::live::promoted_forward_run_config` builds: the crowned path's
-        // lifecycle with the tuned override, and with NO bake-off scorecard (the
-        // leaderboard's scores its own crown, not this config: bug-log #213,
-        // ADR-0070 § D11). We reuse the F7/ADR-0065 €200→USDT conversion verbatim,
-        // then emit `ForwardPaperTradeStarted` to paint the Live P/L frame. The
+        // already run above) recorded the launch (`cockpit.pending_forward_promotion`,
+        // a ticket, the plan `Loading`; bug-log #244) + navigated to the forward plan.
+        // Here — the binary layer, gated on the one-shot `promote_requested` (the
+        // press) — we send, under that ticket (`ui::live::launch_forward_paper_run`, through
+        // `ui::live::send_forward_launch`), the
+        // `ForwardCommand::Launch` that `ui::live::promoted_forward_run_config`
+        // builds: the crowned path's lifecycle with the tuned override, and with NO
+        // bake-off scorecard (the leaderboard's scores its own crown, not this config:
+        // bug-log #213, ADR-0070 § D11); a launch that cannot be sent is refused
+        // through `update`. We reuse the F7/ADR-0065 €200→USDT conversion verbatim,
+        // then emit `ForwardPaperTradeStarted` to paint the Live P/L frame, only for a
+        // launch that was sent (bug-log #244). The
         // builder READS (does NOT take) the promotion so it persists for the
         // forward-plan provenance header (§ D6); one press launches exactly once.
         #[cfg(feature = "live")]
@@ -1814,33 +1821,28 @@ impl AppState {
             // promotion's strategy on the promotion's coin, real-time only, the
             // tuned params as the override (the single UI→agent map), and no
             // bake-off scorecard, whatever bake-off is on the leaderboard.
-            if let Some(fwd_cfg) = ui::live::promoted_forward_run_config(&self.cockpit, budget) {
-                let (strategy, coin) = (fwd_cfg.strategy.clone(), fwd_cfg.symbol.clone());
-                if let Some(ref tx) = self.forward_tx {
-                    match tx.try_send(agent::ForwardCommand::Launch(fwd_cfg)) {
-                        Ok(()) => info!(
-                            strategy = %strategy.0,
-                            coin = %coin.0,
-                            budget_eur = %budget_eur,
-                            budget_usdt = %budget.amount(),
-                            "PROMOTE-LAUNCH: ForwardCommand::Launch sent (tuned override)"
-                        ),
-                        Err(e) => warn!(
-                            error = %e,
-                            "PROMOTE-LAUNCH: ForwardCommand channel full — launch deferred"
-                        ),
-                    }
-                } else {
-                    warn!("PROMOTE-LAUNCH: forward_tx is None — supervisor not wired (non-fatal)");
-                }
-            }
-
-            // Paint the Live P/L frame (identical lifecycle to the crowned path).
-            return iced::Task::done(Message::ForwardPaperTradeStarted(budget, fx_note));
+            let promoted_cfg = ui::live::promoted_forward_run_config(&self.cockpit, budget);
+            info!(
+                budget_eur = %budget_eur,
+                budget_usdt = %budget.amount(),
+                "PROMOTE-LAUNCH: promoted launch built (tuned override)"
+            );
+            // Paint the Live P/L frame (identical lifecycle to the crowned path), only for a
+            // launch that was sent (bug-log #244): a refused one keeps the running budget.
+            let started = ui::live::launch_forward_paper_run(
+                &mut self.cockpit,
+                launch_before,
+                promoted_cfg,
+                self.forward_tx.as_ref(),
+                budget,
+                fx_note,
+            );
+            return started.map_or_else(iced::Task::none, iced::Task::done);
         }
 
         // F5/F7 — emit ForwardPaperTradeStarted after bakeoff completes with a
-        // crowned row. This sets `cockpit.forward_budget` (the USDT budget F4 caps
+        // crowned row whose launch was sent (bug-log #244). This sets
+        // `cockpit.forward_budget` (the USDT budget F4 caps
         // against) and `cockpit.forward_fx` (the FX note for honest display) so the
         // Live P/L block activates with the honest "€X ≈ $Y" label.
         // `Task::done` re-enters `AppState::update` with the message, where
@@ -1848,13 +1850,20 @@ impl AppState {
         // `forward_budget = Some(budget)` and `forward_fx = fx_note`.
         // ADR-0060 § D5 / ADR-0065 § D2 / boot-config mechanism.
         #[cfg(feature = "live")]
-        if let Some((budget, fx_note)) = forward_paper_budget {
-            // advisor-param-promotion (ADR-0070 § D6) — a crowned pick is now the
-            // active forward run; clear any prior promotion so its "you tuned this"
-            // provenance header never lingers over the crowned plan (the crowned
-            // header has its own "best of the bake-off" provenance).
-            self.cockpit.pending_forward_promotion = None;
-            return iced::Task::done(Message::ForwardPaperTradeStarted(budget, fx_note));
+        if let Some((budget, fx_note, crowned_cfg)) = forward_paper_budget {
+            // bug-log #244: `update` recorded this crowned launch (a ticket, the plan `Loading`,
+            // the promotion cleared, ADR-0070 § D6 as amended); send it under that ticket. A launch
+            // that cannot be sent lands `ForwardLaunchRefused`, which restores the fallback, and
+            // starts no paper run: `ForwardPaperTradeStarted` follows only a sent launch.
+            let started = ui::live::launch_forward_paper_run(
+                &mut self.cockpit,
+                launch_before,
+                crowned_cfg,
+                self.forward_tx.as_ref(),
+                budget,
+                fx_note,
+            );
+            return started.map_or_else(iced::Task::none, iced::Task::done);
         }
 
         // T-D1.3 / T-D1.5 (lab-end-to-end-v2) / bug-log #246: `lab_run_mirror.observe` above

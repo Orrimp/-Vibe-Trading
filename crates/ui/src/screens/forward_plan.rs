@@ -146,10 +146,10 @@ pub fn view(model: &Cockpit, mode: ThemeMode) -> crate::Element<'_> {
     // PROMOTION, lead with the "you tuned this" provenance strip (distinct from
     // the crowned "best of the bake-off" framing). Keyed on
     // `pending_forward_promotion` being `Some` (set on promote, cleared when a
-    // crowned pick launches), so it reads the SAME tuned params the loop runs. The
-    // strip, the header copy (`header_copy`, bug-log #222) and the export gate
-    // (`crowned_export_pair`, bug-log #223) all read this one field (ADR-0070 § D6
-    // as amended).
+    // crowned launch is recorded, bug-log #244), so it reads the SAME tuned params
+    // the loop runs. The strip, the header copy (`header_copy`, bug-log #222) and the
+    // export gate (`crowned_export_pair`, bug-log #223) all read this one field
+    // (ADR-0070 § D6 as amended).
     if let Some(promotion) = &model.pending_forward_promotion {
         col = col.push(promote_provenance_strip(promotion, mode));
     }

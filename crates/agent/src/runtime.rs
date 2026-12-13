@@ -96,6 +96,40 @@ pub enum ForwardCommand {
     Launch(crate::config::ForwardRunConfig),
 }
 
+/// Bug-log #244 (ADR-0060 § D6 as amended) — research mode runs no paper-loop supervisor
+/// (the `Mode::Paper` arm owns it), so nothing would read a cockpit's
+/// `ForwardCommand::Launch`. Answer each with [`crate::config::ForwardLaunchReply::refused`],
+/// until the launch channel closes or `cancel` fires, so the cockpit stops waiting on a
+/// launch that cannot run here.
+async fn refuse_forward_launches(
+    mut cmd_rx: tokio::sync::mpsc::Receiver<ForwardCommand>,
+    plan_tx: Option<tokio::sync::mpsc::Sender<crate::config::ForwardLaunchReply>>,
+    cancel: CancellationToken,
+) {
+    loop {
+        let cmd = tokio::select! {
+            () = cancel.cancelled() => return,
+            cmd = cmd_rx.recv() => cmd,
+        };
+        let Some(ForwardCommand::Launch(launch)) = cmd else {
+            return;
+        };
+        warn!(
+            strategy = %launch.strategy.0,
+            launch_id = launch.launch_id,
+            "research mode: forward launch refused — no paper-loop supervisor runs here (bug-log #244)"
+        );
+        if let Some(ref tx) = plan_tx
+            && let Err(send_err) = tx.try_send(crate::config::ForwardLaunchReply::refused(&launch))
+        {
+            warn!(
+                error = %send_err,
+                "research mode: launch refusal send failed (channel full or closed — non-fatal)"
+            );
+        }
+    }
+}
+
 /// Subsystems handed to [`run`] as already-constructed handles.
 ///
 /// Both the headless `trading` bin and the unified `cockpit_live` bin
@@ -161,10 +195,14 @@ pub struct RunHandles {
     /// `Some(tx)` only for the cockpit; the supervisor calls `try_send` after
     /// building the `ForwardPlan` on each `ForwardCommand::Launch`.  The `ui`
     /// thread holds the matching `Receiver` (the iced subscription pattern).
+    /// Since bug-log #244 (ADR-0062 § D4 as amended) the element is a
+    /// [`crate::config::ForwardLaunchReply`]: the launch's plan, or its refusal (a
+    /// failed build in the supervisor; every launch in research mode,
+    /// `refuse_forward_launches`), each under the launch's `launch_id`.
     ///
     /// `None` → no plan is produced; the headless `trading` bin + the soak
     /// harness pass `None` → byte-identical to pre-F6 behaviour (D6 invariant).
-    pub plan_tx: Option<tokio::sync::mpsc::Sender<crate::config::ForwardPlan>>,
+    pub plan_tx: Option<tokio::sync::mpsc::Sender<crate::config::ForwardLaunchReply>>,
 
     /// F9-NARRATION — receiver side of the narration-request channel (ADR-0064 § D3).
     ///
@@ -1120,6 +1158,11 @@ pub async fn run(handles: RunHandles, cancel: CancellationToken) -> Result<()> {
                 None,   // research: no budget override
                 false, // ADR-0068 D6: research mode is always long-only (no short arms launched here)
             );
+            // bug-log #244: no paper-loop supervisor runs in research mode, so every forward
+            // launch is refused (`refuse_forward_launches`); the cockpit stops waiting on it.
+            if let Some(cmd_rx) = forward_rx {
+                set.spawn(refuse_forward_launches(cmd_rx, plan_tx, cancel.clone()));
+            }
             info!("agent subsystems initialized — research trading loop + replay feed running");
         }
         crate::config::Mode::Paper => {
@@ -1423,6 +1466,19 @@ pub async fn run(handles: RunHandles, cancel: CancellationToken) -> Result<()> {
                                                  keeping OLD loop running (F5b anti-fake gate: no SMA proxy, \
                                                  no teardown on build failure)"
                                             );
+                                            // bug-log #244: answer the launch, so the cockpit stops
+                                            // waiting on it and shows the plan still running.
+                                            if let Some(ref plan_tx_ref) = supervisor_plan_tx
+                                                && let Err(send_err) = plan_tx_ref.try_send(
+                                                    crate::config::ForwardLaunchReply::refused(&cfg),
+                                                )
+                                            {
+                                                warn!(
+                                                    error = %send_err,
+                                                    "paper_loop_supervisor: launch refusal send failed \
+                                                     (channel full or closed — non-fatal)"
+                                                );
+                                            }
                                             // The old loop is still alive — do NOT cancel it.
                                             // Continue waiting for the next Launch command.
                                             continue;
@@ -1515,7 +1571,9 @@ pub async fn run(handles: RunHandles, cancel: CancellationToken) -> Result<()> {
                                             7, // default horizon_days (display-only)
                                         );
                                         if let Some(plan) = fwd_plan
-                                            && let Err(e) = plan_tx_ref.try_send(plan) {
+                                            && let Err(e) = plan_tx_ref.try_send(
+                                                crate::config::ForwardLaunchReply::Planned(plan),
+                                            ) {
                                             warn!(
                                                 error = %e,
                                                 "paper_loop_supervisor: ForwardPlan send failed \
@@ -4077,5 +4135,89 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(5), drain)
             .await
             .expect("watchdog did not drain inside budget");
+    }
+
+    /// A launch config with only `launch_id` varied (bug-log #244).
+    fn launch_with(launch_id: u64) -> crate::config::ForwardRunConfig {
+        crate::config::ForwardRunConfig {
+            strategy: trading_core::StrategyId::new("v0.sma"),
+            symbol: Symbol::new("BTCUSDT"),
+            budget: trading_core::Money::<trading_core::Usdt>::from_decimal(dec!(200)),
+            lookback: None,
+            param_override: None,
+            confidence: None,
+            launch_id,
+        }
+    }
+
+    /// The next reply, failing on a hang (paused time: a 5 s timeout fires at once when
+    /// nothing else can run) and on a closed channel.
+    async fn next_reply(
+        rx: &mut tokio::sync::mpsc::Receiver<crate::config::ForwardLaunchReply>,
+        what: &str,
+    ) -> crate::config::ForwardLaunchReply {
+        tokio::time::timeout(std::time::Duration::from_secs(5), rx.recv())
+            .await
+            .unwrap_or_else(|_| panic!("R-A: timed out waiting for {what}"))
+            .unwrap_or_else(|| panic!("R-A: the reply channel closed before {what}"))
+    }
+
+    /// **R-A (bug-log #244, ADR-0060 § D6 as amended).** Research mode runs no paper-loop
+    /// supervisor, so `refuse_forward_launches` answers every launch with its ticket:
+    /// two launches (`launch_id` 3, then `0x0123_4567_89AB_CDEF`) get `Refused { 3 }`, then
+    /// `Refused { 0x0123… }`, in order; the launch channel closing ends the task, which drops
+    /// the reply sender (`recv()` is `None`). Pair: a fresh refuser whose `cancel` fired ends
+    /// with no reply.
+    #[tokio::test(start_paused = true, flavor = "current_thread")]
+    async fn research_mode_refuses_every_forward_launch_with_its_ticket() {
+        use crate::config::ForwardLaunchReply;
+        let big = 0x0123_4567_89AB_CDEF_u64;
+
+        let (cmd_tx, cmd_rx) = tokio::sync::mpsc::channel::<ForwardCommand>(4);
+        let (reply_tx, mut reply_rx) = tokio::sync::mpsc::channel::<ForwardLaunchReply>(4);
+        let cancel = CancellationToken::new();
+        let task = tokio::spawn(refuse_forward_launches(
+            cmd_rx,
+            Some(reply_tx),
+            cancel.clone(),
+        ));
+        for id in [3, big] {
+            cmd_tx
+                .send(ForwardCommand::Launch(launch_with(id)))
+                .await
+                .expect("seed: the refuser receives launches");
+        }
+        for id in [3, big] {
+            let reply = next_reply(&mut reply_rx, "a refusal").await;
+            assert!(
+                matches!(reply, ForwardLaunchReply::Refused { launch_id } if launch_id == id),
+                "R-A: launch {id:#x} must be refused with its ticket, got {reply:?}"
+            );
+        }
+        drop(cmd_tx);
+        tokio::time::timeout(std::time::Duration::from_secs(5), task)
+            .await
+            .expect("R-A: the refuser must end when the launch channel closes")
+            .expect("R-A: the refuser must not panic");
+        assert!(
+            reply_rx.recv().await.is_none(),
+            "R-A: no reply beyond one per launch, and the sender dropped with the task"
+        );
+
+        // Pair: cancelled before any launch, no reply.
+        let (_cmd_tx, cmd_rx) = tokio::sync::mpsc::channel::<ForwardCommand>(4);
+        let (reply_tx, mut reply_rx) = tokio::sync::mpsc::channel::<ForwardLaunchReply>(4);
+        let cancel = CancellationToken::new();
+        cancel.cancel();
+        tokio::time::timeout(
+            std::time::Duration::from_secs(5),
+            refuse_forward_launches(cmd_rx, Some(reply_tx), cancel),
+        )
+        .await
+        .expect("R-A pair: a cancelled refuser must end");
+        assert!(
+            reply_rx.recv().await.is_none(),
+            "R-A pair: a cancelled refuser sends nothing"
+        );
     }
 }

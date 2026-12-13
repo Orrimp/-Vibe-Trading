@@ -43,6 +43,7 @@ fn fwd_no_override(strategy_id: &str) -> ForwardRunConfig {
         lookback: None,
         param_override: None,
         confidence: None, // P0-3: no scorecard in integration tests
+        launch_id: 0,     // bug-log #244: no cockpit ticket here
     }
 }
 
@@ -55,6 +56,7 @@ fn fwd_with_override(strategy_id: &str, override_params: ForwardParamOverride) -
         lookback: None,
         param_override: Some(override_params),
         confidence: None, // P0-3: no scorecard in integration tests
+        launch_id: 0,     // bug-log #244: no cockpit ticket here
     }
 }
 
