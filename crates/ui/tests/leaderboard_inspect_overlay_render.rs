@@ -15,7 +15,8 @@
 //!
 //! We drive the actual `Message::InspectStrategyFromLeaderboard` through
 //! `ui::state::update` (so the navigation/preseed under test runs end-to-end and
-//! lands `selected_symbol = (Binance, ETHUSDT)`), seed ETHUSDT bars + alternating
+//! lands the Lab's pair, which the chart draws, on `(Binance, ETHUSDT)`), seed
+//! ETHUSDT bars + alternating
 //! buy/sell fills into `chart_markers` (the exact slice `lab::view` derives both
 //! the triangles AND the aligned volume bins from — mirroring the proven
 //! `lab_buy_sell_overlay_render.rs` harness), then rasterize the REAL Lab body
@@ -144,12 +145,18 @@ fn inspected_eth_cockpit(sides: &[Side]) -> Cockpit {
     assert_eq!(
         cockpit.selected_symbol.as_ref().map(|(_, s)| s.0.as_str()),
         Some("ETHUSDT"),
-        "inspect must set the active symbol to the chosen coin (drives chart filter)"
+        "inspect keeps selected_symbol in step with the chosen coin"
+    );
+    assert_eq!(
+        cockpit.lab_state.pair.as_ref().map(|(_, s)| s.0.as_str()),
+        Some("ETHUSDT"),
+        "inspect sets the Lab's pair to the chosen coin, which the chart draws \
+         (`screens::lab::chart_pair`, bug-log #278)"
     );
 
     // Seed ETHUSDT fills with the requested side pattern. `lab::view` filters
-    // `chart_markers` to the active symbol (ETHUSDT) and derives BOTH the chart
-    // triangles and the aligned volume bins from this slice.
+    // `chart_markers` to the Lab's pair (ETHUSDT, `chart_pair`) and derives BOTH the
+    // chart triangles and the aligned volume bins from this slice.
     let sym = Symbol::new("ETHUSDT");
     let base = ui::fixtures::synthetic_fills_for(Venue::Binance, &sym, sides.len());
     let fills: Vec<_> = base

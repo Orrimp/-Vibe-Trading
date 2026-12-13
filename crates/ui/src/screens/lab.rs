@@ -168,6 +168,23 @@ pub fn chart_canvas_height_for_body_with_training(
     (body_height_px - padding - spacing - fixed).max(0.0)
 }
 
+/// The coin the Lab chart draws (bug-log `#278`, ADR-0055 D10.7): the Lab's pair,
+/// `lab_state.pair`, which the pair chip highlights, Run runs (`lab::runner::lab_run_config`),
+/// the session file saves and `LabState::tuple` keys the last run by. A Lab with no pair (a
+/// fixture or gallery cockpit, or a session file restored without one) falls back to
+/// `Cockpit::selected_symbol`, then to the universe's first pair. [`view`] takes its bars (the
+/// buffer's when no run is on screen, filtered to it either way), its markers, the position
+/// mirror and the equity-gutter decision from it.
+#[must_use]
+pub fn chart_pair(model: &Cockpit) -> Option<(trading_core::Venue, Symbol)> {
+    model
+        .lab_state
+        .pair
+        .clone()
+        .or_else(|| model.selected_symbol.clone())
+        .or_else(|| model.universe.first().cloned())
+}
+
 /// Render the Lab screen body.
 #[allow(
     clippy::cast_possible_truncation,
@@ -176,10 +193,8 @@ pub fn chart_canvas_height_for_body_with_training(
 )]
 #[must_use]
 pub fn view(model: &Cockpit, mode: ThemeMode) -> crate::Element<'_> {
-    let active = model
-        .selected_symbol
-        .clone()
-        .or_else(|| model.universe.first().cloned());
+    // bug-log #278 (ADR-0055 D10.7): the chart draws the Lab's pair; one definition.
+    let active = chart_pair(model);
 
     // ── lab-yahoo-realdata v0.1.2 — Lab toolbar row (T-DU4 / Q2 lock) ──
     // NEW row inserted as the FIRST child of the Lab body Column, ABOVE
@@ -245,8 +260,8 @@ pub fn view(model: &Cockpit, mode: ThemeMode) -> crate::Element<'_> {
 
     // ── Phase A top-bar row 1: pair chips (T-D-5 / T-D-8) ──────────────
     // Use XRP-first universe (operator-locked order per R3.2). The chips
-    // dispatch `LabSelectPair`; the chart canvas continues to read from
-    // `selected_symbol` (M2 will wire `lab_state.pair` → chart).
+    // dispatch `LabSelectPair`, and the chart draws the chip's pair
+    // (`chart_pair`, bug-log #278).
     // lab-yahoo-realdata T-C3.4: when data_source == YahooCache, render
     // the Yahoo crypto-mirror universe (Venue::Yahoo chips) instead of
     // the Binance universe.

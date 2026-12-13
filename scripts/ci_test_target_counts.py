@@ -393,18 +393,21 @@ DECLARED: dict[str, dict] = {
     },
     # ── bug-log #246 (a Lab run's result is keyed to its requested tuple; ADR-0055 D10) ──
     "lab_run_mirror_keying": {
-        "macos": 13,
-        "windows": 13,
+        "macos": 24,
+        "windows": 24,
         "why": "M1-M11 + W1, W2: the production `ui::lab::run_mirror::LabRunMirror` in the "
                "binary's order on a `Cockpit`; a run is keyed to the tuple it was requested "
                "for and drawn only under it, for each of strategy, pair, range and source "
                "changed mid-run; an Err, a released tuple or no request stores nothing; the "
                "rotation and the delta pairing; and the binary's and the Lab view's wiring at "
-               "the source level, the binary's call and markers return by position. No cfg on "
-               "any item, so both legs list the same.",
+               "the source level, the binary's call and markers return by position; K1-K9 + "
+               "W3 + W4 (bug-log #278): the Lab chart's coin is the Lab's pair through "
+               "`screens::lab::chart_pair` after every pair writer and both binaries' boot, the "
+               "view reads it once, and neither binary's production code writes the pair "
+               "(13 -> 24). No cfg on any item, so both legs list the same.",
     },
     "lab_run_mirror_render": {
-        "macos": 12,
+        "macos": 19,
         "windows": 0,
         "why": "L1-L7, the AD-10 pixel proof that a run completed under its own tuple draws "
                "its KPI strip, curve, Re-run and fills, and that the same run after a mid-run "
@@ -412,7 +415,9 @@ DECLARED: dict[str, dict] = {
                "after a batched second request draws as if the request never came (8 -> 10); "
                "L10, L11 (bug-log #300): a run request with no pair leaves the Lab "
                "byte-identical with the disabled Run button (ink, no ACCENT), and one with a "
-               "pair redraws the Run row (10 -> 12); "
+               "pair redraws the Run row (10 -> 12); L12-L18 (bug-log #278): a Compare "
+               "press, an empty-cell Run, a split pair and a run after a press draw the cell's "
+               "coin, and SelectSymbol keeps a Lab with a pair on its coin (12 -> 19); "
                "+ the `#[ignore]` `measure`, which `--list` includes. "
                "`#![cfg(target_os = \"macos\")]` (ADR-0057 D2), so Windows lists 0 by design.",
     },

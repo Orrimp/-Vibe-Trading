@@ -1,7 +1,8 @@
 //! bug-log `#246` (ADR-0055 D10) — a Lab run's result is drawn only under the tuple it was
 //! requested for, at the rendered-PIXEL layer (AD-10); since bug-log `#279`, also after a second
 //! run request batched while the run is in flight (L8, L9); since bug-log `#300`, a run request
-//! with no pair draws nothing of a run (L10, with L11 its populated twin).
+//! with no pair draws nothing of a run (L10, with L11 its populated twin); since bug-log `#278`
+//! (ADR-0055 D10.7), the Lab chart draws the Lab's pair after every pair writer (L12-L18).
 //!
 //! ## What this file drives
 //!
@@ -15,7 +16,11 @@
 //! drops a `LabRunRequested` while a Lab run is in flight, through the production
 //! `ui::lab::runner::is_lab_run_request_while_in_flight` as its `update`'s first statement, and
 //! `step` does too; only DP and DB send such a request. NR sends one with no pair, which
-//! `step`'s door admits and `update` refuses (bug-log `#300`). The test calls no clock:
+//! `step`'s door admits and `update` refuses (bug-log `#300`). Since bug-log `#299` the binary's
+//! iced `update` is a wrapper that reads `ui::lab::runner::lab_run_chained_by` first, hands the
+//! message to `update_inner` (the door, `observe`, `update` above) and then runs the chained
+//! request; [`step`] replays it (the chain, then [`step_inner`], then the request through
+//! `step`), and only RC sends a press that chains one. The test calls no clock:
 //! `observe`'s clock is `OffsetDateTime::UNIX_EPOCH`, and no frame draws `generated_at`.
 //!
 //! [`lab`]: `test_support::charts_screen_cockpit()`, `Screen::Lab`, strategy `v0.sma`, pair
@@ -56,6 +61,16 @@
 //! | EN | `lab_without_pair()`: `lab()` with `lab_state.pair = None` (strategy v0.sma; `selected_symbol` stays BTCUSDT, so the chart draws BTCUSDT's bars) | the no-pair idle reference: "Select pair & strategy" (disabled), Tune… |
 //! | NR | EN + Requested (bug-log `#300`: `step`'s door admits it, `update` refuses it) | = EN |
 //! | RQ | `lab()` + Requested | in flight: "Running…", Stop, the spinner at phase 0 (bug-log `#303`), the indeterminate bar, no Tune… |
+//! | OC | `lab()` + `OpenLabFromCompare(v0.sma, Some(Binance ETHUSDT), H1_2024)` (bug-log `#278`: a cached Compare cell's press) | = EP |
+//! | OB | `lab()` + the same press on BTCUSDT, the Lab's own coin | = EA |
+//! | LS | `lab_split_eth()`: `lab()` with the Lab's pair on ETHUSDT and `selected_symbol` left on BTCUSDT, no message | = EP |
+//! | RC | `lab()` + `RunInLabFromCompare(v0.sma, Binance ETHUSDT, H1_2024)` (an empty cell's "Run"; `step` chains its request, so it is in flight) | = EQ |
+//! | EQ | `lab()` + `LabSelectPair(ETH)` + Requested | the chip's in-flight reference |
+//! | SS / SB | `lab()` + `SelectSymbol(Binance, ETHUSDT)` / `(BTCUSDT)` | SS = SB (the Lab has a pair) |
+//! | SN / SNB | `lab_without_pair()` + the same two | SN ≠ SNB (no pair: the chart follows) |
+//! | PF | EP + Requested + Completed(Ok(S_eth_run)) | the chip's reference with a run of its own: S_eth_run is S_eth_last with ETHUSDT bars from SOLUSDT's seed and 2 ETHUSDT fills |
+//! | PFN | EP + Requested + Completed(Ok(S_eth_run without its fills)) (bug-log `#278`, review round) | ≠ PF (the fills alone) and ≠ P1 (the bars alone) |
+//! | MC | OC + Requested + Completed(Ok(S_eth_run)) | = PF |
 //!
 //! ## The bands
 //!
@@ -118,6 +133,20 @@
 //! | RUN differing px, RQ vs EA (the in-flight row; HEAD's src and the fix alike) | 5017 | [`INFLIGHT_RUN_DIFF_FLOOR`] 2508 |
 //! | RUN `ACCENT`, EN / RQ (HEAD's src and the fix alike) | 0 / 0 | — (L10 (b) holds EN's below [`IDLE_ACCENT_FLOOR`]) |
 //! | BODY differing px, NR vs EN: HEAD's src / the fix | 4731 (all in RUN: the in-flight row, the bug) / 0 | — |
+//! | BELOW_RUN differing px, EP vs EA (2026-12-13, bug-log `#278`; HEAD's expression and the fix alike) | 116871 | [`COIN_FLOOR`] 58435 |
+//! | CHIPS differing px, EP vs EA (the same run) | 5141 | [`CHIP_FLOOR`] 2570 |
+//! | BELOW_RUN differing px, SN vs SNB (the same run) | 10096 | [`SELECT_SYMBOL_COIN_FLOOR`] 5048 |
+//! | BODY differing px, HEAD's expression / the fix: OC vs EP, LS vs EP, RC vs EQ | 116871 each / 0 | — |
+//! | BODY differing px, HEAD's expression / the fix: SS vs SB, MC vs PF | 10096, 127573 / 0, 0 | — |
+//! | BODY differing px, OC vs EA, HEAD's expression | 5141, all in CHIPS (BELOW_RUN 0: the chip moved, the chart did not) | — |
+//! | BELOW_RUN differing px, PF vs P1 (the run's bars and fills together; L18's detector until the review round) | 124978 | — |
+//! | BELOW_RUN differing px, PF vs PFN (the run's fills alone: the Buys/Sells card, which wraps PF's Net and moves the KPI strip and chart down, the 2 triangles and the 2 volume bars; review round, 2026-12-13) | 124802 (KPI 57500, CHART 56722) | [`RUN_FILLS_FLOOR`] 62401 |
+//! | BELOW_RUN differing px, PFN vs P1 (the run's bars alone, all in CHART; the same run) | 6729 | [`RUN_BARS_FLOOR`] 3364 |
+//!
+//! CHIPS is rows `[44, 88)` (the pair chips, rows 50..81) and BELOW_RUN rows `[252, 876)`, both
+//! from the sidebar to `W` (bug-log `#278`). Every frame other than OC, LS, RC, SS and MC is
+//! byte-identical (PNG) between HEAD's expression and the fix (PFN came after, in the review
+//! round).
 //!
 //! EN against EA: BODY 8039 px, RUN 5464 and the other 2575 in the pair chips row (KPI, CHART
 //! and POSITION 0), so EN's layout is EA's outside the chips and the Run row. Under the fix the
@@ -138,6 +167,13 @@
 //! | L9 `a_second_run_request_after_a_mid_run_pair_change_draws_the_run_when_its_pair_comes_back` | bug-log `#279`, the populated state: BODY(DB) = BODY(R), 0 px |
 //! | L10 `a_run_request_with_no_pair_draws_the_disabled_run_button_not_running_and_stop` | bug-log `#300`, HARNESS on the fixture `lab_without_pair()`: (a) scope (`#188`), EN's BODY foreground ≥ [`BODY_INK_FLOOR`] and its Run row's ≥ [`NO_PAIR_RUN_INK_FLOOR`]; (b) the disabled button, EN's Run-row `ACCENT` < [`IDLE_ACCENT_FLOOR`], which L6 holds EA's at or above; (c) the negative control, BODY(NR) = BODY(EN), 0 px |
 //! | L11 `a_run_request_with_a_pair_redraws_the_run_row` | bug-log `#300`, L10's populated twin and the detector: RUN differing px(RQ, EA) ≥ [`INFLIGHT_RUN_DIFF_FLOOR`] |
+//! | L12 `a_compare_cell_press_on_another_coin_draws_that_coins_chart` | bug-log `#278`, the entry's AD-10 pair: OC's Lab pair is ETHUSDT, BODY(OC) = BODY(EP), 0 px; and OC differs from EA in CHIPS (≥ [`CHIP_FLOOR`]) and BELOW_RUN (≥ [`COIN_FLOOR`]) |
+//! | L13 `a_compare_cell_press_on_the_labs_coin_moves_nothing_else_on_the_lab` | bug-log `#278`, a scope clause: BODY(OB) = BODY(EA), 0 px, so L12's equality is the coin alone |
+//! | L14 `a_lab_pair_beside_another_selected_symbol_draws_the_pairs_chart` | bug-log `#278`, HARNESS on the fixture: BODY(LS) = BODY(EP), 0 px |
+//! | L15 `an_empty_compare_cell_run_on_another_coin_draws_that_coin_running` | bug-log `#278` over `#299`, HARNESS: RC and EQ in flight; BODY(RC) = BODY(EQ), 0 px |
+//! | L16 `select_symbol_leaves_the_lab_chart_on_the_lab_pair` | bug-log `#278`: BODY(SS) = BODY(SB), 0 px; the negative control BELOW_RUN(SN, SNB) ≥ [`SELECT_SYMBOL_COIN_FLOOR`] |
+//! | L17 `the_body_tells_the_labs_coin_apart_below_the_run_row` | bug-log `#278`, the detector control for L12, L14, L15: EP against EA, BELOW_RUN ≥ [`COIN_FLOOR`] and CHIPS ≥ [`CHIP_FLOOR`] |
+//! | L18 `a_run_after_a_compare_cell_press_draws_its_fills_on_the_cells_coin` | bug-log `#278`, HARNESS (S_eth_run has ETHUSDT fills and bars, PFN's run none of its fills; MC, PF and PFN hold their run on screen): BODY(MC) = BODY(PF), 0 px; the detectors BELOW_RUN(PF, PFN) ≥ [`RUN_FILLS_FLOOR`] (the fills are drawn) and BELOW_RUN(PFN, P1) ≥ [`RUN_BARS_FLOOR`] (the bars are drawn) |
 //! | `measure` (`#[ignore]`) | prints what the bands and floors were read from, and writes the PNGs |
 //!
 //! **Pairs (`#161`).** R/MS and R/MP differ in one message and expect populated against
@@ -155,17 +191,23 @@
 //! and L6 hold EN's and EA's Run-row `ACCENT` on either side of [`IDLE_ACCENT_FLOOR`], EN and EA
 //! differing in the pair only. The no-strategy case is pinned at the event layer only
 //! (`lab_run_request_guard.rs` D3 (b), G5 (b)): a refused request takes one `return` whichever
-//! selection is missing, so its drawn outcome cannot depend on which.
+//! selection is missing, so its drawn outcome cannot depend on which. In the coin dimension
+//! (bug-log `#278`): OC/OB differ in the press's coin and expect EP-equal against EA-equal; SS/SN
+//! differ in whether the Lab has a pair and expect SB-equal against SNB-different; EP/EA differ
+//! in the chip's coin and L17 holds the bands L12, L14 and L15 read apart; PF/PFN differ in the
+//! run's fills alone and PFN/P1 in its bars alone, and each pair differs below the Run row, so
+//! L18's MC = PF is not drawn on an empty fills or bars layer.
 //!
 //! The T-T4 probes (T246-P1..P19, H1..H3) and their measured red sets are recorded in bug-log
 //! `#246`; those of L8 and L9 (T279-P1, P2, P11, H2-H4) in `lab_run_request_guard.rs` and
 //! bug-log `#279`; those of L10 and L11 (T300-P1, P3, P8, P15, H3, H4) in
-//! `lab_run_request_guard.rs` and bug-log `#300`.
+//! `lab_run_request_guard.rs` and bug-log `#300`; those of L12-L18 (T278-R0, P1-P12, H1-H5,
+//! and the orchestrator's T278-O1) in bug-log `#278`.
 //!
 //! ## macOS gate (ADR-0057 § D2)
 //!
 //! Real-renderer pixel assertions are macOS-canonical. `scripts/ci_test_target_counts.py`
-//! declares this target at 12 on macOS (11 tests + the ignored `measure`, which `--list`
+//! declares this target at 19 on macOS (18 tests + the ignored `measure`, which `--list`
 //! includes) and 0 on Windows.
 //!
 //! PNGs: set `UI_DUMP_PNG` to a directory (else the OS temp dir is used):
@@ -252,6 +294,21 @@ const NO_PAIR_RUN_INK_FLOOR: u64 = 234;
 /// L11: RQ's Run row differs from EA's by at least this many px (the in-flight row): 5017
 /// measured, halved.
 const INFLIGHT_RUN_DIFF_FLOOR: u64 = 2508;
+/// L12, L17 (bug-log `#278`): EP's BELOW_RUN differs from EA's by at least this many px (the
+/// chart's coin): 116871 measured, halved.
+const COIN_FLOOR: u64 = 58435;
+/// L12, L17: EP's pair-chip row differs from EA's by at least this many px (the chip): 5141
+/// measured, halved.
+const CHIP_FLOOR: u64 = 2570;
+/// L16: SN's BELOW_RUN differs from SNB's by at least this many px (a Lab with no pair follows
+/// `SelectSymbol`): 10096 measured, halved.
+const SELECT_SYMBOL_COIN_FLOOR: u64 = 5048;
+/// L18 (bug-log `#278`, review round): PF's BELOW_RUN differs from PFN's, its twin without
+/// fills, by at least this many px (the run's fills are drawn): 124802 measured, halved.
+const RUN_FILLS_FLOOR: u64 = 62401;
+/// L18: PFN's BELOW_RUN differs from P1's, whose summary has no bars, by at least this many px
+/// (the run's bars are drawn): 6729 measured, halved.
+const RUN_BARS_FLOOR: u64 = 3364;
 
 /// A frame (module doc).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -275,17 +332,46 @@ enum Frame {
     En,
     Nr,
     Rq,
+    Oc,
+    Ob,
+    Ls,
+    Rc,
+    Eq,
+    Ss,
+    Sb,
+    Sn,
+    Snb,
+    Pf,
+    Pfn,
+    Mc,
 }
 
 impl Frame {
-    /// The bands that move with the pair (module doc).
+    /// The bands that move with the pair (module doc): a frame that draws no BTCUSDT fills has
+    /// the ETHUSDT layout (the Buys/Sells card's Net does not wrap).
     fn layout(self) -> Layout {
         match self {
-            Frame::Ep | Frame::Mp | Frame::P1 | Frame::P2 | Frame::Px | Frame::Dp => ETH_LAYOUT,
+            Frame::Ep
+            | Frame::Mp
+            | Frame::P1
+            | Frame::P2
+            | Frame::Px
+            | Frame::Dp
+            | Frame::Oc
+            | Frame::Ls
+            | Frame::Rc
+            | Frame::Eq
+            | Frame::Ss
+            | Frame::Sb
+            | Frame::Sn
+            | Frame::Snb
+            | Frame::Pf
+            | Frame::Pfn
+            | Frame::Mc => ETH_LAYOUT,
             _ => BTC_LAYOUT,
         }
     }
-    const ALL: [Frame; 19] = [
+    const ALL: [Frame; 31] = [
         Frame::Ea,
         Frame::R,
         Frame::Rd,
@@ -305,6 +391,18 @@ impl Frame {
         Frame::En,
         Frame::Nr,
         Frame::Rq,
+        Frame::Oc,
+        Frame::Ob,
+        Frame::Ls,
+        Frame::Rc,
+        Frame::Eq,
+        Frame::Ss,
+        Frame::Sb,
+        Frame::Sn,
+        Frame::Snb,
+        Frame::Pf,
+        Frame::Pfn,
+        Frame::Mc,
     ];
     fn name(self) -> &'static str {
         match self {
@@ -327,6 +425,18 @@ impl Frame {
             Frame::En => "en",
             Frame::Nr => "nr",
             Frame::Rq => "rq",
+            Frame::Oc => "oc",
+            Frame::Ob => "ob",
+            Frame::Ls => "ls",
+            Frame::Rc => "rc",
+            Frame::Eq => "eq",
+            Frame::Ss => "ss",
+            Frame::Sb => "sb",
+            Frame::Sn => "sn",
+            Frame::Snb => "snb",
+            Frame::Pf => "pf",
+            Frame::Pfn => "pfn",
+            Frame::Mc => "mc",
         }
     }
 }
@@ -415,6 +525,30 @@ fn s_eth(last: bool) -> RunSummary {
     }
 }
 
+/// An ETHUSDT run with bars and fills of its own (L18; bug-log `#278`): ETHUSDT candles from
+/// SOLUSDT's seed, so they are not the buffer's, and two ETHUSDT fills on them.
+fn s_eth_run() -> RunSummary {
+    RunSummary {
+        bars: Arc::new(synthetic_candles(
+            seed_for(Venue::Binance, &Symbol::new("SOLUSDT")),
+            Venue::Binance,
+            eth(),
+            60,
+        )),
+        fills: synthetic_fills_for(Venue::Binance, &eth(), 2),
+        ..s_eth(true)
+    }
+}
+
+/// [`s_eth_run`] without its fills (L18's detector; bug-log `#278`, review round): PF and PFN
+/// differ in the run's fills alone, PFN and P1 in the run's bars alone.
+fn s_eth_run_without_fills() -> RunSummary {
+    RunSummary {
+        fills: Vec::new(),
+        ..s_eth_run()
+    }
+}
+
 /// The base Lab (module doc).
 fn lab() -> Cockpit {
     let mut c = ui::test_support::charts_screen_cockpit();
@@ -435,10 +569,31 @@ fn lab_without_pair() -> Cockpit {
     c
 }
 
-/// One message in the binary's order (module doc): the bug-log `#279` door first, then
-/// `observe`, then `update`; a returned markers message is fed back.
+/// [`lab`] with the Lab's pair on ETHUSDT and `selected_symbol` left on BTCUSDT: a split on the
+/// render cockpit's coins, the shape a restore, a Compare press or a kept pair leaves
+/// (`lab_run_mirror_keying.rs` K4 drives the real restore and the binaries' boot).
+fn lab_split_eth() -> Cockpit {
+    let mut c = lab();
+    c.lab_state.pair = Some((Venue::Binance, eth()));
+    c
+}
+
+/// One message through the binary's iced `update`, the wrapper (bug-log `#299`): the chain read
+/// first (`ui::lab::runner::lab_run_chained_by`), then [`step_inner`], then the chained request
+/// through `step` again (the batch's `Task::done(run_request)`). Only RC sends a press that
+/// chains one.
 fn step(c: &mut Cockpit, m: &mut LabRunMirror, msg: Message) {
-    // bug-log #279: the binary's door, its `update`'s first statement.
+    let chained = ui::lab::runner::lab_run_chained_by(&msg);
+    step_inner(c, m, msg);
+    if let Some(next) = chained {
+        step(c, m, next);
+    }
+}
+
+/// One message in `update_inner`'s order (module doc): the bug-log `#279` door first, then
+/// `observe`, then `update`; a returned markers message is fed back through [`step`].
+fn step_inner(c: &mut Cockpit, m: &mut LabRunMirror, msg: Message) {
+    // bug-log #279: the binary's door, its `update_inner`'s first statement.
     if ui::lab::runner::is_lab_run_request_while_in_flight(c, &msg) {
         return;
     }
@@ -469,6 +624,30 @@ fn to_btc() -> Message {
 
 fn to_pairs_mr() -> Message {
     Message::LabSelectPrimaryStrategy(StrategyId::new("pairs_mr_h1"))
+}
+
+/// The message a cached Compare cell's press publishes: v0.sma × Binance `symbol` × H1_2024, the
+/// base Lab's strategy and range (bug-log `#278`).
+fn from_compare(symbol: Symbol) -> Message {
+    Message::OpenLabFromCompare {
+        strategy: StrategyId::new("v0.sma"),
+        pair: Some((Venue::Binance, symbol)),
+        range: DateRange::Preset(Preset::H1_2024),
+    }
+}
+
+/// The message an empty Compare cell's "Run" publishes (bug-log `#299`); [`step`] chains its
+/// `LabRunRequested`.
+fn run_from_compare(symbol: Symbol) -> Message {
+    Message::RunInLabFromCompare {
+        strategy: StrategyId::new("v0.sma"),
+        pair: (Venue::Binance, symbol),
+        range: DateRange::Preset(Preset::H1_2024),
+    }
+}
+
+fn select_symbol(symbol: Symbol) -> Message {
+    Message::SelectSymbol(Venue::Binance, symbol)
 }
 
 /// The frame's cockpit, built through [`step`] from [`lab`].
@@ -509,9 +688,20 @@ fn build(frame: Frame) -> Cockpit {
         Frame::En => vec![],
         Frame::Nr => vec![req()],
         Frame::Rq => vec![req()],
+        Frame::Oc => vec![from_compare(eth())],
+        Frame::Ob => vec![from_compare(btc())],
+        Frame::Ls => vec![],
+        Frame::Rc => vec![run_from_compare(eth())],
+        Frame::Eq => vec![to_eth(), req()],
+        Frame::Ss | Frame::Sn => vec![select_symbol(eth())],
+        Frame::Sb | Frame::Snb => vec![select_symbol(btc())],
+        Frame::Pf => vec![to_eth(), req(), done(s_eth_run())],
+        Frame::Pfn => vec![to_eth(), req(), done(s_eth_run_without_fills())],
+        Frame::Mc => vec![from_compare(eth()), req(), done(s_eth_run())],
     };
     let mut c = match frame {
-        Frame::En | Frame::Nr => lab_without_pair(),
+        Frame::En | Frame::Nr | Frame::Sn | Frame::Snb => lab_without_pair(),
+        Frame::Ls => lab_split_eth(),
         _ => lab(),
     };
     let mut m = LabRunMirror::default();
@@ -615,6 +805,11 @@ const RUN: Band = band(RUN_TOP, RUN_BOTTOM);
 const KPI: Band = band(KPI_TOP, KPI_BOTTOM);
 const CHART: Band = band(CHART_TOP, CHART_BOTTOM);
 const POSITION: Band = band(POSITION_TOP, POSITION_BOTTOM);
+/// The pair-chip row (drawn on rows 50..81, module doc; bug-log `#278`).
+const CHIPS: Band = band(BODY_TOP, 88);
+/// Below the Run row: the Buys/Sells card, the KPI strip, the chart, the position strip and the
+/// histogram, everything the chart's coin moves (bug-log `#278`).
+const BELOW_RUN: Band = band(RUN_BOTTOM, H - BAR_H);
 /// The chart's price-axis labels on a BTCUSDT frame (module doc).
 const PRICE_AXIS: Band = Band {
     top: PRICE_AXIS_TOP,
@@ -1031,6 +1226,196 @@ fn a_run_request_with_a_pair_redraws_the_run_row() {
     );
 }
 
+/// L12 — bug-log `#278` (ADR-0055 D10.7), the entry's AD-10 pair: a Compare cell's press on
+/// another coin (`OpenLabFromCompare(ETHUSDT)`) draws the frame the pair chip on that coin
+/// draws, BODY byte-identical (OC = EP). The pair check is a clause, so the pixel clauses are
+/// always evaluated; the press moves the chip row ([`CHIP_FLOOR`]) and everything below the Run
+/// row ([`COIN_FLOOR`]) away from the base.
+#[test]
+fn a_compare_cell_press_on_another_coin_draws_that_coins_chart() {
+    harness();
+    let pair = build(Frame::Oc).lab_state.pair;
+    let (oc, ep, ea) = (render(Frame::Oc), render(Frame::Ep), render(Frame::Ea));
+    let (chips, below) = (differing(&oc, &ea, CHIPS), differing(&oc, &ea, BELOW_RUN));
+    assert_clauses(
+        "L12 (bug-log #278): a Compare cell's press on another coin must draw that coin's chart",
+        &[
+            (
+                pair == Some((Venue::Binance, eth())),
+                format!("OC's Lab pair is {pair:?}, want Binance ETHUSDT"),
+            ),
+            body_equal_clause(("OC", &oc), ("EP", &ep), ETH_LAYOUT),
+            (
+                chips >= CHIP_FLOOR,
+                format!("CHIPS differing px(OC, EA) = {chips} >= {CHIP_FLOOR} (the chip moved)"),
+            ),
+            (
+                below >= COIN_FLOOR,
+                format!(
+                    "BELOW_RUN differing px(OC, EA) = {below} >= {COIN_FLOOR} (the chart moved)"
+                ),
+            ),
+        ],
+    );
+}
+
+/// L13 — bug-log `#278`, a scope clause: a Compare cell's press on the Lab's own coin moves
+/// nothing on the Lab (OB = EA), so L12's equality is the coin alone. T278-P9 shows it sees a
+/// press's other effects.
+#[test]
+fn a_compare_cell_press_on_the_labs_coin_moves_nothing_else_on_the_lab() {
+    harness();
+    let (ob, ea) = (render(Frame::Ob), render(Frame::Ea));
+    assert_clauses(
+        "L13 (bug-log #278): a Compare cell's press on the Lab's coin must move nothing else on \
+         the Lab",
+        &[body_equal_clause(("OB", &ob), ("EA", &ea), BTC_LAYOUT)],
+    );
+}
+
+/// L14 — bug-log `#278`: a Lab pair beside another `selected_symbol` (the split a restore, a
+/// Compare press or a kept pair leaves; no message at all) draws the pair's chart (LS = EP).
+#[test]
+fn a_lab_pair_beside_another_selected_symbol_draws_the_pairs_chart() {
+    harness();
+    let fixture = lab_split_eth();
+    assert!(
+        fixture.lab_state.pair == Some((Venue::Binance, eth()))
+            && fixture.selected_symbol == Some((Venue::Binance, btc())),
+        "HARNESS: LS's pair is ETHUSDT and its selected_symbol BTCUSDT"
+    );
+    let (ls, ep) = (render(Frame::Ls), render(Frame::Ep));
+    assert_clauses(
+        "L14 (bug-log #278): a Lab pair beside another selected_symbol must draw the pair's chart",
+        &[body_equal_clause(("LS", &ls), ("EP", &ep), ETH_LAYOUT)],
+    );
+}
+
+/// L15 — bug-log `#278` over `#299`'s press: an empty Compare cell's "Run" on another coin draws
+/// the Lab running that coin, as the pair chip and Run do (RC = EQ). In-flight frames are
+/// byte-reproducible since bug-log `#303`.
+#[test]
+fn an_empty_compare_cell_run_on_another_coin_draws_that_coin_running() {
+    harness();
+    assert!(
+        build(Frame::Rc).lab_run_inflight && build(Frame::Eq).lab_run_inflight,
+        "HARNESS: RC and EQ each hold a Lab run in flight"
+    );
+    let (rc, eq) = (render(Frame::Rc), render(Frame::Eq));
+    assert_clauses(
+        "L15 (bug-log #278): an empty Compare cell's Run on another coin must draw that coin \
+         running",
+        &[body_equal_clause(("RC", &rc), ("EQ", &eq), ETH_LAYOUT)],
+    );
+}
+
+/// L16 — bug-log `#278`: `SelectSymbol` leaves the chart of a Lab with a pair on the pair
+/// (SS = SB). The negative control: a Lab with no pair does follow it, so the band tells the two
+/// coins apart (SN against SNB, at least [`SELECT_SYMBOL_COIN_FLOOR`] px). All four frames hold
+/// markers and signals `Loading`, so they compare like with like.
+#[test]
+fn select_symbol_leaves_the_lab_chart_on_the_lab_pair() {
+    harness();
+    let (ss, sb) = (render(Frame::Ss), render(Frame::Sb));
+    let (sn, snb) = (render(Frame::Sn), render(Frame::Snb));
+    let control = differing(&sn, &snb, BELOW_RUN);
+    assert_clauses(
+        "L16 (bug-log #278): SelectSymbol must leave the chart of a Lab with a pair on the pair",
+        &[
+            body_equal_clause(("SS", &ss), ("SB", &sb), ETH_LAYOUT),
+            (
+                control >= SELECT_SYMBOL_COIN_FLOOR,
+                format!(
+                    "BELOW_RUN differing px(SN, SNB) = {control} >= {SELECT_SYMBOL_COIN_FLOOR} (a \
+                     Lab with no pair follows SelectSymbol)"
+                ),
+            ),
+        ],
+    );
+}
+
+/// L17 — bug-log `#278`, the detector control for L12, L14 and L15 (`#161`): the bands they read
+/// tell the Lab's two coins apart, below the Run row (EP against EA, at least [`COIN_FLOOR`])
+/// and in the chip row (at least [`CHIP_FLOOR`]). T278-P10 shows it can fail.
+#[test]
+fn the_body_tells_the_labs_coin_apart_below_the_run_row() {
+    harness();
+    let (ep, ea) = (render(Frame::Ep), render(Frame::Ea));
+    let (below, chips) = (differing(&ep, &ea, BELOW_RUN), differing(&ep, &ea, CHIPS));
+    assert_clauses(
+        "L17 (bug-log #278): the body must tell the Lab's coin apart",
+        &[
+            (
+                below >= COIN_FLOOR,
+                format!("BELOW_RUN differing px(EP, EA) = {below} >= {COIN_FLOOR}"),
+            ),
+            (
+                chips >= CHIP_FLOOR,
+                format!("CHIPS differing px(EP, EA) = {chips} >= {CHIP_FLOOR}"),
+            ),
+        ],
+    );
+}
+
+/// L18 — bug-log `#278`: a run after a Compare cell's press draws its bars and fills on the
+/// cell's coin, as a run after the pair chip does (MC = PF). The detectors (review round): PF
+/// differs from PFN, its twin without fills, below the Run row, so PF's fills are drawn; and PFN
+/// differs from P1, whose summary has no bars, so the run's bars are drawn. HARNESS
+/// (non-vacuous, `#187`): S_eth_run's fills and bars exist and are all ETHUSDT, PFN's run has
+/// none of its fills, and MC, PF and PFN hold their run on screen.
+#[test]
+fn a_run_after_a_compare_cell_press_draws_its_fills_on_the_cells_coin() {
+    harness();
+    let run = s_eth_run();
+    assert!(
+        !run.fills.is_empty() && run.fills.iter().all(|f| f.symbol == eth()),
+        "HARNESS: S_eth_run has fills, all ETHUSDT"
+    );
+    assert!(
+        !run.bars.is_empty() && run.bars.iter().all(|b| b.symbol == eth()),
+        "HARNESS: S_eth_run has bars, all ETHUSDT"
+    );
+    assert!(
+        s_eth_run_without_fills().fills.is_empty(),
+        "HARNESS: PFN's run has no fills"
+    );
+    assert!(
+        [Frame::Mc, Frame::Pf, Frame::Pfn]
+            .iter()
+            .all(|&f| build(f).lab_state.last_run_on_screen().is_some()),
+        "HARNESS: MC, PF and PFN each hold their run on screen"
+    );
+    let (mc, pf, pfn, p1) = (
+        render(Frame::Mc),
+        render(Frame::Pf),
+        render(Frame::Pfn),
+        render(Frame::P1),
+    );
+    let fills = differing(&pf, &pfn, BELOW_RUN);
+    let bars = differing(&pfn, &p1, BELOW_RUN);
+    assert_clauses(
+        "L18 (bug-log #278): a run after a Compare cell's press must draw its bars and fills on \
+         the cell's coin",
+        &[
+            body_equal_clause(("MC", &mc), ("PF", &pf), ETH_LAYOUT),
+            (
+                fills >= RUN_FILLS_FLOOR,
+                format!(
+                    "BELOW_RUN differing px(PF, PFN) = {fills} >= {RUN_FILLS_FLOOR} (PF and PFN \
+                     differ in the run's fills alone: its fills are drawn)"
+                ),
+            ),
+            (
+                bars >= RUN_BARS_FLOOR,
+                format!(
+                    "BELOW_RUN differing px(PFN, P1) = {bars} >= {RUN_BARS_FLOOR} (PFN and P1 \
+                     differ in the run's bars alone: its bars are drawn)"
+                ),
+            ),
+        ],
+    );
+}
+
 /// Prints what the bands and floors were read from, and writes every frame's PNG.
 #[test]
 #[ignore = "measurement: run by hand to re-derive the bands and floors (ADR-0092)"]
@@ -1068,12 +1453,24 @@ fn measure() {
         (Frame::Nr, Frame::En),
         (Frame::Rq, Frame::Ea),
         (Frame::Rq, Frame::En),
+        (Frame::Oc, Frame::Ep),
+        (Frame::Oc, Frame::Ea),
+        (Frame::Ob, Frame::Ea),
+        (Frame::Ls, Frame::Ep),
+        (Frame::Rc, Frame::Eq),
+        (Frame::Eq, Frame::Ep),
+        (Frame::Ss, Frame::Sb),
+        (Frame::Sn, Frame::Snb),
+        (Frame::Mc, Frame::Pf),
+        (Frame::Pf, Frame::P1),
+        (Frame::Pf, Frame::Pfn),
+        (Frame::Pfn, Frame::P1),
     ] {
         let (x, y) = (get(a), get(b));
         let layout = b.layout();
         eprintln!(
-            "{} vs {}: BODY {} (RUN {}, KPI {}, CHART {}, POSITION {}, PRICE_AXIS {}); toolbar \
-             rows {}",
+            "{} vs {}: BODY {} (RUN {}, KPI {}, CHART {}, POSITION {}, PRICE_AXIS {}, CHIPS {}, \
+             BELOW_RUN {}); toolbar rows {}",
             a.name(),
             b.name(),
             differing(x, y, BODY),
@@ -1082,6 +1479,8 @@ fn measure() {
             differing(x, y, layout.chart),
             differing(x, y, POSITION),
             differing(x, y, PRICE_AXIS),
+            differing(x, y, CHIPS),
+            differing(x, y, BELOW_RUN),
             differing(x, y, toolbar),
         );
     }

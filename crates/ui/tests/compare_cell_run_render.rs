@@ -44,10 +44,11 @@
 //! | CB | [`compare`]`(false)` + `LabRunRequested` (the base Lab's own run) + CE's press (its chained request dropped at the door) + the completion | = LT: the result is stored under the base tuple and not drawn (ADR-0055 D10.2) |
 //!
 //! T_C is `pairs_mr_h1` × Binance BTCUSDT × `Preset(Last90d)`. [`compare`] is
-//! `lab_run_request_guard.rs`'s twin with one declared difference: the Lab's pair stays BTCUSDT,
-//! because the chart draws `selected_symbol`'s bars (bug-log `#278`), so a Lab pair that differs
-//! from it would move BODY. The pair is therefore not visible here by construction; the guard's
-//! D4 and G6-G10 pin it (its `compare()` holds an ETHUSDT Lab pair).
+//! `lab_run_request_guard.rs`'s twin: its Lab's pair is ETHUSDT (`selected_symbol` stays
+//! BTCUSDT), so a press changes the Lab's strategy, pair and range. Since bug-log `#278` the
+//! chart draws the Lab's pair (`screens::lab::chart_pair`), so a press arm that drops the cell's
+//! pair leaves the ETHUSDT chip and chart on screen, and X1 (the run arm, T278-P6) or X2 (the open
+//! arm, T278-P5) sees it in pixels; the guard's D4 and G6-G10 pin it at the event layer.
 //!
 //! CE can equal LR byte for byte because no Lab view reads what differs between the two
 //! cockpits: `selected_strategy`, `compare_screen_state` and `strategies_config`.
@@ -191,13 +192,14 @@ fn lab() -> Cockpit {
     c
 }
 
-/// [`lab`] on the Compare screen: `lab_run_request_guard.rs`'s `compare` with the Lab's pair left
-/// on BTCUSDT (module doc). One strategy, `pairs_mr_h1` (so the matrix's columns are BTCUSDT and
-/// ETHUSDT), the range `Preset(Last90d)`, a cached ETHUSDT cell (0.87), and with `populated` a
-/// cached BTCUSDT cell ([`CELL_SHARPE`]).
+/// [`lab`] on the Compare screen: `lab_run_request_guard.rs`'s `compare`, the Lab's pair on
+/// ETHUSDT (module doc; bug-log `#278`). One strategy, `pairs_mr_h1` (so the matrix's columns are
+/// BTCUSDT and ETHUSDT), the range `Preset(Last90d)`, a cached ETHUSDT cell (0.87), and with
+/// `populated` a cached BTCUSDT cell ([`CELL_SHARPE`]).
 fn compare(populated: bool) -> Cockpit {
     let mut c = lab();
     c.current_screen = Screen::Compare;
+    c.lab_state.pair = Some((Venue::Binance, eth()));
     c.strategies_config = Some(StrategiesConfig {
         strategies: vec![StrategyConfigEntry {
             id: StrategyId::new("pairs_mr_h1"),

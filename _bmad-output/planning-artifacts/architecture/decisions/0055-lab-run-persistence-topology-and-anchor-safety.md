@@ -802,7 +802,65 @@ spawn, and the door would then drop the binary's own request).
 The probes and their measured red sets are in bug-log `#299`. D1-D9 and D10.1-D10.5 unchanged;
 anchor-neutral, 119/119; no report, engine or session-schema change.
 
+## Amendment 2026-12-13 (bug-log `#278`: the Lab chart's coin is the Lab's pair)
+
+**What it found.** The Lab chart took its coin from `Cockpit::selected_symbol`; the pair chip,
+Run, the session file and `LabState::tuple()` read `lab_state.pair`. `OpenLabFromCompare`,
+`RunInLabFromCompare` (D10.6) and the session restore wrote only the pair, and `cockpit_live`'s
+boot reset `selected_symbol` to its universe's first pair (ADAUSDT with the default config), so
+the default live Lab chart was on another coin than its pair from the first frame: empty, and a
+run's fills filtered away.
+
+**D10.7** *(bug-log `#278`)* The Lab chart's coin is the Lab's pair. `ui::screens::lab::chart_pair`
+is its one definition: `lab_state.pair`, else `Cockpit::selected_symbol`, else the universe's
+first pair. `screens::lab::view` reads it once and takes from it:
+
+- the bars, filtered to it (the last run's bars while its tuple is on screen, D10.3);
+- the markers, and through them the volume histogram and the Buys/Sells card;
+- the position mirror, the equity-gutter decision and the chart body.
+
+So every writer of the Lab's pair (the pair chip, a Compare cell's press or "Run" (D10.6), a
+leaderboard Inspect, `OpenStrategyInLab`'s seed, the session restore) moves the chart together
+with the chip, Run, the session file and `LabState::tuple()`. No writer has to keep a second store
+equal. The pair chip, an Inspect and the seed also write `selected_symbol`, so they moved the
+chart before D10.7 too; a Compare press, its empty cell's "Run" and the restore did not.
+`selected_symbol` is the chart's coin only for a Lab with no pair (a fixtures or gallery cockpit,
+or a session restored without one). `SelectSymbol` does not change the chart's coin on a Lab with
+a pair; it still resets the chart's markers and signals to `Loading` and clears its tooltip (no
+widget publishes it, bug-log `#329`). Visible consequence: `cockpit_live`'s default Lab chart
+draws the Lab pair's buffer from boot (BTCUSDT on a cold start, the coin its feed streams). A pair
+the live feed does not stream draws "No data" until a run, or the equity curve alone when a
+persisted `lab-runs/` report answers the tuple (`widgets/chart.rs`'s F9 branch), as the pair chip
+on that coin already did; the binary fetches no bars for any writer. With both universe toggles
+off, `cockpit_live`'s universe falls back to BTCUSDT, ETHUSDT and SOLUSDT, so a session restored
+on another pair than BTCUSDT drew BTCUSDT's live chart under its chip before D10.7 and draws its
+own pair's, empty, after. Residual, filed beside bug-log `#278`: the chart's signal layer is not
+filtered to the coin, and only the pair chip refetches the live markers and signals.
+
+**Enforced by.**
+
+- `cargo test -p ui --test lab_run_mirror_keying` (both legs): D10.7 at the event layer for every
+  pair writer and both binaries' boot (K1-K9), the view's one read at the source level (W3), and
+  the binaries' boot writing `selected_symbol` while their production code never writes the pair,
+  reads allowed (W4).
+- `cargo test -p ui --test lab_run_mirror_render` (macOS, AD-10): D10.7 at the pixel layer (L12:
+  a Compare press draws the frame the chip on its coin draws; L13: a press on the Lab's own coin
+  moves nothing else; L14: a split pair draws the pair; L15: an empty cell's "Run" draws its coin
+  running; L16: `SelectSymbol` keeps a Lab with a pair on its coin; L17: the detector control;
+  L18: a run after a press draws its bars and fills, each told apart from a twin without them).
+
+The probes and their measured red sets are in bug-log `#278`. D1-D9 and D10.1-D10.6 unchanged;
+anchor-neutral, 119/119; no report, engine or session-schema change.
+
 ## Changelog
+
+- 2026-12-13 (orchestrator, bug-log `#278` fix): **D10.7, the Lab chart's coin is the Lab's
+  pair.** `screens::lab::chart_pair` (`lab_state.pair`, then `selected_symbol`, then the
+  universe's first pair) replaces the chart's `selected_symbol` read, so a Compare press, its
+  empty cell's "Run" and a restored pair move the chart with the chip and Run, as the chip, an
+  Inspect and the seed already did. Pinned by `lab_run_mirror_keying.rs` K1-K9, W3 and W4
+  (13 → 24) and `lab_run_mirror_render.rs` L12-L18 (12 → 19). No other decision changes; no ADR
+  added. Anchor-neutral, 119/119.
 
 - 2026-12-13 (orchestrator, bug-log `#299` fix): **D10.6, a press elsewhere runs through the
   Lab's one run request.** Compare's empty cell publishes `RunInLabFromCompare`, whose arm seeds

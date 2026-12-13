@@ -163,6 +163,11 @@ TEMPORARY diagnostic build — revert before shipping.
   `with_last_run`), never with `LabState::tuple()`, which is the code under test; or drive
   `lab::run_mirror::LabRunMirror::observe` as the binary does
   (`tests/lab_run_mirror_render.rs`).
+- The Lab chart draws the Lab's pair (`lab_state.pair`, through `screens::lab::chart_pair`,
+  bug-log `#278`), and `selected_symbol` only for a Lab with no pair. A Lab fixture that
+  moves `selected_symbol` but leaves the pair on another coin draws the pair's chart, so a
+  chart assert can pass on the wrong coin's bars. Set the pair the frame means to draw, and
+  seed the buffer and markers for that pair.
 - `text_input` is controlled and has no blur or focus callback (iced_widget 0.14.2's
   builder has `on_input`, `on_submit` and `on_paste` only), so a message per keystroke
   cannot be avoided, and a field shows only what the model holds. Gate the *effects* in

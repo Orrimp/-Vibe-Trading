@@ -1054,11 +1054,12 @@ pub struct Cockpit {
     /// (Phase 2 Q3.)
     pub universe: Vec<(Venue, Symbol)>,
 
-    /// Currently-selected `(Venue, Symbol)` on the Charts screen.
-    /// `None` until the operator first enters Charts; auto-set to the
-    /// first universe entry on first paint of Charts (R6.5). Persists
-    /// across Home ↔ Debug ↔ Charts switches; cleared only on cockpit
-    /// restart (Q8).
+    /// The Lab chart's coin when the Lab has no pair (`lab_state.pair` is `None`): its only
+    /// reader is `screens::lab::chart_pair` (bug-log `#278`, ADR-0055 D10.7), which takes the
+    /// Lab's pair first. `cockpit_live` sets it to the universe's first pair at boot and the
+    /// `cockpit` binary to BTCUSDT (`test_support::charts_screen_cockpit` too); `LabSelectPair`,
+    /// `InspectStrategyFromLeaderboard`, `OpenStrategyInLab`'s cold-start seed and
+    /// `SelectSymbol` write it. Not persisted.
     pub selected_symbol: Option<(Venue, Symbol)>,
 
     /// Per-`(Venue, Symbol)` rolling 60-bar buffer fed by the existing
@@ -2169,10 +2170,11 @@ pub enum Message {
     /// `Cockpit::settings_active_tab`; no I/O.
     SwitchSettingsTab(SettingsTab),
 
-    /// Symbol-selector chip click. Sets `selected_symbol` and resets the
-    /// marker panel to `Loading`; the binary's `Task::perform` shim then
-    /// dispatches the marker re-fetch (R8.3). Pure-function `update`
-    /// discipline preserved — async work lives in the binary.
+    /// Sets `selected_symbol`, resets the marker and signal panels to `Loading` and clears the
+    /// chart tooltip; the binary's shim then dispatches the re-fetch (R8.3). No widget publishes
+    /// it since the Charts screen became the Lab (bug-log `#329`). It changes the Lab chart's
+    /// coin only for a Lab with no pair (`screens::lab::chart_pair`, bug-log `#278`); on a Lab
+    /// with a pair the resets still apply. Pure-function `update`: async work is the binary's.
     SelectSymbol(Venue, Symbol),
 
     /// Async result of the `recent_fills_filtered` fetch issued after
@@ -3546,10 +3548,10 @@ fn update_state_machine(model: &mut Cockpit, msg: Message) {
 
         // ── Phase A — Lab screen (ui-rethink-phase-a-lab T-D-4) ─────────
         Message::LabSelectPair(venue, symbol) => {
-            // R1.1 (lab-end-to-end-v2 T-D1.1) — keep `selected_symbol` in
-            // sync so the chart's `chart_buffer.bars(...)` read at
-            // screens/lab.rs:243 returns bars for the pair-chip-selected pair.
-            // Phase A R3.3 closure. Clone before the move into `pair`.
+            // R1.1 (lab-end-to-end-v2 T-D1.1) — `selected_symbol` follows the chip. The
+            // chart draws `lab_state.pair` itself (`screens::lab::chart_pair`, bug-log #278);
+            // `selected_symbol` is its coin only for a Lab with no pair. Clone before the move
+            // into `pair`.
             model.selected_symbol = Some((venue, symbol.clone()));
             model.lab_state.pair = Some((venue, symbol));
             // T-D-N10: tuple changed — clear both run report mirrors.

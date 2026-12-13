@@ -110,8 +110,9 @@
 //! with `populated`, a cached BTCUSDT cell: so the BTCUSDT cell is the one "Run" cell or the "1.42"
 //! cell, and both name T_C (`pairs_mr_h1` × BTCUSDT × `Last90d`). Its Lab pair is ETHUSDT
 //! (`selected_symbol` stays BTCUSDT), so every press changes the Lab's strategy, pair and range and
-//! a press arm that drops the pair is seen (T299-P5, P7); `compare_cell_run_render.rs`'s twin keeps
-//! BTCUSDT, because its chart draws `selected_symbol`'s bars (bug-log `#278`). The Rig's `step`
+//! a press arm that drops the pair is seen (T299-P5, P7); `compare_cell_run_render.rs`'s twin holds
+//! the same pair, so since bug-log `#278` (the chart draws the Lab's pair) it sees one in pixels
+//! too (T278-P5, P6). The Rig's `step`
 //! replays `cockpit_live`'s wrapper: `lab_run_chained_by` read first, `step_inner`, then the
 //! request through `step` again (iced runs the batch's `Task::done(run_request)` after `update`
 //! returns). The Rig recurses depth-first, while iced applies a batch's presses before their
@@ -418,8 +419,8 @@ fn lab() -> Cockpit {
 /// cell ([`CELL_SHARPE`]). So the BTCUSDT cell is the one "Run" cell, or the "1.42" cell; both
 /// name T_C. The Lab's pair is ETHUSDT (`selected_symbol` stays BTCUSDT): a press changes the
 /// Lab's strategy, pair and range, so a press arm that drops the pair is seen by D4 and G6-G10
-/// (T299-P5, -P7). `compare_cell_run_render.rs`'s twin keeps the Lab on BTCUSDT, because its
-/// chart draws `selected_symbol`'s bars (bug-log `#278`).
+/// (T299-P5, -P7). `compare_cell_run_render.rs`'s twin holds the same ETHUSDT pair: since bug-log
+/// `#278` its chart draws the Lab's pair, so its X1 and X2 see a dropped pair in pixels.
 fn compare(populated: bool) -> Cockpit {
     let mut c = lab();
     c.current_screen = Screen::Compare;
