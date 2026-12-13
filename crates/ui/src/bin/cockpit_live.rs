@@ -1385,14 +1385,34 @@ impl AppState {
         self.cockpit.resolved_fx_rate()
     }
 
+    /// iced's `update` (the `iced::application` wiring names this one). bug-log #299 (ADR-0055
+    /// D10.6): a press that means "run this" (Compare's empty-cell "Run",
+    /// `ui::lab::runner::lab_run_chained_by`) is followed by the Lab run request, batched with
+    /// whatever [`Self::update_inner`] returns for the press, so no return inside it (the
+    /// markers return, the pair-change fetches, a future refetch) can swallow the run. The
+    /// request comes back through here and takes a Lab Run press's path: the bug-log #279 door,
+    /// `lab_run_cfg`, the run mirror, the activity, `update`, the spawn branch.
+    /// `tests/lab_run_request_guard.rs` W3 pins this shape.
     fn update(&mut self, msg: Message) -> iced::Task<Message> {
+        let chained_lab_run = ui::lab::runner::lab_run_chained_by(&msg);
+        let task = self.update_inner(msg);
+        if let Some(run_request) = chained_lab_run {
+            iced::Task::batch([task, iced::Task::done(run_request)])
+        } else {
+            task
+        }
+    }
+
+    /// The binary's handling of one message, called only by [`Self::update`].
+    fn update_inner(&mut self, msg: Message) -> iced::Task<Message> {
         // bug-log #279: a Lab Run press while a Lab run is in flight is dropped here, before
         // anything reads it (`ui::lab::runner::is_lab_run_request_while_in_flight`). iced applies
         // every message of one event batch before it builds the view again, so a double-click
         // can deliver a second `LabRunRequested` before the Run button is rebuilt disabled;
         // built and spawned, its cancel handle replaced (and so cancelled) the first run's, and
-        // the run mirror took its tuple. This is `update`'s only early return before the
-        // observers below; `tests/lab_run_request_guard.rs` W1 pins it as the first statement.
+        // the run mirror took its tuple. This is `update_inner`'s only early return before the
+        // observers below; `tests/lab_run_request_guard.rs` W1 pins it as the first statement
+        // (`update`, the wrapper above, reads the message only through `lab_run_chained_by`).
         // It also skips `ui::state::update`'s dirty check and flush for this one message, which
         // changes nothing; a write already due lands on the next message.
         if ui::lab::runner::is_lab_run_request_while_in_flight(&self.cockpit, &msg) {
@@ -1686,9 +1706,9 @@ impl AppState {
 
         // cockpit-activity-status-bar T-D-N9 / bug-log #263: the Training activity's tick, Cancel
         // and end, by the exit status (ui::lab::training_activity). Here, before `msg` moves
-        // into `update`; `update`'s only early return before this line is the bug-log #279 door
-        // at its top, which drops nothing but a `LabRunRequested` while a Lab run is in flight, a
-        // message this observer ignores.
+        // into `update`; `update_inner`'s only early return before this line is the bug-log #279
+        // door at its top, which drops nothing but a `LabRunRequested` while a Lab run is in
+        // flight, a message this observer ignores.
         #[cfg(feature = "live")]
         self.training_activity.observe(&msg);
 
@@ -1704,9 +1724,9 @@ impl AppState {
 
         // cockpit-activity-status-bar T-D-N8 / bug-log #224: the LabRun activity's tick, Stop
         // and end, by the run's classified outcome (ui::lab::run_activity). Here, before `msg`
-        // moves into `update`; `update`'s only early return before this line is the bug-log #279
-        // door at its top, which drops nothing but a `LabRunRequested` while a Lab run is in
-        // flight, a message this observer ignores.
+        // moves into `update`; `update_inner`'s only early return before this line is the
+        // bug-log #279 door at its top, which drops nothing but a `LabRunRequested` while a Lab
+        // run is in flight, a message this observer ignores.
         #[cfg(feature = "live")]
         self.lab_run_activity.observe(&msg);
 

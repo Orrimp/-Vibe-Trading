@@ -751,8 +751,69 @@ the chart's markers for any stored run.
 The probes and their measured red sets are in bug-log `#246`. D1-D9 unchanged; anchor-neutral,
 119/119; no report, engine or session-schema change.
 
+## Amendment 2026-12-13 (bug-log `#299`: Compare's empty cell runs through the Lab's one run request)
+
+**What it found.** Compare's empty-but-legal cell drew an enabled "Run" (R4.3, Q4=(b)) whose
+press published only the populated cell's `OpenLabFromCompare`: the Lab opened on the cell's
+tuple and nothing ran. Its docs (`widgets/matrix.rs`, `state.rs`) said a binary chained a
+`LabRunRequested` after it on the same tick; no binary did. R4.3 had left M-T1 ("one compound
+message or two sequential dispatches") open.
+
+**D10.6** A Lab run starts only at a `LabRunRequested`, which `runner::lab_run_config` builds from
+the Lab's selection (bug-log `#300`). A press elsewhere that means "run this" selects what it names
+in `state::update` and is followed by a `LabRunRequested` the binary chains through `Task::done`;
+`ui::lab::runner::lab_run_chained_by(&msg)`, read before the binary handles the message, is the one
+definition of which presses do. Such a press never builds, spawns or starts a run itself, so its
+run takes the Lab Run press's path: the bug-log `#279` door, `lab_run_config`, D10.1's capture, the
+`LabRun` activity, `update`'s arm (and its `#300` refusal), the spawn. The one instance is
+Compare's empty cell, `Message::RunInLabFromCompare` (its pair is not optional, so the chained run
+can always be built), whose arm seeds the Lab exactly as `OpenLabFromCompare` does (one helper,
+`state.rs`'s `open_lab_from_compare`). Both binaries chain it from their iced `update`, a wrapper
+that reads `lab_run_chained_by(&msg)`, hands the message to the binary's `update_inner` once and
+returns `Task::batch([task, Task::done(run_request)])` when a request is chained, else `task`: the
+chain does not depend on how the binary handles the press, so no return inside `update_inner` (a
+markers return, a `select_pair` fetch, a future refetch for the press) can drop the run, and the
+request comes back through the wrapper like a Run press. With a Lab run in flight the press still seeds the Lab and the door drops its request, so the run
+in flight keeps its tuple and its result is stored under it (D10.1-D10.2); the cell stays enabled
+(its silent drop is filed beside bug-log `#299`). A static `update` with no runner (`ui-gallery`,
+`test_support::TestApp`) does not chain.
+
+**M-T1 answered:** two dispatches, with a dedicated variant. Rejected: a relabel to "Open" (it
+drops R4.3 and Q4=(b)); a `run: bool` field on `OpenLabFromCompare` (it admits `run: true` with no
+pair, `#300`'s unbuildable request); an arm that sets the in-flight flag itself (the arm cannot
+spawn, and the door would then drop the binary's own request).
+
+**Enforced by.**
+
+- `cargo test -p ui --test lab_run_request_guard` (both legs): U3 (only the empty cell's press
+  chains, and it chains `LabRunRequested`), C1, C2 (the production Compare view's empty and
+  populated cells publish a run and an open of their tuple), D4 (both presses seed the same Lab, a
+  Lab a run can be built for), G6-G10 (the binary's order: one run of the cell's tuple, none for
+  the populated cell, none started while a Lab run is in flight, one after the completion, one for
+  a double click), W3, W4 (each binary's iced `update` is the wrapper, whole: the chain read
+  first, `update_inner` called once and by nothing else, the request batched with its result; the
+  `iced::application` wiring names the wrapper).
+- `cargo test -p ui --test compare_cell_run_render` (macOS, AD-10): X1 (the empty cell's press
+  draws the frame a Lab Run press on the same tuple draws), X2 (the populated cell's press draws
+  the idle Lab on the tuple), X3 (the Run-row and tuple detectors), X4 (the run is the cell's: its
+  completion draws T_C's stored result as a Lab Run press's completion does, and a completion
+  stored under the base tuple, the base run in flight at the press, draws nothing).
+
+The probes and their measured red sets are in bug-log `#299`. D1-D9 and D10.1-D10.5 unchanged;
+anchor-neutral, 119/119; no report, engine or session-schema change.
+
 ## Changelog
 
+- 2026-12-13 (orchestrator, bug-log `#299` fix): **D10.6, a press elsewhere runs through the
+  Lab's one run request.** Compare's empty cell publishes `RunInLabFromCompare`, whose arm seeds
+  the Lab as `OpenLabFromCompare` does, and both binaries chain one `LabRunRequested` after it
+  through `ui::lab::runner::lab_run_chained_by` from an iced `update` that wraps their
+  `update_inner` and batches the request with its result, so its run takes the Lab Run press's
+  path whatever `update_inner` returns for the press. Pinned by `lab_run_request_guard.rs` U3, C1,
+  C2, D4, G6-G10, W3, W4 (14 → 25) and `compare_cell_run_render.rs` X1-X4. The review round moved
+  the chain from the last arm of `cockpit_live`'s else-if chain into the wrapper (an early return
+  before that arm dropped the run with every test green) and added X4. No other decision changes;
+  no ADR added. Anchor-neutral, 119/119.
 - 2026-12-13 (orchestrator, bug-log `#300` fix): **an accepted request is one a run can be built
   for.** `state::update`'s `LabRunRequested` arm returns early when
   `ui::lab::runner::lab_run_config` builds no run (no strategy or no pair), as `cockpit_live`'s

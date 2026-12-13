@@ -38,14 +38,14 @@ THE COUNTS ARE DECLARED, NOT MEASURED OFF THE SUBJECT. Each one was read off
 the source at the stage that ships it: the `#[test]` / `#[tokio::test]` items
 that survive the leg's cfg set. Both legs build ui's default features (`live`,
 `yahoo`, `binance`, `live-fx`); Windows adds `fixtures`, which no declared file
-has a cfg on. Ten declared files are OS-gated at file level (ADR-0057 D2, pixels
+has a cfg on. Eleven declared files are OS-gated at file level (ADR-0057 D2, pixels
 are macOS-canonical), so each declares its count on macOS and 0 on Windows:
 `activity_tape_failed_hold_render` (bug-log `#217`),
 `plan_export_button_render` and `forward_plan_populated_render` (bug-log `#223`
 and `#222`), `lab_custom_range_render` (bug-log `#230`),
 `lab_run_mirror_render` (bug-log `#246`), `toast_tray_render` (bug-log
-`#298`) and `throttled_spinner_render` (bug-log `#303`) are
-`#![cfg(target_os = "macos")]`; `lab_stop_render` (bug-log `#215`) and
+`#298`), `throttled_spinner_render` (bug-log `#303`) and `compare_cell_run_render`
+(bug-log `#299`) are `#![cfg(target_os = "macos")]`; `lab_stop_render` (bug-log `#215`) and
 `training_exit_render` (bug-log `#263`) are
 `#![cfg(all(target_os = "macos", feature = "live"))]`; and `lab_run_activity_render`
 (bug-log `#224`) is `#![cfg(all(target_os = "macos", feature = "yahoo", feature =
@@ -434,10 +434,10 @@ DECLARED: dict[str, dict] = {
                "`#![cfg(all(target_os = \"macos\", feature = \"live\"))]` "
                "(ADR-0057 D2), so Windows lists 0 by design.",
     },
-    # ── bug-log #279 (a Lab Run press while a run is in flight starts nothing; ADR-0055 D10 amended); #300 ──
+    # ── bug-log #279 (a Lab Run press while a run is in flight starts nothing; ADR-0055 D10 amended); #300; #299 ──
     "lab_run_request_guard": {
-        "macos": 14,
-        "windows": 14,
+        "macos": 25,
+        "windows": 25,
         "why": "U1, U2, B1, B2, D1, D2, G1-G4, W1: the production door (in flight = "
                "Cockpit::lab_run_inflight, not the cancel handle, with or without a stored "
                "run); a double click on the production Lab view in one Simulator tree delivers "
@@ -452,8 +452,15 @@ DECLARED: dict[str, dict] = {
                "spawn, no LabRun activity) and the request after the selection runs, through "
                "update and in the binary's order; update's arm and both binaries decide a run by "
                "runner::lab_run_config at the source level, the fixtures binary's completion by "
-               "position (11 -> 14). `live` file gate (agent); no OS cfg on any item, so both "
-               "legs list the same.",
+               "position (11 -> 14); U3, C1, C2, D4, G6-G10, W3, W4 (bug-log #299): Compare's "
+               "empty-cell press (RunInLabFromCompare, clicked on the production Compare view) "
+               "seeds the Lab as the populated cell's press does and chains one LabRunRequested "
+               "through runner::lab_run_chained_by, which takes the door, lab_run_config, the "
+               "mirror, the activity and update (one run of the cell's tuple, none started while "
+               "a run is in flight, one for a double click), the populated press chains nothing, "
+               "and both binaries chain it from an update wrapper around update_inner at the "
+               "source level (14 -> 25). `live` file gate "
+               "(agent); no OS cfg on any item, so both legs list the same.",
     },
     # ── bug-log #298 (a toast card is as tall as its message; ADR-0046 amended) ──
     "toast_tray_render": {
@@ -480,11 +487,24 @@ DECLARED: dict[str, dict] = {
                "`measure`, which `--list` includes. `#![cfg(target_os = \"macos\")]` "
                "(ADR-0057 D2), so Windows lists 0 by design.",
     },
+    # ── bug-log #299 (Compare's empty cell runs its tuple; ADR-0055 D10.6) ──
+    "compare_cell_run_render": {
+        "macos": 5,
+        "windows": 0,
+        "why": "X1-X4, the AD-10 pixel proof that a click on Compare's empty Run cell draws "
+               "the Lab running the cell's tuple (BODY byte-identical to a Lab Run press on the "
+               "same tuple) and a click on a populated cell's Sharpe the Lab on the tuple with no "
+               "run (the negative control), with the Run-row and tuple detectors proved; X4 (the "
+               "review round) that the run's completion draws the cell's stored result as a Lab "
+               "Run press's does and one stored under another tuple draws nothing; + the "
+               "`#[ignore]` `measure`, which `--list` includes. `#![cfg(target_os = \"macos\")]` "
+               "(ADR-0057 D2), so Windows lists 0 by design.",
+    },
 }
 
 # Non-vacuity floor for the declaration itself: deleting rows must be deliberate.
 # Raise it when a row is added; lowering it is a decision, not a fix.
-MIN_DECLARED = 35
+MIN_DECLARED = 36
 
 # ── Parsing ───────────────────────────────────────────────────────────────────
 

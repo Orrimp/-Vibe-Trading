@@ -2498,11 +2498,24 @@ pub enum Message {
     /// `SelectStrategy` clears `last_run_report`; the pair and range writes
     /// happen after so the seeded Lab renders correctly.
     ///
-    /// R4.1 / R4.2 / R4.3 — populated cell: no auto-run. Empty cell:
-    /// caller emits an additional `LabRunRequested` after this message.
+    /// R4.1 / R4.2 — the populated cell's KPI press: the Lab opens on the cell's tuple and
+    /// nothing runs. The empty cell's press is [`Message::RunInLabFromCompare`] (R4.3, bug-log
+    /// `#299`).
     OpenLabFromCompare {
         strategy: StrategyId,
         pair: Option<(Venue, Symbol)>,
+        range: crate::lab::state::DateRange,
+    },
+
+    /// Compare's empty-cell "Run" (R4.3, bug-log `#299`): the Lab seeded exactly as
+    /// [`Message::OpenLabFromCompare`] seeds it (one helper, `open_lab_from_compare`), then
+    /// run. The arm starts nothing: both binaries chain a [`Message::LabRunRequested`] after
+    /// this message (`lab::runner::lab_run_chained_by`), which takes the path a Lab Run press
+    /// takes. The pair is not optional: a cell always names one, so the chained run can always
+    /// be built (`lab::runner::lab_run_config`).
+    RunInLabFromCompare {
+        strategy: StrategyId,
+        pair: (Venue, Symbol),
         range: crate::lab::state::DateRange,
     },
 
@@ -2820,6 +2833,36 @@ fn open_strategy_in_lab(model: &mut Cockpit, id: StrategyId) {
         model.selected_symbol = Some(pair.clone());
         model.lab_state.pair = Some(pair);
     }
+}
+
+/// The Lab seeded with a Compare cell's tuple (R4.1): the one core of the populated cell's
+/// [`Message::OpenLabFromCompare`] and the empty cell's [`Message::RunInLabFromCompare`]
+/// (bug-log `#299`), so the two presses cannot seed different Labs. Starts nothing: the empty
+/// cell's run is the `LabRunRequested` the binaries chain (`lab::runner::lab_run_chained_by`).
+fn open_lab_from_compare(
+    model: &mut Cockpit,
+    strategy: StrategyId,
+    pair: Option<(Venue, Symbol)>,
+    range: crate::lab::state::DateRange,
+) {
+    // Compound dispatch per R4.1 + K4 mitigation.
+    // Order is FIXED: screen + strategy first (SelectStrategy clears
+    // last_run_report at state.rs:~1793-1799); then pair; then range.
+    // Mirrors OpenTrailFor at state.rs:1902-1910 verbatim.
+    model.current_screen = Screen::Lab;
+    model.selected_strategy = Some(strategy.clone());
+    model.lab_state.strategy = Some(strategy);
+    // Clear last_run_report (K4 mitigation — SelectStrategy semantics).
+    model.lab_state.last_run_report = None;
+    model.lab_state.prev_run_report = None;
+    if let Some((venue, symbol)) = pair {
+        model.lab_state.pair = Some((venue, symbol));
+    }
+    // bug-log #230: through `set_range`, so an uncommitted Custom edit is dropped.
+    model.lab_state.set_range(range.clone());
+    // R3.4 isolation: also write the range to compare_screen_state
+    // so subsequent Compare-screen opens reflect the last-used range.
+    model.compare_screen_state.range = range;
 }
 
 /// advisor-param-promotion (ADR-0070 § D4) — preseed the forward-launch target
@@ -3904,24 +3947,16 @@ fn update_state_machine(model: &mut Cockpit, msg: Message) {
             pair,
             range,
         } => {
-            // Compound dispatch per R4.1 + K4 mitigation.
-            // Order is FIXED: screen + strategy first (SelectStrategy clears
-            // last_run_report at state.rs:~1793-1799); then pair; then range.
-            // Mirrors OpenTrailFor at state.rs:1902-1910 verbatim.
-            model.current_screen = Screen::Lab;
-            model.selected_strategy = Some(strategy.clone());
-            model.lab_state.strategy = Some(strategy);
-            // Clear last_run_report (K4 mitigation — SelectStrategy semantics).
-            model.lab_state.last_run_report = None;
-            model.lab_state.prev_run_report = None;
-            if let Some((venue, symbol)) = pair {
-                model.lab_state.pair = Some((venue, symbol));
-            }
-            // bug-log #230: through `set_range`, so an uncommitted Custom edit is dropped.
-            model.lab_state.set_range(range.clone());
-            // R3.4 isolation: also write the range to compare_screen_state
-            // so subsequent Compare-screen opens reflect the last-used range.
-            model.compare_screen_state.range = range;
+            open_lab_from_compare(model, strategy, pair, range);
+        }
+        // bug-log #299 (R4.3): the empty cell's press seeds the Lab as the populated cell's
+        // does; its run is the `LabRunRequested` both binaries chain after it.
+        Message::RunInLabFromCompare {
+            strategy,
+            pair,
+            range,
+        } => {
+            open_lab_from_compare(model, strategy, Some(pair), range);
         }
         Message::CompareSelectRange(range) => {
             // R3.4: pure assignment to compare_screen_state.range ONLY.

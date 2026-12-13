@@ -256,7 +256,25 @@ impl App {
         APP_TITLE.to_string()
     }
 
+    /// iced's `update` (the `iced::application` wiring names this one). bug-log #299 (ADR-0055
+    /// D10.6), as in `cockpit_live`: a press that means "run this" (Compare's empty-cell "Run",
+    /// `ui::lab::runner::lab_run_chained_by`) is followed by the Lab run request, batched with
+    /// whatever [`Self::update_inner`] returns for the press, so no return inside it can swallow
+    /// the run. The request comes back through here, builds its `lab_run_cfg` from the tuple
+    /// the press selected, and reaches the synthetic completion like a Run press.
+    /// `tests/lab_run_request_guard.rs` W4 pins this shape.
     fn update(&mut self, msg: Message) -> iced::Task<Message> {
+        let chained_lab_run = ui::lab::runner::lab_run_chained_by(&msg);
+        let task = self.update_inner(msg);
+        if let Some(run_request) = chained_lab_run {
+            iced::Task::batch([task, iced::Task::done(run_request)])
+        } else {
+            task
+        }
+    }
+
+    /// The fixtures binary's handling of one message, called only by [`Self::update`].
+    fn update_inner(&mut self, msg: Message) -> iced::Task<Message> {
         // Phase 2 — capture (venue, symbol) of `SelectSymbol` BEFORE the
         // model is mutated so we can re-seed the fixtures-mode marker
         // panel after `update` flips it to `Loading`.

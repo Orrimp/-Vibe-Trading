@@ -1,10 +1,14 @@
-//! bug-log `#279` and `#300` (ADR-0055 D10, amended) — a Lab Run press while a Lab run is in
-//! flight starts nothing: through the production door
+//! bug-log `#279` and `#300` (ADR-0055 D10, amended) — a Lab Run press while a Lab run is in flight
+//! starts nothing: through the production door
 //! `ui::lab::runner::is_lab_run_request_while_in_flight`, which `bin/cockpit_live.rs` calls as its
-//! `update`'s first statement, and the production `ui::state::update`, whose `LabRunRequested`
-//! arm ignores such a request too. Since bug-log `#300`, nor does a press no run can be built for
-//! (no strategy or no pair): `update`'s arm, `cockpit_live`'s spawn branch and the fixtures
-//! `cockpit`'s synthetic completion all decide by `ui::lab::runner::lab_run_config` (D3, G5, W2).
+//! `update_inner`'s first statement, and the production `ui::state::update`, whose
+//! `LabRunRequested` arm ignores such a request too. Since bug-log `#300`, nor does a press no run
+//! can be built for (no strategy or no pair): `update`'s arm, `cockpit_live`'s spawn branch and the
+//! fixtures `cockpit`'s synthetic completion all decide by `ui::lab::runner::lab_run_config` (D3,
+//! G5, W2). Since bug-log `#299`, Compare's empty-cell "Run" is such a press too: both binaries
+//! chain one `LabRunRequested` after it, through `ui::lab::runner::lab_run_chained_by`, from an
+//! iced `update` that wraps their `update_inner` (ADR-0055 D10.6), so its run takes the Lab Run
+//! press's path whatever `update_inner` returns for the press (U3, C1, C2, D4, G6-G10, W3, W4).
 //!
 //! ## The bug
 //!
@@ -19,18 +23,22 @@
 //!
 //! ## What this file drives
 //!
-//! - [`Rig::step`] replays `cockpit_live`'s order, each step commented with the binary's
-//!   statement: the door (its position is W1's subject); the pre-update `lab_run_config`;
-//!   `LabRunMirror::observe`; `LabRunActivity::observe`; `update`; for an accepted request with
-//!   a config, the spawn branch's `LabRunActivity::start` (the run is recorded in `spawned`, not
-//!   run); a returned markers message through `step` again, as iced runs the binary's
-//!   `Task::done` through `AppState::update`.
+//! - [`Rig::step`] replays `cockpit_live`'s iced `update`, the wrapper (bug-log `#299`, W3):
+//!   `lab_run_chained_by` read first, then [`Rig::step_inner`], then the chained request through
+//!   `step` again. [`Rig::step_inner`] replays `update_inner`'s order, each step commented with
+//!   the binary's statement: the door (its position is W1's subject); the pre-update
+//!   `lab_run_config`; `LabRunMirror::observe`; `LabRunActivity::observe`; `update`; for an
+//!   accepted request with a config, the spawn branch's `LabRunActivity::start` (the run is
+//!   recorded in `spawned`, not run); a returned markers message through `step` again, as iced
+//!   runs the binary's `Task::done` through `AppState::update`.
 //! - [`mirror_then_update`] is `lab_run_mirror_keying.rs`'s `step`: the binary's order without
 //!   the door, so D1 (b) and U1's prior-run cockpit reach their state without the subject.
-//! - D1, D2 and D3 drive `update` alone, as the fixtures binary and every replay test call it.
+//! - D1, D2, D3 and D4 drive `update` alone, as the fixtures binary and every replay test call
+//!   it.
 //! - [`clicks`] builds the production Lab view (`ui::screens::lab::view`) in one
 //!   `iced_test::Simulator` tree and clicks one label on it: one tree, so one batch
-//!   (`iced_test-0.14.0/src/simulator.rs:143-196`).
+//!   (`iced_test-0.14.0/src/simulator.rs:143-196`); [`compare_clicks`] does the same on the
+//!   production Compare view (`ui::screens::compare::view`, bug-log `#299`).
 //!
 //! Base ([`lab`], `lab_run_mirror_render.rs`'s): `test_support::charts_screen_cockpit()`,
 //! `Screen::Lab`, strategy `v0.sma`, pair Binance `BTCUSDT`, `Preset(H1_2024)`, the default
@@ -70,10 +78,21 @@
 //! | G2 | `a_run_request_after_the_run_completed_starts_a_second_run` | G1's twin, a completion between, for Re-run, Retry and Run again: a second spawn and Start |
 //! | G3 | `a_pair_clicked_between_two_batched_run_requests_leaves_the_run_keyed_to_the_first` | the mirror half: Req, ETH, Req, `Ok`: one BTCUSDT spawn, the run stored under T_A, not drawn, no markers |
 //! | G4 | `a_pair_clicked_and_a_run_requested_after_the_completion_runs_the_new_pair` | G3's twin, the completion before the second request: an ETHUSDT run stored under T_B and drawn |
-//! | W1 | `the_binary_drops_a_run_request_while_a_lab_run_is_in_flight_at_its_door` | the binary calls the door once, as `update`'s first statement, returning; `update`'s only `return` before its observers; no in-flight read of its own |
+//! | W1 | `the_binary_drops_a_run_request_while_a_lab_run_is_in_flight_at_its_door` | the binary calls the door once, as `update_inner`'s first statement (`update` is `#299`'s wrapper), returning; `update_inner`'s only `return` before its observers; no in-flight read of its own |
 //! | D3 | `update_starts_no_run_for_a_request_with_no_strategy_or_no_pair` | bug-log `#300`, `update` alone after a failed run, (a) no pair and (b) no strategy: the request logs no `run_started`, sets no run in flight and keeps the error; after the selection the request starts a run and clears it |
 //! | G5 | `a_request_with_no_strategy_or_no_pair_starts_nothing_and_a_later_request_runs` | bug-log `#300`, the binary's order, (a) and (b): the request passes the door and spawns nothing, starts no `LabRun` activity, logs no `run_started`; after the selection the request spawns one BTCUSDT run, whose completion ends its activity and stores it under T_A |
 //! | W2 | `every_run_decider_reads_lab_run_config` | bug-log `#300`: `update`'s arm returns when `lab_run_config` is `None` (its one reader in `state.rs`); `cockpit_live` builds its run with it once and spawns only under `if let Some`; the fixtures `cockpit` builds it the same way and posts its one `LabRunCompleted(` inside that `if let`'s block (POS), both names of its summary read from the run it built and nothing from `lab_state` there (SRC); no `r#` in `state.rs` or `cockpit.rs`; each file cut at its last-item `mod tests` |
+//! | U3 | `only_the_compare_empty_cell_press_chains_a_lab_run_request` | bug-log `#299`: `lab_run_chained_by` chains `LabRunRequested` after `RunInLabFromCompare` and after nothing else (the populated press on the same tuple, one with no pair, a request, the Lab's own selections) |
+//! | C1 | `an_empty_compare_cell_publishes_a_run_of_its_tuple` | bug-log `#299`: the production Compare view's one "Run" cell, clicked in one Simulator tree, publishes one `RunInLabFromCompare` of T_C |
+//! | C2 | `a_populated_compare_cell_publishes_an_open_of_its_tuple` | C1's twin on the cell state: no "Run"; a click on "1.42" publishes one `OpenLabFromCompare` of T_C, which chains nothing |
+//! | D4 | `the_empty_and_populated_compare_presses_seed_the_same_lab` | bug-log `#299`, `update` alone: both presses leave the Lab screen on T_C, the selected strategy and the Compare range set, nothing in flight, and a Lab `lab_run_config` builds T_C's run for |
+//! | G6 | `an_empty_compare_cell_press_runs_its_tuple_once` | bug-log `#299`, the binary's order: the press spawns one T_C run through the chained request (one chain, no drop), one `LabRun` Start, one `run_started`, "Running…"; the completion stores it under T_C, drawn, one `run_finished` |
+//! | G7 | `a_populated_compare_cell_press_opens_its_tuple_and_runs_nothing` | G6's twin on the press: the Lab on T_C, no chain, no spawn, no activity, no `run_started`, "Run" |
+//! | G8 | `an_empty_compare_cell_press_while_a_lab_run_is_in_flight_starts_no_second_run` | with T_B's run in flight: the press seeds T_C and its chained request is dropped at the door; only T_B was spawned; its completion is stored under T_B, not drawn |
+//! | G9 | `an_empty_compare_cell_press_after_the_run_completed_runs_its_tuple` | G8's twin on in flight: after T_B's completion the press spawns T_C's run (a Start, a second `run_started`), stored under T_C, the log paired 2 / 2 |
+//! | G10 | `a_double_click_on_an_empty_compare_cell_starts_one_run` | G6's twin on the click count: two presses in one tree, two chained requests, one spawn (one dropped), the log paired 1 / 1 |
+//! | W3 | `the_binary_chains_a_lab_run_request_after_an_empty_compare_cell_press` | bug-log `#299`, `cockpit_live`: iced's `update` is the wrapper, whole (`lab_run_chained_by(&msg)` read, `self.update_inner(msg)` once, the request batched with its result); `update_inner(` twice (no other caller); the wiring names `AppState::update`; `lab_run_chained_by(` once, `chained_lab_run` twice, no `RunInLabFromCompare`, no hand-built `Task::done(Message::LabRunRequested` |
+//! | W4 | `the_fixtures_binary_chains_a_lab_run_request_after_an_empty_compare_cell_press` | W3 for the fixtures `cockpit`: the same wrapper, the wiring `App::update` |
 //!
 //! **Pairs (`#161`).** U1's idle and in-flight halves; U1's in-flight and in-flight-with-a-stored
 //! -run clauses; B1/B2 (whether the view was rebuilt); D1/D2 and G1/G2 and G3/G4 (whether the
@@ -83,6 +102,29 @@
 //! (no run, then a run), and the two cases differ in which selection is missing; D3's error
 //! clause is two-sided within the test (kept by the refused request, cleared by the accepted
 //! one, D2's clear).
+//!
+//! ## bug-log #299
+//!
+//! [`compare`]`(populated)` is [`lab`] on the Compare screen with one strategy, `pairs_mr_h1`
+//! (columns BTCUSDT and ETHUSDT), the Compare range `Preset(Last90d)`, a cached ETHUSDT cell and,
+//! with `populated`, a cached BTCUSDT cell: so the BTCUSDT cell is the one "Run" cell or the "1.42"
+//! cell, and both name T_C (`pairs_mr_h1` × BTCUSDT × `Last90d`). Its Lab pair is ETHUSDT
+//! (`selected_symbol` stays BTCUSDT), so every press changes the Lab's strategy, pair and range and
+//! a press arm that drops the pair is seen (T299-P5, P7); `compare_cell_run_render.rs`'s twin keeps
+//! BTCUSDT, because its chart draws `selected_symbol`'s bars (bug-log `#278`). The Rig's `step`
+//! replays `cockpit_live`'s wrapper: `lab_run_chained_by` read first, `step_inner`, then the
+//! request through `step` again (iced runs the batch's `Task::done(run_request)` after `update`
+//! returns). The Rig recurses depth-first, while iced applies a batch's presses before their
+//! chained requests (REASONED); the spawn and drop counts and the final state are the same for
+//! every test here, because a press's arm never reads the in-flight flag. Pairs (`#161`): C1/C2
+//! (the cell empty or populated), G6/G7 (the press), G8/G9 (a run in flight or completed), G6/G10
+//! (one click or two), U3 (the variant on one tuple), D4 (its base differs from T_C in the
+//! strategy, the pair, the range and the Compare range), W3/W4's `lab_run_chained_by(` count (0
+//! under R2-P9/P11, 2 under R2-P14/P16). W3's declared trade-offs are in its doc. The review
+//! round's wrapper (R1) took the chain out of `update_inner`'s control flow: round 1's shape, the
+//! chain as the last arm of the binary's else-if chain, could be swallowed by an early return
+//! before it with every test green (T299-OS-2, MEASURED); the same edit inside `update_inner`
+//! (T299-R2-P23) no longer drops the run.
 //!
 //! ## T-T4 probes
 //!
@@ -169,8 +211,55 @@
 //! | T300-H4 | `lab_run_mirror_render.rs` `build` | `Frame::Rq => vec![req()],` → `Frame::Rq => vec![],` | render L11 (0 px) |
 //! | T300-P16 | `cockpit.rs` | `symbol: run_cfg.symbol,` → `symbol: self.cockpit.lab_state.pair.as_ref().map(…).unwrap_or_else(…new_static("")),` (HEAD's fallback) | W2 SRC (`symbol: run_cfg.` 0, `lab_state` 1, `unwrap_or` 1) |
 //!
+//! The T299 probes (bug-log `#299`) were MEASURED on 2026-12-13 on the `#299` fix tree after its
+//! review round (the bug-log entry records the runs), each declared before it ran. The run is
+//! this target with `compare_cell_run_render` (P7 adds `lab_session_saves_navigation` and the
+//! lib's `open_lab_from_compare` tests, P13 `lab_run_mirror_render`); a probe of a binary or of
+//! this file runs this target alone (a `cockpit.rs` probe adds `cargo check -p ui --bin cockpit
+//! --features fixtures`, exit 0 each), one of the render file that file alone. Every observed red
+//! set is the declared one. Round 1 chained the request as the last arm of `cockpit_live`'s
+//! else-if chain; there T299-OS-2 (an early `return iced::Task::none();` keyed on the Lab's pair
+//! changing, after `update_and_dispatch_explain`) left this target 25/25 green while the press
+//! would start no run, which is why each binary's `update` is now a wrapper (W3, W4). Round 1's
+//! batch, on that shape, is in the bug-log entry. T300-P9 reds W2 alone again on this tree (W3 no
+//! longer ends in the spawn head).
+//!
+//! | probe | where | OLD → NEW | red |
+//! |---|---|---|---|
+//! | T299-R2-P1 | `matrix.rs` | the empty cell's press → `OpenLabFromCompare { …, pair: Some((Venue::Binance, symbol)), … }` | C1, G6, G8, G9, G10, render X1, X4 (a) |
+//! | T299-R2-P2 | `runner.rs` | `lab_run_chained_by` matches `OpenLabFromCompare` | U3, C2, G6, G7, G8, G9, G10, render X1, X2, X4 (a) |
+//! | T299-R2-P3 | `runner.rs` | it matches both presses | U3, C2, G7, render X2 |
+//! | T299-R2-P4 | `runner.rs` | `.then_some(…LabRunRequested)` + `.filter(\|_\| false)` (nothing chains) | U3, G6, G8, G9, G10, render X1, X4 (a) |
+//! | T299-R2-P5 | `state.rs` | the run arm's `Some(pair)` → `Some(pair).filter(\|_\| false)` | D4, G6, G8, G9, G10 |
+//! | T299-R2-P6 | `state.rs` | the run arm + `model.lab_run_inflight = true;` | D4, G6, G9, G10, render X4 (a) (CD 38025 px from LD: nothing stored); G8 and X1 green |
+//! | T299-R2-P7 | `state.rs` | the open arm's `pair` → `pair.filter(\|_\| false)` | D4, G7, lib `open_lab_from_compare_sets_lab_strategy_pair_and_range`, `lab_session_saves_navigation::restore_after_the_flush_shows_the_lab_a_compare_cell_opened` |
+//! | T299-R2-P8 | `cockpit_live.rs` | the wrapper's `if let Some(run_request) = chained_lab_run {` → `….filter(\|_\| false) {` | W3 (wrapper 0) |
+//! | T299-R2-OP | `cockpit_live.rs` | `iced::Task::batch([task, iced::Task::done(run_request)])` → `{ let _ = run_request; task }` (the orchestrator's probe, on the wrapper) | W3 (wrapper 0) |
+//! | T299-R2-P9 | `cockpit_live.rs` | the capture → `matches!(msg, Message::RunInLabFromCompare { .. }).then_some(…)` | W3 (wrapper 0, call 0, `RunInLabFromCompare` 1) |
+//! | T299-R2-P14 | `cockpit_live.rs` | a second `lab_run_chained_by(&msg)` call after `update_inner`'s door | W3 (call 2) |
+//! | T299-R2-P15 | `cockpit_live.rs` | the wrapper re-binds `let chained_lab_run = chained_lab_run.filter(\|_\| false);` | W3 (wrapper 0, `chained_lab_run` 4) |
+//! | T299-R2-P20 | `cockpit_live.rs` | `select_pair` gains `Message::RunInLabFromCompare { pair, .. } => Some(pair.clone()),` | W3 (`RunInLabFromCompare` 1) |
+//! | T299-R2-P21 | `cockpit_live.rs` | the wiring `AppState::update,` → `AppState::update_inner,` | W3 (`AppState::update,` 0) |
+//! | T299-R2-P23 | `cockpit_live.rs` | OS-2's early return, inside `update_inner` | none: the wrapper still batches the request (REASONED; no test runs the binary's `update`) |
+//! | T299-R2-P10 | `cockpit.rs` | the wrapper's `if let`, `.filter(\|_\| false)` | W4 (wrapper 0) |
+//! | T299-R2-P11 | `cockpit.rs` | the capture → P9's `matches!` form | W4 (wrapper 0, call 0, `RunInLabFromCompare` 1) |
+//! | T299-R2-P16 | `cockpit.rs` | a second call at `update_inner`'s top | W4 (call 2) |
+//! | T299-R2-P17 | `cockpit.rs` | the wrapper re-binds `chained_lab_run` | W4 (wrapper 0, `chained_lab_run` 4) |
+//! | T299-R2-P22 | `cockpit.rs` | `App::update,` → `App::update_inner,` | W4 (`App::update,` 0) |
+//! | T299-R2-P12 | `matrix.rs` | the populated press → `RunInLabFromCompare { …, pair: (Venue::Binance, sym_clone), … }` | C2, G7, render X2 |
+//! | T299-R2-P13 | `runner.rs` | the door `&& cockpit.lab_run_inflight` → `&& false` (= T279-P1) | U1, U2, G1, G3, G8, G10, render L8, L9, X4 (c), (d) (CB = LD: the base run's completion stored under T_C) |
+//! | T299-R2-P18 | `state.rs` | the helper's `model.compare_screen_state.range = range;` → `let _ = range;` | D4 |
+//! | T299-R2-P19 | `state.rs` | the run arm + `model.lab_state.pair = None;` (the chained request meets `#300`'s refusal) | D4, G6, G8, G9, G10, render X1, X4 (a), (d) (G6: in flight false, spawned [], no `run_started`) |
+//! | T299-R2-H1 | this file, [`Rig::step`] | `if let Some(next) = chained {` → `….filter(\|_\| false)` | G6, G8, G9, G10 |
+//! | T299-R2-H5 | this file, [`compare`] | `if populated {` → `if true {` | C1 (count), G6, G8, G9, G10 (`HARNESS:` click) |
+//! | T299-R2-H2 | `compare_cell_run_render.rs` `step` | `if let Some(next) = chained {` → `….filter(\|_\| false)` | render X1, X4 (a) |
+//! | T299-R2-H3 | `compare_cell_run_render.rs` `build` | LR and LD without `req()` | render X1, X3 (RUN 0 px), X4 (a), (b), (c) |
+//! | T299-R2-H4 | `compare_cell_run_render.rs` `build` | LT with no message | render X2, X3 (tuple 0 px, outside RUN 17132 px), X4 (d) |
+//! | T299-R2-H6 | `compare_cell_run_render.rs` `build` | CD without the completion | render X4 (a) (40953 px) |
+//! | T299-R2-H7 | `compare_cell_run_render.rs` `build` | CB without the base run's request | render X4 (c), (d) (CB = LD) |
+//!
 //! No cfg but the file's `live` gate (agent, `LabRunActivity`; `live` is a default ui feature):
-//! both CI legs list 14 (`scripts/ci_test_target_counts.py`).
+//! both CI legs list 25 (`scripts/ci_test_target_counts.py`).
 
 #![cfg(feature = "live")]
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -191,15 +280,17 @@ use smol_str::SmolStr;
 use time::OffsetDateTime;
 use tokio::sync::broadcast::error::TryRecvError;
 use trading_core::{StrategyId, Symbol, Venue};
+use ui::compare::state::CachedCell;
 use ui::lab::equity_loader::LabTuple;
 use ui::lab::run_activity::LabRunActivity;
 use ui::lab::run_mirror::LabRunMirror;
 use ui::lab::runner::{
-    LabRunConfig, RunSummary, is_lab_run_request_while_in_flight, lab_run_config, preload_notice,
+    LabRunConfig, RunSummary, is_lab_run_request_while_in_flight, lab_run_chained_by,
+    lab_run_config, preload_notice,
 };
 use ui::lab::state::{DateRange, LabDataSource, Preset};
 use ui::session_log::{Event, SessionSink};
-use ui::state::{Cockpit, Message, Screen, update};
+use ui::state::{Cockpit, Message, Screen, StrategiesConfig, StrategyConfigEntry, update};
 use ui::theme::ThemeMode;
 
 /// The binary's source, read at compile time (a build input of this target).
@@ -220,6 +311,13 @@ const STOP_BODY: &str = "operator cancelled during preload";
 
 /// The engine error of the Retry fixture.
 const ENGINE_ERROR: &str = "engine error";
+
+/// Compare's empty-cell label and the populated BTCUSDT cell's Sharpe as `widgets/matrix.rs`
+/// prints it (`{sharpe:.2}`), written out (bug-log `#191`); C1 and C2 tie each to its source
+/// (bug-log `#299`).
+const CELL_RUN_LABEL: &str = "Run";
+const CELL_KPI_LABEL: &str = "1.42";
+const CELL_SHARPE: f64 = 1.42;
 
 // ── Fixtures ─────────────────────────────────────────────────────────────────────────
 
@@ -253,6 +351,47 @@ fn t_b() -> LabTuple {
     )
 }
 
+/// T_C (bug-log `#299`): the Compare cell's tuple, `pairs_mr_h1` × Binance `BTCUSDT` ×
+/// `Preset(Last90d)`, on the Lab's source (a cell names none).
+fn t_c() -> LabTuple {
+    LabTuple::new(
+        &StrategyId::new("pairs_mr_h1"),
+        Venue::Binance,
+        &btc(),
+        DateRange::Preset(Preset::Last90d),
+        LabDataSource::Synthetic,
+    )
+}
+
+/// Compare's empty-cell press on T_C (bug-log `#299`).
+fn run_in_lab() -> Message {
+    Message::RunInLabFromCompare {
+        strategy: StrategyId::new("pairs_mr_h1"),
+        pair: (Venue::Binance, btc()),
+        range: DateRange::Preset(Preset::Last90d),
+    }
+}
+
+/// Compare's populated-cell press on T_C (bug-log `#299`).
+fn open_from_compare() -> Message {
+    Message::OpenLabFromCompare {
+        strategy: StrategyId::new("pairs_mr_h1"),
+        pair: Some((Venue::Binance, btc())),
+        range: DateRange::Preset(Preset::Last90d),
+    }
+}
+
+/// A spawned run's `(strategy, symbol, range)` as `LabRunConfig` carries it (bug-log `#299`).
+type RunKey = (String, String, DateRange);
+
+fn run_key(strategy: &str, symbol: &str, range: Preset) -> RunKey {
+    (
+        strategy.to_owned(),
+        symbol.to_owned(),
+        DateRange::Preset(range),
+    )
+}
+
 /// The base Lab (module doc; `lab_run_mirror_render.rs`'s `lab`).
 fn lab() -> Cockpit {
     let mut c = ui::test_support::charts_screen_cockpit();
@@ -271,6 +410,59 @@ fn lab() -> Cockpit {
         "HARNESS: the base Lab persists nothing and logs nothing"
     );
     c
+}
+
+/// [`lab`] on the Compare screen (bug-log `#299`): one strategy, `pairs_mr_h1` (a `pairs*` id, so
+/// the matrix's columns are BTCUSDT and ETHUSDT, `widgets/matrix.rs` `strategy_universe`), the
+/// range `Preset(Last90d)`, a cached ETHUSDT cell (0.87), and with `populated` a cached BTCUSDT
+/// cell ([`CELL_SHARPE`]). So the BTCUSDT cell is the one "Run" cell, or the "1.42" cell; both
+/// name T_C. The Lab's pair is ETHUSDT (`selected_symbol` stays BTCUSDT): a press changes the
+/// Lab's strategy, pair and range, so a press arm that drops the pair is seen by D4 and G6-G10
+/// (T299-P5, -P7). `compare_cell_run_render.rs`'s twin keeps the Lab on BTCUSDT, because its
+/// chart draws `selected_symbol`'s bars (bug-log `#278`).
+fn compare(populated: bool) -> Cockpit {
+    let mut c = lab();
+    c.current_screen = Screen::Compare;
+    c.lab_state.pair = Some((Venue::Binance, eth()));
+    c.strategies_config = Some(StrategiesConfig {
+        strategies: vec![StrategyConfigEntry {
+            id: StrategyId::new("pairs_mr_h1"),
+            source_path: SmolStr::new("config/strategies/pairs_mr_h1.toml"),
+            params: Vec::new(),
+        }],
+    });
+    c.compare_screen_state.range = DateRange::Preset(Preset::Last90d);
+    let mut cells = vec![(eth(), 0.87)];
+    if populated {
+        cells.push((btc(), CELL_SHARPE));
+    }
+    for (symbol, sharpe) in cells {
+        c.compare_screen_state.cache.insert(
+            (
+                SmolStr::new("pairs_mr_h1"),
+                symbol,
+                DateRange::Preset(Preset::Last90d),
+            ),
+            cached(sharpe),
+        );
+    }
+    c
+}
+
+/// A cached Compare cell with `sharpe` and nothing else drawn: no timestamped series (no overlay
+/// chip) and not multi-symbol (no K7 tooltip).
+fn cached(sharpe: f64) -> CachedCell {
+    CachedCell {
+        sharpe,
+        total_return_pct: 0.0,
+        max_drawdown_pct: 0.0,
+        trade_count: 0,
+        equity_curve_tail: Vec::new(),
+        equity_series_ts: Vec::new(),
+        source_report_path: SmolStr::new("lab-runs/pairs_mr_h1/fixture.md"),
+        generated_at: SmolStr::new("2026-12-13T00:00:00Z"),
+        is_multi_symbol: false,
+    }
 }
 
 /// A run summary told apart by `trades` (`kpis.trade_count`), with `fills` BTCUSDT fills
@@ -542,11 +734,26 @@ struct Rig {
     dropped: usize,
     /// The fill count of each returned `ChartMarkersLoaded(Ok)`.
     markers: Vec<usize>,
+    /// The run requests the wrapper chained (bug-log `#299`).
+    chains: usize,
 }
 
 impl Rig {
     fn new() -> Self {
         let (c, log) = logged_lab();
+        Self::on(c, log)
+    }
+
+    /// [`compare`]`(populated)` with a capture armed as its session log, as [`logged_lab`] arms
+    /// one (bug-log `#299`).
+    fn compare(populated: bool) -> Self {
+        let log = Arc::new(Capture::default());
+        let mut c = compare(populated);
+        c.session_log = Some(Arc::clone(&log) as Arc<dyn SessionSink>);
+        Self::on(c, log)
+    }
+
+    fn on(c: Cockpit, log: Arc<Capture>) -> Self {
         Self {
             c,
             mirror: LabRunMirror::default(),
@@ -556,12 +763,26 @@ impl Rig {
             spawned: Vec::new(),
             dropped: 0,
             markers: Vec::new(),
+            chains: 0,
         }
     }
 
-    /// One message in `cockpit_live`'s order.
+    /// One message through `cockpit_live`'s iced `update`, the wrapper (bug-log #299, W3):
+    /// `let chained_lab_run = ui::lab::runner::lab_run_chained_by(&msg);`, then
+    /// `self.update_inner(msg)` ([`Rig::step_inner`]), then the chained request, which iced
+    /// feeds back through `update` from `Task::batch([task, Task::done(run_request)])`.
     fn step(&mut self, msg: Message) {
-        // `update`'s first statement: the bug-log #279 door (W1).
+        let chained = lab_run_chained_by(&msg);
+        self.step_inner(msg);
+        if let Some(next) = chained {
+            self.chains += 1;
+            self.step(next);
+        }
+    }
+
+    /// One message through `cockpit_live`'s `update_inner`, in its order.
+    fn step_inner(&mut self, msg: Message) {
+        // `update_inner`'s first statement: the bug-log #279 door (W1).
         if is_lab_run_request_while_in_flight(&self.c, &msg) {
             self.dropped += 1;
             return;
@@ -609,6 +830,20 @@ impl Rig {
     fn spawned_symbols(&self) -> Vec<String> {
         self.spawned.iter().map(|c| c.symbol.to_string()).collect()
     }
+
+    /// Each spawned run's `(strategy, symbol, range)` (bug-log `#299`).
+    fn spawned_runs(&self) -> Vec<RunKey> {
+        self.spawned
+            .iter()
+            .map(|c| {
+                (
+                    c.strategy_id.to_string(),
+                    c.symbol.to_string(),
+                    c.range.clone(),
+                )
+            })
+            .collect()
+    }
 }
 
 /// `lab_run_mirror_keying.rs`'s `step`: the binary's order without the door.
@@ -624,10 +859,29 @@ fn mirror_then_update(c: &mut Cockpit, m: &mut LabRunMirror, msg: Message) {
 
 // ── The Lab view in one Simulator tree ────────────────────────────────────────────
 
-/// Build the production Lab view of `cockpit` in one `Simulator` at 1600×900 on the embedded UI
-/// face (`bidi_paragraph_separators.rs`'s recipe), count the `Text`s whose content is `label`,
-/// click `label` `times` times, and return the count and every message the tree published.
+/// Build the production Lab view of `cockpit` in one `Simulator` (see [`clicks_on`]).
 fn clicks(cockpit: &Cockpit, label: &str, times: usize) -> (usize, Vec<Message>) {
+    clicks_on(
+        ui::screens::lab::view(cockpit, ThemeMode::Dark),
+        label,
+        times,
+    )
+}
+
+/// Build the production Compare view of `cockpit` in one `Simulator` (bug-log `#299`; see
+/// [`clicks_on`]). The selector matches a `Text` whose content equals `label` exactly.
+fn compare_clicks(cockpit: &Cockpit, label: &str, times: usize) -> (usize, Vec<Message>) {
+    clicks_on(
+        ui::screens::compare::view(cockpit, ThemeMode::Dark),
+        label,
+        times,
+    )
+}
+
+/// Put `view` in one `Simulator` at 1600×900 on the embedded UI face
+/// (`bidi_paragraph_separators.rs`'s recipe), count the `Text`s whose content is `label`, click
+/// `label` `times` times, and return the count and every message the tree published.
+fn clicks_on(view: ui::Element<'_>, label: &str, times: usize) -> (usize, Vec<Message>) {
     let mut sim = Simulator::with_size(
         Settings {
             default_font: ui::theme::font::UI,
@@ -635,7 +889,7 @@ fn clicks(cockpit: &Cockpit, label: &str, times: usize) -> (usize, Vec<Message>)
             ..Settings::default()
         },
         (1600.0, 900.0),
-        ui::screens::lab::view(cockpit, ThemeMode::Dark),
+        view,
     );
     let hits = Arc::new(Mutex::new(0_usize));
     let sink = Arc::clone(&hits);
@@ -662,6 +916,28 @@ fn run_requests(msgs: &[Message]) -> usize {
     msgs.iter()
         .filter(|m| matches!(m, Message::LabRunRequested))
         .count()
+}
+
+/// Whether `msg` is Compare's empty-cell press on T_C (bug-log `#299`).
+fn is_run_in_lab_on_t_c(msg: &Message) -> bool {
+    matches!(
+        msg,
+        Message::RunInLabFromCompare { strategy, pair, range }
+            if *strategy == StrategyId::new("pairs_mr_h1")
+                && *pair == (Venue::Binance, btc())
+                && *range == DateRange::Preset(Preset::Last90d)
+    )
+}
+
+/// Whether `msg` is Compare's populated-cell press on T_C (bug-log `#299`).
+fn is_open_from_compare_on_t_c(msg: &Message) -> bool {
+    matches!(
+        msg,
+        Message::OpenLabFromCompare { strategy, pair: Some(pair), range }
+            if *strategy == StrategyId::new("pairs_mr_h1")
+                && *pair == (Venue::Binance, btc())
+                && *range == DateRange::Preset(Preset::Last90d)
+    )
 }
 
 // ── Clauses (`lab_run_mirror_keying.rs`) ─────────────────────────────────────────
@@ -1420,16 +1696,24 @@ fn needle_report(production: &str, line_of: &[usize], needles: &[(&str, usize)])
     k
 }
 
-/// `AppState::update`'s header, flattened.
-const UPDATE_HEADER: &str = "fnupdate(&mutself,msg:Message)->iced::Task<Message>{";
+/// `AppState::update_inner`'s header, flattened: since bug-log `#299` (ADR-0055 D10.6)
+/// `AppState::update` is a wrapper (W3) and the binary's handling of a message, the door first,
+/// is `update_inner`.
+const UPDATE_HEADER: &str = "fnupdate_inner(&mutself,msg:Message)->iced::Task<Message>{";
+
+/// `AppState::update`'s header, flattened (the wrapper, W3; bug-log `#299`).
+const WRAPPER_HEADER: &str = "fnupdate(&mutself,msg:Message)->iced::Task<Message>{";
 
 /// W1 — the binary drops a `LabRunRequested` while a Lab run is in flight at its door (`#190`
-/// wiring): it calls `is_lab_run_request_while_in_flight(` once, as `update`'s first statement,
-/// returning `iced::Task::none()`, so no consumer of the message (the run mirror, the config
-/// build, the spawn branch) runs before it; `return` occurs exactly once between `update`'s
-/// header and `training_activity.observe(&msg);`, so the door is `update`'s only early return
-/// before its observers (`#263`'s W1 pins the straight line from there to `update`); and the
-/// binary keeps no in-flight definition of its own (`lab_run_inflight` 0), and no `r#`.
+/// wiring): it calls `is_lab_run_request_while_in_flight(` once, as `update_inner`'s first
+/// statement, returning `iced::Task::none()`, so no consumer of the message (the run mirror, the
+/// config build, the spawn branch) runs before it; `return` occurs exactly once between
+/// `update_inner`'s header and `training_activity.observe(&msg);`, so the door is its only early
+/// return before its observers (`#263`'s W1 pins the straight line from there to `update`); and
+/// the binary keeps no in-flight definition of its own (`lab_run_inflight` 0), and no `r#`.
+/// Since bug-log `#299` iced's `update` is a wrapper that reads the message only through
+/// `lab_run_chained_by` before it calls `update_inner` (W3 pins the wrapper whole), so the door
+/// is still the first statement that acts on a message.
 ///
 /// Declared trade-offs: `lab_run_inflight` 0 counts every production reader in the binary, so a
 /// future unrelated reader raises the count in the same commit, deliberately (`#246` W2's
@@ -1443,7 +1727,7 @@ fn the_binary_drops_a_run_request_while_a_lab_run_is_in_flight_at_its_door() {
     assert_eq!(
         production.matches(UPDATE_HEADER).count(),
         1,
-        "HARNESS: cockpit_live.rs holds one `fn update(&mut self, msg: Message) -> \
+        "HARNESS: cockpit_live.rs holds one `fn update_inner(&mut self, msg: Message) -> \
          iced::Task<Message> {{`"
     );
     let mut k = needle_report(
@@ -1452,7 +1736,7 @@ fn the_binary_drops_a_run_request_while_a_lab_run_is_in_flight_at_its_door() {
         &[
             ("is_lab_run_request_while_in_flight(", 1),
             (
-                "fnupdate(&mutself,msg:Message)->iced::Task<Message>{\
+                "fnupdate_inner(&mutself,msg:Message)->iced::Task<Message>{\
                  ifui::lab::runner::is_lab_run_request_while_in_flight(&self.cockpit,&msg){\
                  returniced::Task::none();}",
                 1,
@@ -1476,8 +1760,8 @@ fn the_binary_drops_a_run_request_while_a_lab_run_is_in_flight_at_its_door() {
             k.check(
                 returns.len() == 1,
                 format!(
-                    "`return` {} time(s) between `update`'s header (line {}) and `{observe}`, at \
-                     line(s) {returns:?}, want 1 (the door)",
+                    "`return` {} time(s) between `update_inner`'s header (line {}) and \
+                     `{observe}`, at line(s) {returns:?}, want 1 (the door)",
                     returns.len(),
                     line_of[at]
                 ),
@@ -1485,12 +1769,12 @@ fn the_binary_drops_a_run_request_while_a_lab_run_is_in_flight_at_its_door() {
         }
         None => k.check(
             false,
-            format!("`update`'s header followed by `{observe}` exists"),
+            format!("`update_inner`'s header followed by `{observe}` exists"),
         ),
     }
     k.assert(
         "W1 (bug-log #279): cockpit_live.rs must drop a LabRunRequested while a Lab run is in \
-         flight as update's first statement, through ui::lab::runner::\
+         flight as update_inner's first statement, through ui::lab::runner::\
          is_lab_run_request_while_in_flight, with no other early return before its observers",
     );
 }
@@ -1655,5 +1939,591 @@ fn every_run_decider_reads_lab_run_config() {
         "W2 (bug-log #300): update's LabRunRequested arm, cockpit_live's spawn branch and the \
          fixtures cockpit's synthetic completion must each decide a run by \
          ui::lab::runner::lab_run_config, the completion inside its if-let and named from its run",
+    );
+}
+
+// ── bug-log #299: Compare's empty cell runs its tuple ──────────────────────────────────
+
+/// U3 — bug-log `#299`: `lab_run_chained_by` chains a `LabRunRequested` after Compare's
+/// empty-cell press and after nothing else: not after the populated cell's press on the same
+/// tuple (`#161`, the variant is the one dimension), not after one with no pair, not after a
+/// `LabRunRequested` (a chain would feed itself), not after the Lab's own selection messages.
+#[test]
+fn only_the_compare_empty_cell_press_chains_a_lab_run_request() {
+    let mut k = Clauses::default();
+    let chained = lab_run_chained_by(&run_in_lab());
+    k.check(
+        matches!(chained, Some(Message::LabRunRequested)),
+        format!("RunInLabFromCompare (T_C): {chained:?}, want Some(LabRunRequested)"),
+    );
+    for (name, msg) in [
+        ("OpenLabFromCompare (T_C)", open_from_compare()),
+        (
+            "OpenLabFromCompare { pair: None, .. }",
+            Message::OpenLabFromCompare {
+                strategy: StrategyId::new("pairs_mr_h1"),
+                pair: None,
+                range: DateRange::Preset(Preset::Last90d),
+            },
+        ),
+        ("LabRunRequested", req()),
+        ("LabSelectPair(ETHUSDT)", to_eth()),
+        (
+            "LabSelectPrimaryStrategy(pairs_mr_h1)",
+            Message::LabSelectPrimaryStrategy(StrategyId::new("pairs_mr_h1")),
+        ),
+        ("SwitchScreen(Lab)", Message::SwitchScreen(Screen::Lab)),
+    ] {
+        let got = lab_run_chained_by(&msg);
+        k.check(got.is_none(), format!("{name}: {got:?}, want None"));
+    }
+    k.assert(
+        "U3 (bug-log #299): only Compare's empty-cell press may chain a Lab run request, and it \
+         chains exactly LabRunRequested",
+    );
+}
+
+/// C1 — bug-log `#299`: the empty BTCUSDT cell of the production Compare view, clicked in one
+/// `Simulator` tree, publishes one `RunInLabFromCompare` of its tuple T_C.
+#[test]
+fn an_empty_compare_cell_publishes_a_run_of_its_tuple() {
+    assert_eq!(
+        CELL_RUN_LABEL,
+        ui::strings::COMPARE_CELL_RUN_LABEL,
+        "HARNESS: CELL_RUN_LABEL is the production cell label"
+    );
+    let cockpit = compare(false);
+    let (labels, _) = compare_clicks(&cockpit, CELL_RUN_LABEL, 0);
+    let msgs = if labels > 0 {
+        compare_clicks(&cockpit, CELL_RUN_LABEL, 1).1
+    } else {
+        Vec::new()
+    };
+    let mut k = Clauses::default();
+    k.check(
+        labels == 1,
+        format!(
+            "{CELL_RUN_LABEL:?} texts in the Compare view: {labels}, want 1 (the empty BTCUSDT \
+             cell)"
+        ),
+    );
+    k.check(
+        msgs.len() == 1 && msgs.iter().all(is_run_in_lab_on_t_c),
+        format!(
+            "published {msgs:?}, want exactly one RunInLabFromCompare {{ pairs_mr_h1, (Binance, \
+             BTCUSDT), Preset(Last90d) }}"
+        ),
+    );
+    k.assert("C1 (bug-log #299): the empty Compare cell must publish a run of its tuple");
+}
+
+/// C2 — bug-log `#299`, C1's twin on the cell state (`#161`): with the BTCUSDT cell cached, the
+/// Compare view draws no "Run", and a click on the cell's Sharpe publishes one
+/// `OpenLabFromCompare` of T_C, after which nothing chains.
+#[test]
+fn a_populated_compare_cell_publishes_an_open_of_its_tuple() {
+    assert_eq!(
+        format!("{CELL_SHARPE:.2}"),
+        CELL_KPI_LABEL,
+        "HARNESS: the KPI label is the cached Sharpe as the matrix prints it"
+    );
+    let cockpit = compare(true);
+    let runs = compare_clicks(&cockpit, CELL_RUN_LABEL, 0).0;
+    let (labels, msgs) = compare_clicks(&cockpit, CELL_KPI_LABEL, 1);
+    assert_eq!(
+        labels, 1,
+        "HARNESS: the populated BTCUSDT cell draws one {CELL_KPI_LABEL:?} text"
+    );
+    let mut k = Clauses::default();
+    k.check(
+        runs == 0,
+        format!("{CELL_RUN_LABEL:?} texts in the Compare view: {runs}, want 0 (no empty cell)"),
+    );
+    k.check(
+        msgs.len() == 1 && msgs.iter().all(is_open_from_compare_on_t_c),
+        format!(
+            "published {msgs:?}, want exactly one OpenLabFromCompare {{ pairs_mr_h1, Some((Binance, \
+             BTCUSDT)), Preset(Last90d) }}"
+        ),
+    );
+    let chained: Vec<Option<Message>> = msgs.iter().map(lab_run_chained_by).collect();
+    k.check(
+        chained.iter().all(Option::is_none),
+        format!("lab_run_chained_by of what was published: {chained:?}, want None"),
+    );
+    k.assert(
+        "C2 (bug-log #299): the populated Compare cell must publish an open of its tuple, which \
+         chains nothing",
+    );
+}
+
+/// D4 — bug-log `#299`, `update` alone, no chain: the empty cell's press and the populated
+/// cell's press seed the same Lab (one helper): the Lab screen, T_C, the selected strategy and
+/// the Compare range; neither starts a run; and the Lab they leave builds a run
+/// (`lab_run_config`), so the empty cell's chained request can never meet `#300`'s refusal.
+#[test]
+fn the_empty_and_populated_compare_presses_seed_the_same_lab() {
+    let base = || {
+        let mut c = compare(false);
+        c.compare_screen_state.range = DateRange::Preset(Preset::H1_2024);
+        c
+    };
+    let b = base();
+    assert!(
+        b.current_screen == Screen::Compare
+            && b.lab_state.strategy == Some(StrategyId::new("v0.sma"))
+            && b.lab_state.pair == Some((Venue::Binance, eth()))
+            && b.lab_state.range == DateRange::Preset(Preset::H1_2024)
+            && b.selected_strategy != Some(StrategyId::new("pairs_mr_h1"))
+            && b.compare_screen_state.range == DateRange::Preset(Preset::H1_2024)
+            && !b.lab_run_inflight,
+        "HARNESS: the base differs from T_C in the screen, the Lab's strategy, pair and range, \
+         the selected strategy and the Compare range, and has no run in flight"
+    );
+    let mut k = Clauses::default();
+    for (name, press) in [
+        ("RunInLabFromCompare", run_in_lab()),
+        ("OpenLabFromCompare", open_from_compare()),
+    ] {
+        let mut c = base();
+        update(&mut c, press);
+        let tuple = c.lab_state.tuple();
+        k.check(
+            c.current_screen == Screen::Lab && tuple == Some(t_c()),
+            format!(
+                "{name}: screen {:?}, tuple {tuple:?}; want Lab, T_C",
+                c.current_screen
+            ),
+        );
+        k.check(
+            c.selected_strategy == Some(StrategyId::new("pairs_mr_h1"))
+                && c.compare_screen_state.range == DateRange::Preset(Preset::Last90d),
+            format!(
+                "{name}: selected strategy {:?}, Compare range {:?}; want pairs_mr_h1, \
+                 Preset(Last90d)",
+                c.selected_strategy, c.compare_screen_state.range
+            ),
+        );
+        k.check(
+            !c.lab_run_inflight,
+            format!("{name}: in flight {}, want false", c.lab_run_inflight),
+        );
+        let cfg = lab_run_config(&c.lab_state)
+            .map(|r| (r.strategy_id.to_string(), r.symbol.to_string(), r.range));
+        k.check(
+            cfg == Some(run_key("pairs_mr_h1", "BTCUSDT", Preset::Last90d)),
+            format!(
+                "{name}: lab_run_config {cfg:?}, want Some((\"pairs_mr_h1\", \"BTCUSDT\", \
+                 Preset(Last90d)))"
+            ),
+        );
+    }
+    k.assert(
+        "D4 (bug-log #299): both Compare presses must seed the same Lab on the cell's tuple, start \
+         nothing, and leave a Lab a run can be built for",
+    );
+}
+
+/// G6 — bug-log `#299`, the binary's order: a click on Compare's empty cell runs its tuple once.
+/// The press seeds the Lab with T_C; its chained request passes the door, spawns one
+/// `pairs_mr_h1` × BTCUSDT × `Last90d` run, starts one `LabRun` activity, logs one `run_started`
+/// and the Lab draws "Running…"; the completion stores the run under T_C, drawn, and the session
+/// log holds one `run_started` and one `run_finished`.
+#[test]
+fn an_empty_compare_cell_press_runs_its_tuple_once() {
+    let mut rig = Rig::compare(false);
+    let (labels, msgs) = compare_clicks(&rig.c, CELL_RUN_LABEL, 1);
+    assert_eq!(
+        labels, 1,
+        "HARNESS: the empty BTCUSDT cell draws one {CELL_RUN_LABEL:?} text"
+    );
+    rig.run(msgs);
+    let mut k = Clauses::default();
+    let tuple = rig.c.lab_state.tuple();
+    k.check(
+        rig.c.current_screen == Screen::Lab && tuple == Some(t_c()) && rig.c.lab_run_inflight,
+        format!(
+            "screen {:?}, tuple {tuple:?}, in flight {}; want Lab, T_C, true",
+            rig.c.current_screen, rig.c.lab_run_inflight
+        ),
+    );
+    let spawned = rig.spawned_runs();
+    k.check(
+        spawned == [run_key("pairs_mr_h1", "BTCUSDT", Preset::Last90d)]
+            && rig.chains == 1
+            && rig.dropped == 0,
+        format!(
+            "spawned {spawned:?}, chains {}, dropped {}; want [pairs_mr_h1 × BTCUSDT × Last90d], \
+             1, 0",
+            rig.chains, rig.dropped
+        ),
+    );
+    let (started, tape) = (rig.log.started_pairs(), rig.tape.phases());
+    k.check(
+        started == pairs(&["Binance:BTCUSDT"]) && tape == [(ActivityKind::LabRun, Ph::Start)],
+        format!(
+            "run_started pairs {started:?}, tape {tape:?}; want [\"Binance:BTCUSDT\"], [(LabRun, \
+             Start)]"
+        ),
+    );
+    let (running, idle) = (
+        clicks(&rig.c, RUNNING_LABEL, 0).0,
+        clicks(&rig.c, RUN_LABEL, 0).0,
+    );
+    k.check(
+        running == 1 && idle == 0,
+        format!(
+            "the Lab view draws {RUNNING_LABEL:?} {running} time(s) and {RUN_LABEL:?} {idle}; \
+             want 1 and 0"
+        ),
+    );
+    rig.step(ok(12, 2));
+    let on_screen = rig.c.lab_state.last_run_on_screen().is_some();
+    k.check(
+        last_tuple(&rig.c) == Some(t_c()) && on_screen && !rig.c.lab_run_inflight,
+        format!(
+            "after the completion: last {:?}, drawn {on_screen}, in flight {}; want T_C, true, \
+             false",
+            last_tuple(&rig.c),
+            rig.c.lab_run_inflight
+        ),
+    );
+    let (n_started, finished) = (rig.log.started_pairs().len(), rig.log.finished());
+    k.check(
+        n_started == 1 && finished == 1,
+        format!(
+            "after the completion: run_started {n_started}, run_finished {finished}; want 1, 1"
+        ),
+    );
+    k.assert("G6 (bug-log #299): a press on Compare's empty cell must run its tuple once");
+}
+
+/// G7 — bug-log `#299`, G6's twin on the press (`#161`): a click on the populated cell's Sharpe
+/// opens the Lab on T_C and runs nothing: no chain, no spawn, no `LabRun` activity, no
+/// `run_started`, and the Lab draws the idle "Run".
+#[test]
+fn a_populated_compare_cell_press_opens_its_tuple_and_runs_nothing() {
+    let mut rig = Rig::compare(true);
+    let (labels, msgs) = compare_clicks(&rig.c, CELL_KPI_LABEL, 1);
+    assert_eq!(
+        labels, 1,
+        "HARNESS: the populated BTCUSDT cell draws one {CELL_KPI_LABEL:?} text"
+    );
+    rig.run(msgs);
+    let mut k = Clauses::default();
+    let tuple = rig.c.lab_state.tuple();
+    k.check(
+        rig.c.current_screen == Screen::Lab && tuple == Some(t_c()) && !rig.c.lab_run_inflight,
+        format!(
+            "screen {:?}, tuple {tuple:?}, in flight {}; want Lab, T_C, false",
+            rig.c.current_screen, rig.c.lab_run_inflight
+        ),
+    );
+    let spawned = rig.spawned_runs();
+    k.check(
+        spawned.is_empty() && rig.chains == 0 && rig.dropped == 0,
+        format!(
+            "spawned {spawned:?}, chains {}, dropped {}; want [], 0, 0",
+            rig.chains, rig.dropped
+        ),
+    );
+    let (started, tape) = (rig.log.started_pairs(), rig.tape.phases());
+    k.check(
+        started.is_empty() && tape.is_empty(),
+        format!("run_started pairs {started:?}, tape {tape:?}; want [], []"),
+    );
+    let (idle, running) = (
+        clicks(&rig.c, RUN_LABEL, 0).0,
+        clicks(&rig.c, RUNNING_LABEL, 0).0,
+    );
+    k.check(
+        idle == 1 && running == 0,
+        format!(
+            "the Lab view draws {RUN_LABEL:?} {idle} time(s) and {RUNNING_LABEL:?} {running}; \
+             want 1 and 0"
+        ),
+    );
+    k.assert(
+        "G7 (bug-log #299): a press on a populated Compare cell must open its tuple and run nothing",
+    );
+}
+
+/// G8 — bug-log `#299`, with a Lab run in flight (T_B, the base Lab's): a click on the empty
+/// cell seeds the Lab with T_C and its chained request is dropped at the door, so no second run
+/// starts (the cell stays enabled while a Lab run is in flight, a decision of the bug-log `#299`
+/// fix); the run in flight keeps its tuple, so its completion is stored under T_B and not drawn
+/// (ADR-0055 D10.2).
+#[test]
+fn an_empty_compare_cell_press_while_a_lab_run_is_in_flight_starts_no_second_run() {
+    let mut rig = Rig::compare(false);
+    rig.step(req());
+    assert!(
+        rig.c.lab_run_inflight,
+        "HARNESS: the base Lab's request left a run in flight"
+    );
+    let _ = rig.tape.phases();
+    let (labels, msgs) = compare_clicks(&rig.c, CELL_RUN_LABEL, 1);
+    assert_eq!(
+        labels, 1,
+        "HARNESS: the empty BTCUSDT cell draws one {CELL_RUN_LABEL:?} text"
+    );
+    rig.run(msgs);
+    let mut k = Clauses::default();
+    let spawned = rig.spawned_runs();
+    k.check(
+        spawned == [run_key("v0.sma", "ETHUSDT", Preset::H1_2024)]
+            && rig.dropped == 1
+            && rig.chains == 1,
+        format!(
+            "spawned {spawned:?}, dropped {}, chains {}; want [v0.sma × ETHUSDT × H1_2024] (T_B's \
+             only), 1, 1",
+            rig.dropped, rig.chains
+        ),
+    );
+    let tuple = rig.c.lab_state.tuple();
+    k.check(
+        rig.c.lab_run_inflight && tuple == Some(t_c()),
+        format!(
+            "in flight {}, tuple {tuple:?}; want true, T_C (the press navigated)",
+            rig.c.lab_run_inflight
+        ),
+    );
+    let (started, tape) = (rig.log.started_pairs(), rig.tape.phases());
+    k.check(
+        started == pairs(&["Binance:ETHUSDT"]) && tape.is_empty(),
+        format!("run_started pairs {started:?}, tape {tape:?}; want [\"Binance:ETHUSDT\"], []"),
+    );
+    rig.step(ok(12, 2));
+    let on_screen = rig.c.lab_state.last_run_on_screen().is_some();
+    let finished = rig.log.finished();
+    k.check(
+        last_tuple(&rig.c) == Some(t_b()) && !on_screen && !rig.c.lab_run_inflight && finished == 1,
+        format!(
+            "after the completion: last {:?}, drawn {on_screen}, in flight {}, run_finished \
+             {finished}; want T_B, false, false, 1",
+            last_tuple(&rig.c),
+            rig.c.lab_run_inflight
+        ),
+    );
+    k.assert(
+        "G8 (bug-log #299): a press on Compare's empty cell while a Lab run is in flight must \
+         start no second run and leave the run in flight keyed to its own tuple",
+    );
+}
+
+/// G9 — bug-log `#299`, G8's twin on in flight (`#161`): after the base Lab's run completed, a
+/// click on the empty cell runs T_C: a second spawn, a `LabRun` Start (G8's empty tape's twin),
+/// the run stored under T_C, two `run_started` and two `run_finished`.
+#[test]
+fn an_empty_compare_cell_press_after_the_run_completed_runs_its_tuple() {
+    let mut rig = Rig::compare(false);
+    rig.run(vec![req(), ok(12, 2)]);
+    assert!(
+        !rig.c.lab_run_inflight,
+        "HARNESS: the base Lab's run completed"
+    );
+    let _ = rig.tape.phases();
+    let (labels, msgs) = compare_clicks(&rig.c, CELL_RUN_LABEL, 1);
+    assert_eq!(
+        labels, 1,
+        "HARNESS: the empty BTCUSDT cell draws one {CELL_RUN_LABEL:?} text"
+    );
+    rig.run(msgs);
+    let mut k = Clauses::default();
+    let spawned = rig.spawned_runs();
+    k.check(
+        spawned
+            == [
+                run_key("v0.sma", "ETHUSDT", Preset::H1_2024),
+                run_key("pairs_mr_h1", "BTCUSDT", Preset::Last90d),
+            ]
+            && rig.dropped == 0
+            && rig.chains == 1,
+        format!(
+            "spawned {spawned:?}, dropped {}, chains {}; want [T_B's run, pairs_mr_h1 × BTCUSDT × \
+             Last90d], 0, 1",
+            rig.dropped, rig.chains
+        ),
+    );
+    let tuple = rig.c.lab_state.tuple();
+    k.check(
+        rig.c.lab_run_inflight && tuple == Some(t_c()),
+        format!(
+            "in flight {}, tuple {tuple:?}; want true, T_C",
+            rig.c.lab_run_inflight
+        ),
+    );
+    let (started, tape) = (rig.log.started_pairs(), rig.tape.phases());
+    k.check(
+        started == pairs(&["Binance:ETHUSDT", "Binance:BTCUSDT"])
+            && tape == [(ActivityKind::LabRun, Ph::Start)],
+        format!(
+            "run_started pairs {started:?}, tape {tape:?}; want [\"Binance:ETHUSDT\", \
+             \"Binance:BTCUSDT\"], [(LabRun, Start)]"
+        ),
+    );
+    rig.step(ok(12, 2));
+    let (n_started, finished) = (rig.log.started_pairs().len(), rig.log.finished());
+    k.check(
+        last_tuple(&rig.c) == Some(t_c())
+            && !rig.c.lab_run_inflight
+            && n_started == 2
+            && finished == 2,
+        format!(
+            "after the completion: last {:?}, in flight {}, run_started {n_started}, run_finished \
+             {finished}; want T_C, false, 2, 2",
+            last_tuple(&rig.c),
+            rig.c.lab_run_inflight
+        ),
+    );
+    k.assert(
+        "G9 (bug-log #299): a press on Compare's empty cell after the run completed must run its \
+         tuple",
+    );
+}
+
+/// G10 — bug-log `#299`, G6's twin on the click count (`#161`): two clicks on the empty cell in
+/// one `Simulator` tree (one batch) publish two presses, and their two chained requests start
+/// one run: the second meets the door; the completion pairs the session log.
+#[test]
+fn a_double_click_on_an_empty_compare_cell_starts_one_run() {
+    let mut rig = Rig::compare(false);
+    let (labels, msgs) = compare_clicks(&rig.c, CELL_RUN_LABEL, 2);
+    assert_eq!(
+        labels, 1,
+        "HARNESS: the empty BTCUSDT cell draws one {CELL_RUN_LABEL:?} text"
+    );
+    let mut k = Clauses::default();
+    k.check(
+        msgs.len() == 2 && msgs.iter().all(is_run_in_lab_on_t_c),
+        format!("published {msgs:?}, want two RunInLabFromCompare of T_C"),
+    );
+    rig.run(msgs);
+    let spawned = rig.spawned_runs();
+    k.check(
+        spawned == [run_key("pairs_mr_h1", "BTCUSDT", Preset::Last90d)]
+            && rig.chains == 2
+            && rig.dropped == 1,
+        format!(
+            "spawned {spawned:?}, chains {}, dropped {}; want [pairs_mr_h1 × BTCUSDT × Last90d], \
+             2, 1",
+            rig.chains, rig.dropped
+        ),
+    );
+    let (started, tape) = (rig.log.started_pairs(), rig.tape.phases());
+    let tuple = rig.c.lab_state.tuple();
+    k.check(
+        started == pairs(&["Binance:BTCUSDT"])
+            && tape == [(ActivityKind::LabRun, Ph::Start)]
+            && rig.c.lab_run_inflight
+            && tuple == Some(t_c()),
+        format!(
+            "run_started pairs {started:?}, tape {tape:?}, in flight {}, tuple {tuple:?}; want \
+             [\"Binance:BTCUSDT\"], [(LabRun, Start)], true, T_C",
+            rig.c.lab_run_inflight
+        ),
+    );
+    rig.step(ok(12, 2));
+    let (n_started, finished) = (rig.log.started_pairs().len(), rig.log.finished());
+    k.check(
+        !rig.c.lab_run_inflight && n_started == 1 && finished == 1,
+        format!(
+            "after the completion: in flight {}, run_started {n_started}, run_finished \
+             {finished}; want false, 1, 1",
+            rig.c.lab_run_inflight
+        ),
+    );
+    k.assert("G10 (bug-log #299): a double click on Compare's empty cell must start one run");
+}
+
+/// Each binary's iced `update`, the wrapper (W3, W4; ADR-0055 D10.6), flattened whole: the chain
+/// read first, `update_inner` called once, the chained request batched with its result.
+const WRAPPER: &str = "fnupdate(&mutself,msg:Message)->iced::Task<Message>{\
+    letchained_lab_run=ui::lab::runner::lab_run_chained_by(&msg);\
+    lettask=self.update_inner(msg);\
+    ifletSome(run_request)=chained_lab_run{\
+    iced::Task::batch([task,iced::Task::done(run_request)])\
+    }else{task}}";
+
+/// The needles W3 and W4 share: the wrapper whole and its header, `update_inner(` twice (the
+/// definition and the wrapper's one call), `wiring` once, `lab_run_chained_by(` once,
+/// `chained_lab_run` twice, and no `RunInLabFromCompare`, hand-built request or `r#`.
+fn wrapper_needles(wiring: &'static str) -> [(&'static str, usize); 9] {
+    [
+        (WRAPPER, 1),
+        (WRAPPER_HEADER, 1),
+        ("update_inner(", 2),
+        (wiring, 1),
+        ("lab_run_chained_by(", 1),
+        ("chained_lab_run", 2),
+        ("RunInLabFromCompare", 0),
+        ("Task::done(Message::LabRunRequested", 0),
+        ("r#", 0),
+    ]
+}
+
+/// W3 — bug-log `#299` (`#190` wiring, `#191` citation; ADR-0055 D10.6): `cockpit_live`'s iced
+/// `update` is a wrapper, so Compare's empty-cell run does not depend on how the binary handles
+/// the press. It reads `ui::lab::runner::lab_run_chained_by(&msg)` (the definition U3 pins and
+/// the Rig replays), hands the message to `update_inner` once, and returns
+/// `iced::Task::batch([task, iced::Task::done(run_request)])` when a request is chained, else
+/// `task`. No early return inside `update_inner` (the markers return, the `select_pair` fetches,
+/// a future refetch keyed on the Lab's pair: T299-R2-P23) can drop the run, and the request comes
+/// back through the wrapper, the door, `lab_run_cfg` and `update`'s arm like a Run press.
+///
+/// - The wrapper, flattened whole, once: nothing else runs in it, and the result of its one
+///   `update_inner` call is what is batched (T299-R2-P8, R2-OP).
+/// - `update_inner(` 2, its definition and that call: nothing else calls it, so no message
+///   bypasses the chain. `AppState::update,` 1: the `iced::application` wiring names the
+///   wrapper (T299-R2-P21).
+/// - `lab_run_chained_by(` 1 is two-sided: 0 under T299-R2-P9 (a binary-local copy), 2 under
+///   T299-R2-P14 (a second call). `chained_lab_run` 2 (the capture and the `if let`) catches a
+///   re-binding (T299-R2-P15).
+/// - `RunInLabFromCompare` 0: no binary code names the variant, so no binary-local copy decides
+///   what chains; `Task::done(Message::LabRunRequested` 0: no request is built by hand, so the
+///   chained one is `lab_run_chained_by`'s; no `r#`.
+///
+/// Declared trade-offs (W1's form): `RunInLabFromCompare` 0 counts every production mention, so
+/// a future reader (a refetch keyed on the press: T299-OS-1, R2-P20) raises it in the same
+/// commit, deliberately; such a reader no longer drops the run, but its author must re-pin it
+/// here. The wrapper needle pins one spelling of the shape; an equivalent spelling reds it and
+/// must be re-pinned. That the batch runs both tasks is iced's `Task::batch` contract, REASONED,
+/// not run here (the Rig replays the request after the wrapper's inner call).
+#[test]
+fn the_binary_chains_a_lab_run_request_after_an_empty_compare_cell_press() {
+    let (production, line_of) = production_flat(COCKPIT_LIVE_SRC, "cockpit_live.rs");
+    assert_eq!(
+        production.matches(UPDATE_HEADER).count(),
+        1,
+        "HARNESS: cockpit_live.rs holds one `fn update_inner(&mut self, msg: Message) -> \
+         iced::Task<Message> {{`"
+    );
+    let k = needle_report(&production, &line_of, &wrapper_needles("AppState::update,"));
+    k.assert(
+        "W3 (bug-log #299): cockpit_live.rs's iced update must be a wrapper that reads \
+         ui::lab::runner::lab_run_chained_by, calls update_inner once and batches the chained Lab \
+         run request with its result, and nothing else may call update_inner",
+    );
+}
+
+/// W4 — bug-log `#299`, W3 for the fixtures binary (no `mod tests`: the whole file is
+/// production): `cockpit.rs`'s iced `update` is the same wrapper, so the chained request comes
+/// back through `update_inner`, builds its `lab_run_cfg` from the tuple the press selected and
+/// reaches `#300`'s synthetic completion like a Run press, whatever `update_inner` returns for
+/// the press (its `cross_link_strategies` return included). The needles are W3's, with the
+/// wiring `App::update,`.
+#[test]
+fn the_fixtures_binary_chains_a_lab_run_request_after_an_empty_compare_cell_press() {
+    let (fixtures, line_of) = flatten(COCKPIT_SRC);
+    assert_eq!(
+        fixtures.matches("modtests{").count(),
+        0,
+        "HARNESS: cockpit.rs holds no `mod tests {{`, so the whole file is production"
+    );
+    let k = needle_report(&fixtures, &line_of, &wrapper_needles("App::update,"));
+    k.assert(
+        "W4 (bug-log #299): the fixtures cockpit.rs's iced update must be the same wrapper: \
+         ui::lab::runner::lab_run_chained_by read first, update_inner called once, the chained Lab \
+         run request batched with its result",
     );
 }

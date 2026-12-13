@@ -4,7 +4,8 @@
 //! - A **populated cell**: Sharpe KPI text + passive hairline border +
 //!   hover tint (R2.3). K7 tooltip on multi-symbol cells (§1.4 of decomp.md).
 //! - An **empty-but-legal cell**: centred "Run" button with `ACCENT_500`
-//!   hairline (Q4=b). Click → `Message::OpenLabFromCompare` + auto-run.
+//!   hairline (Q4=b). Click → `Message::RunInLabFromCompare`: the Lab opens on the
+//!   cell's tuple and runs it (R4.3, bug-log `#299`).
 //! - A **blanked cell**: centred em-dash + passive hairline (Q8=b — pair is
 //!   outside this strategy's universe). Non-interactive.
 //!
@@ -499,9 +500,10 @@ fn overlay_select_chip<'a>(
 
 /// Empty-but-legal cell: centred "Run" button with `ACCENT_500` hairline (Q4=b).
 ///
-/// Click → `OpenLabFromCompare` + dispatch `LabRunRequested` in the binary
-/// layer (per R4.3 — the pure state machine emits one message; the binary
-/// chains `LabRunRequested` on the same tick via `Task::done`).
+/// Click → `RunInLabFromCompare` (R4.3, bug-log `#299`): `state::update` seeds the Lab with the
+/// cell's tuple as the populated cell's `OpenLabFromCompare` does, and both binaries chain a
+/// `LabRunRequested` after it through `Task::done` (`lab::runner::lab_run_chained_by`), so the
+/// run takes the Lab Run press's path; while a Lab run is in flight that request is dropped.
 #[allow(clippy::needless_pass_by_value)]
 fn run_affordance_cell<'a>(
     strategy_id: SmolStr,
@@ -520,9 +522,9 @@ fn run_affordance_cell<'a>(
         .align_x(iced::alignment::Horizontal::Center)
         .align_y(iced::alignment::Vertical::Center),
     )
-    .on_press(Message::OpenLabFromCompare {
+    .on_press(Message::RunInLabFromCompare {
         strategy: trading_core::StrategyId::new(strategy_id),
-        pair: Some((Venue::Binance, symbol)),
+        pair: (Venue::Binance, symbol),
         range,
     })
     .width(Length::Fixed(CELL_MIN_W))

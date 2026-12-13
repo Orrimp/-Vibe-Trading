@@ -268,6 +268,23 @@ pub fn is_lab_run_request_while_in_flight(
     matches!(msg, crate::state::Message::LabRunRequested) && cockpit.lab_run_inflight
 }
 
+/// The Lab run request a binary chains after `msg` through `Task::done` (bug-log `#299`, R4.3):
+/// `Some(LabRunRequested)` after Compare's empty-cell press,
+/// [`RunInLabFromCompare`](crate::state::Message::RunInLabFromCompare), whose `state::update` arm
+/// has selected the cell's tuple; `None` after every other message, the populated cell's
+/// `OpenLabFromCompare` and a `LabRunRequested` included. Each binary's iced `update` is a
+/// wrapper that reads this first, hands the message to its `update_inner`, and batches the
+/// request with whatever that returns (ADR-0055 D10.6), so no return inside the binary's
+/// handling of the press can drop the run. The chained request is a Lab Run press like any
+/// other: with a Lab run in flight the bug-log `#279` door drops it (the Lab shows the cell's
+/// tuple, the run in flight keeps running); otherwise [`lab_run_config`] builds it from the tuple
+/// the arm selected, which always holds a strategy and a pair.
+#[must_use]
+pub fn lab_run_chained_by(msg: &crate::state::Message) -> Option<crate::state::Message> {
+    matches!(msg, crate::state::Message::RunInLabFromCompare { .. })
+        .then_some(crate::state::Message::LabRunRequested)
+}
+
 /// Outcome of the in-process run for `iced::Task::perform`.
 pub type LabRunResult = Result<RunSummary, SmolStr>;
 
