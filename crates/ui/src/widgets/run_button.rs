@@ -34,8 +34,10 @@
 //! `RunState::Disabled` is emitted by `from_cockpit_with_selection` when any
 //! of the required Lab fields (strategy, pair) is `None`. The button shows
 //! `LAB_RUN_BUTTON_DISABLED` and is non-interactive at the iced level
-//! (`.on_press(None)` path — the `Message::LabRunRequested` arm is never
-//! fired, so no state-level guard is needed).
+//! (`.on_press(None)` path). `update`'s `Message::LabRunRequested` arm
+//! refuses such a request too: it starts a run only when
+//! `lab::runner::lab_run_config` builds one, which needs both fields
+//! (bug-log `#300`).
 //!
 //! **Zero hex literals** — all colors from `crate::theme`.
 //! **Zero string literals** — copy from `crate::strings`.
@@ -99,11 +101,12 @@ impl RunState {
 
     /// Derive `RunState` with pre-flight selection gate (F10).
     ///
-    /// When `strategy_selected` or `pair_selected` is `false`, returns
-    /// `Disabled` (regardless of inflight state — in practice inflight
-    /// cannot be `true` when selections are absent because `LabRunRequested`
-    /// is only dispatched after both are `Some`; the guard here is a belt-
-    /// and-braces safeguard for test scenarios and state-machine consistency).
+    /// When `strategy_selected` or `pair_selected` is `false` and no run is
+    /// in flight, returns `Disabled`. A run in flight wins (the precedence
+    /// below); in the cockpit it cannot coexist with a missing selection,
+    /// because `update` starts a run only when `lab::runner::lab_run_config`
+    /// builds one, which needs both (bug-log `#300`), and no message clears
+    /// a selection.
     ///
     /// Order of precedence:
     /// 1. `Running` (inflight gate)

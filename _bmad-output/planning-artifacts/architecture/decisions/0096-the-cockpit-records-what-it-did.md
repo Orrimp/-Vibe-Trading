@@ -5,7 +5,7 @@ status: accepted
 date: 2026-09-24
 supersedes: none
 superseded-by: none
-updated: 2026-12-12
+updated: 2026-12-13
 ---
 
 # ADR-0096: The cockpit records what it did, with a denominator
@@ -176,10 +176,30 @@ binaries' boot, and by nothing else.**
 D10's 2026-12-12 note). So the Lab's `run_started` / `run_finished` pair is one per accepted
 request; with a strategy and a pair selected (the only state in which the Run button is enabled),
 one per run spawned. An accepted request with no selection still logs a `run_started` with no run
-(bug-log `#300`, unreachable from the Run button). Before, a batched double-click logged two of
-each, for two runs that cancelled each other.
+(bug-log `#300`, unreachable from the Run button). (2026-12-13: no longer; the amendment below.)
+Before, a batched double-click logged two of each, for two runs that cancelled each other.
 
 **Pinned by.** `lab_run_request_guard.rs` D1 and D2 (through `update`) and G1-G3 (in the binary's
 order, with a capture as the session log).
+
+**Unchanged:** D2-D8, the vocabulary, the file format, the README, retention.
+
+## Amendment 2026-12-13 (bug-log `#300`)
+
+**To D1.** A `LabRunRequested` no run can be built for is not a run either. `state::update` starts
+a Lab run only when no Lab run is in flight and `ui::lab::runner::lab_run_config` builds one,
+which needs a strategy and a pair. Otherwise it logs no `run_started` and changes nothing.
+`lab_run_config` is the one definition: `cockpit_live` spawns only a run it built with it, and the
+fixtures `cockpit` completes only such a run. So the Lab's `run_started` / `run_finished` pair is
+one per run built, and the `#279` amendment's exception is gone. Before, a request with no
+strategy or no pair (unreachable from the cockpit's Lab Run button, which is disabled then) logged
+a `run_started` with `"<none>"` inputs, cleared the last run's outcome and set `lab_run_inflight`
+with no run to clear it.
+
+**Pinned by.** `cargo test -p ui --test lab_run_request_guard`: D3
+`update_starts_no_run_for_a_request_with_no_strategy_or_no_pair`, G5
+`a_request_with_no_strategy_or_no_pair_starts_nothing_and_a_later_request_runs` and W2
+`every_run_decider_reads_lab_run_config`. `cargo test -p ui --test lab_run_mirror_render`
+(macOS): L10 and L11.
 
 **Unchanged:** D2-D8, the vocabulary, the file format, the README, retention.

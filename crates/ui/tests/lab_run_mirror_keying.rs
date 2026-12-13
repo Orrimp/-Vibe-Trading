@@ -481,6 +481,13 @@ fn a_run_after_a_stale_run_is_not_paired_with_it() {
 /// mirror: a completion only. (b) A request with no pair selected (no tuple to capture), then
 /// the pair chosen so that T_A is on screen at the completion. A store under the tuple on
 /// screen at completion turns both red.
+///
+/// Since bug-log `#300` no binary posts (b)'s sequence: `update` starts no run for a request
+/// with no pair, `cockpit_live` spawns none and the fixtures `cockpit` completes none, so no
+/// completion follows it. (b) is kept to pin the mirror half on its own: `LabRunMirror::observe`
+/// captures no tuple for a request with no pair (`cockpit_live` still makes that call: its door
+/// admits the request, and `observe` runs before `update`), and a completion with no captured
+/// tuple is stored nowhere.
 #[test]
 fn nothing_is_stored_without_a_requested_tuple() {
     let mut k = Clauses::default();

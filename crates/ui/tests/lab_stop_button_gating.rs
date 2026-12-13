@@ -10,7 +10,8 @@
 //!
 //! ```text
 //! Cockpit::default()       → lab_run_inflight == false
-//! LabRunRequested          → lab_run_inflight == true   (Stop button appears)
+//! LabRunRequested          → lab_run_inflight == true   (Stop button appears;
+//!                            a strategy and a pair selected)
 //! LabRunProgress × 5       → stays true  (linger/partial must not flip it)
 //! LabRunCompleted(Ok)      → lab_run_inflight == false  (Stop button disappears)
 //! LabRunCompleted(Err)     → lab_run_inflight == false  (error path also clears)
@@ -19,7 +20,8 @@
 //! ```
 //!
 //! Pattern: K5 shape (`cockpit_training_pressed_wiring.rs`) — construct
-//! `Cockpit::new()`, dispatch `state::update(...)`, assert on the field.
+//! `selected()` (`Cockpit::new()` plus a strategy and a pair; bug-log `#300`),
+//! dispatch `state::update(...)`, assert on the field.
 //! No tokio runtime required; all assertions are on pure state transitions.
 //!
 //! ## Regression category C
@@ -34,10 +36,20 @@
 #![allow(clippy::unwrap_used, clippy::expect_used)]
 
 use smol_str::SmolStr;
+use trading_core::{StrategyId, Symbol, Venue};
 use ui::lab::runner::RunSummary;
 use ui::state::{Cockpit, Message, update};
 
 // ── Test helpers ──────────────────────────────────────────────────────────────
+
+/// `Cockpit::new()` with a strategy and a pair selected, so `LabRunRequested` starts a run
+/// (bug-log `#300`: with either missing it starts none).
+fn selected() -> Cockpit {
+    let mut cockpit = Cockpit::new();
+    cockpit.lab_state.strategy = Some(StrategyId::new("v0.sma"));
+    cockpit.lab_state.pair = Some((Venue::Binance, Symbol::new("BTCUSDT")));
+    cockpit
+}
 
 /// Build a minimal `RunSummary` for `LabRunCompleted(Ok(...))` dispatch.
 fn dummy_run_summary() -> RunSummary {
@@ -79,7 +91,7 @@ fn progress_event(current_bar: usize, total_bars: usize) -> backtest::progress::
 /// from `state.rs`), step 4 fails and this test catches it immediately.
 #[test]
 fn full_lifecycle_ok_completion_clears_inflight() {
-    let mut cockpit = Cockpit::new();
+    let mut cockpit = selected();
 
     // Step 1: default state.
     assert!(
@@ -155,7 +167,7 @@ fn full_lifecycle_ok_completion_clears_inflight() {
 /// (asymmetric treatment of Ok/Err), the Stop button gets stuck visible.
 #[test]
 fn err_completion_clears_inflight() {
-    let mut cockpit = Cockpit::new();
+    let mut cockpit = selected();
 
     update(&mut cockpit, Message::LabRunRequested);
     assert!(
@@ -209,7 +221,7 @@ fn err_completion_clears_inflight() {
 /// keep running (no visual feedback). This test catches that.
 #[test]
 fn stop_requested_mid_run_leaves_inflight_true() {
-    let mut cockpit = Cockpit::new();
+    let mut cockpit = selected();
 
     update(&mut cockpit, Message::LabRunRequested);
     assert!(
@@ -261,7 +273,7 @@ fn stop_requested_mid_run_leaves_inflight_true() {
 fn a_stop_completion_is_cancelled_and_a_new_run_clears_it() {
     use ui::lab::runner::preload_notice;
 
-    let mut cockpit = Cockpit::new();
+    let mut cockpit = selected();
     update(&mut cockpit, Message::LabRunRequested);
     update(&mut cockpit, Message::LabRunStopRequested);
     update(
@@ -318,7 +330,7 @@ fn a_stop_completion_is_cancelled_and_a_new_run_clears_it() {
 fn no_data_notice_completion_clears_inflight_and_progress() {
     use ui::lab::runner::preload_notice;
 
-    let mut cockpit = Cockpit::new();
+    let mut cockpit = selected();
 
     update(&mut cockpit, Message::LabRunRequested);
     assert!(

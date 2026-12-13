@@ -1032,7 +1032,9 @@ pub struct Cockpit {
     /// `true` while a Lab backtest run is in-flight (T-D-14 / M2.5).
     /// The Run button greys out while this is set; cleared on
     /// `LabRunCompleted`. A `LabRunRequested` while it is set changes nothing, and
-    /// `cockpit_live` drops it before `update` (bug-log `#279`).
+    /// `cockpit_live` drops it before `update` (bug-log `#279`); one that no run can be built
+    /// for (`lab::runner::lab_run_config` is `None`: no strategy or no pair) does not set it
+    /// (bug-log `#300`).
     pub lab_run_inflight: bool,
 
     // ── cockpit-toast-queue v0.1.0 — bounded queue ───────────────────────────
@@ -2341,7 +2343,8 @@ pub enum Message {
     LabSetSmaSlow(String),
     /// Operator pressed "Run backtest". Fires `lab::runner::spawn_lab_run`
     /// on the binary side (M2.5 / T-D-14). Pure state marks `run_inflight`.
-    /// Ignored while a Lab run is in flight (bug-log `#279`).
+    /// Ignored while a Lab run is in flight (bug-log `#279`) and when
+    /// `lab::runner::lab_run_config` builds no run (bug-log `#300`).
     LabRunRequested,
     /// Async backtest-run result (M2.5 / T-D-14).
     /// Carries `Ok(RunSummary)` on success, `Err(message)` on failure.
@@ -3583,7 +3586,14 @@ fn update_state_machine(model: &mut Cockpit, msg: Message) {
             // while `lab_run_inflight` is set, but one batch of messages built from one view can
             // deliver a second press before the view is rebuilt; `cockpit_live` drops such a
             // message before `update` (`lab::runner::is_lab_run_request_while_in_flight`).
-            if model.lab_run_inflight {
+            // bug-log #300: nor is a request no run can be built for. `cockpit_live` and the
+            // fixtures `cockpit` build the run with `lab::runner::lab_run_config` (`None` with no
+            // strategy or no pair) and run, or complete, only a run they built; so a request they
+            // build none for starts nothing here either: no `RunStarted` without its
+            // `RunFinished`, no `lab_run_inflight` that no completion would clear, nothing cleared.
+            if model.lab_run_inflight
+                || crate::lab::runner::lab_run_config(&model.lab_state).is_none()
+            {
                 return;
             }
             // 6-11 AC1 — a run and the inputs that DEFINE it. Without the inputs a log

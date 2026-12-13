@@ -404,12 +404,15 @@ DECLARED: dict[str, dict] = {
                "any item, so both legs list the same.",
     },
     "lab_run_mirror_render": {
-        "macos": 10,
+        "macos": 12,
         "windows": 0,
         "why": "L1-L7, the AD-10 pixel proof that a run completed under its own tuple draws "
                "its KPI strip, curve, Re-run and fills, and that the same run after a mid-run "
                "strategy or pair change draws none of it; L8, L9 (bug-log #279): the same run "
                "after a batched second request draws as if the request never came (8 -> 10); "
+               "L10, L11 (bug-log #300): a run request with no pair leaves the Lab "
+               "byte-identical with the disabled Run button (ink, no ACCENT), and one with a "
+               "pair redraws the Run row (10 -> 12); "
                "+ the `#[ignore]` `measure`, which `--list` includes. "
                "`#![cfg(target_os = \"macos\")]` (ADR-0057 D2), so Windows lists 0 by design.",
     },
@@ -431,10 +434,10 @@ DECLARED: dict[str, dict] = {
                "`#![cfg(all(target_os = \"macos\", feature = \"live\"))]` "
                "(ADR-0057 D2), so Windows lists 0 by design.",
     },
-    # ── bug-log #279 (a Lab Run press while a run is in flight starts nothing; ADR-0055 D10 amended) ──
+    # ── bug-log #279 (a Lab Run press while a run is in flight starts nothing; ADR-0055 D10 amended); #300 ──
     "lab_run_request_guard": {
-        "macos": 11,
-        "windows": 11,
+        "macos": 14,
+        "windows": 14,
         "why": "U1, U2, B1, B2, D1, D2, G1-G4, W1: the production door (in flight = "
                "Cockpit::lab_run_inflight, not the cancel handle, with or without a stored "
                "run); a double click on the production Lab view in one Simulator tree delivers "
@@ -444,7 +447,12 @@ DECLARED: dict[str, dict] = {
                "LabRun Start and one held tuple, from idle and on a Re-run, and a press after "
                "the completion starts a second run for Re-run, Retry and Run again; the "
                "binary's door at the source level, by position, as update's only early return "
-               "before its observers. `live` file gate (agent); no OS cfg on any item, so both "
+               "before its observers; D3, G5, W2 (bug-log #300): a request with no strategy or "
+               "no pair starts nothing (no run in flight, no run_started, nothing cleared, no "
+               "spawn, no LabRun activity) and the request after the selection runs, through "
+               "update and in the binary's order; update's arm and both binaries decide a run by "
+               "runner::lab_run_config at the source level, the fixtures binary's completion by "
+               "position (11 -> 14). `live` file gate (agent); no OS cfg on any item, so both "
                "legs list the same.",
     },
     # ── bug-log #298 (a toast card is as tall as its message; ADR-0046 amended) ──

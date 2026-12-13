@@ -167,9 +167,19 @@ async fn drive_lab_run_with_mock(source: Box<dyn LabYahooBarSource>) -> Cockpit 
     let rt = tokio::runtime::Handle::current();
     let cfg = yahoo_cache_cfg();
 
-    // 1. State: LabRunRequested → inflight = true, notices cleared.
+    // 1. State: LabRunRequested → inflight = true, notices cleared (a strategy and a pair
+    //    are selected).
     let mut cockpit = Cockpit::new();
+    cockpit.lab_state.strategy = Some(trading_core::StrategyId::new("v0.sma"));
+    cockpit.lab_state.pair = Some((
+        trading_core::Venue::Binance,
+        trading_core::Symbol::new("BTCUSDT"),
+    ));
     update(&mut cockpit, Message::LabRunRequested);
+    assert!(
+        cockpit.lab_run_inflight,
+        "HARNESS: the request starts a run (bug-log #300; else R3 passes vacuously)"
+    );
 
     // 2. The production Task, with the mock injected at the one Yahoo call
     //    site (`run_yahoo_preload_arm` inside `spawn_lab_run`).

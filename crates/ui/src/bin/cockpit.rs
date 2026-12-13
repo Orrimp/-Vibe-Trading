@@ -274,16 +274,19 @@ impl App {
         let cross_link_strategies = matches!(msg, Message::SelectStrategy(_))
             && self.cockpit.current_screen != Screen::Strategies;
 
-        // Phase B / cockpit-training-control follow-up — fixtures mode
-        // does NOT carry a tokio runtime so the real engine is unreachable
-        // (`cockpit_live.rs` owns `--features live`). Without a synthetic
-        // completion the Lab Run button hangs on "Running" forever because
-        // `LabRunCompleted` is never dispatched. Capture the request marker
-        // BEFORE `state::update` flips `lab_run_inflight = true`, then chain
-        // an immediate synthetic `LabRunCompleted(Ok(empty_summary))` so
-        // the UI returns to idle. Real backtest execution requires
-        // `cargo run -p ui --bin cockpit_live --features live`.
-        let lab_run_requested = matches!(msg, Message::LabRunRequested);
+        // The fixtures binary has no engine (no tokio runtime; `cockpit_live` owns `--features
+        // live`), so a Lab run it builds completes at once: an empty `RunSummary`, chained as
+        // `LabRunCompleted(Ok)`, so the Run button returns to idle. It builds the run as
+        // `cockpit_live` does, with `lab::runner::lab_run_config`, before `state::update`, and
+        // completes only a run it built: with no strategy or no pair `update` starts no run
+        // (bug-log #300), so there is nothing to complete. A request while a run is in flight
+        // still builds one (this binary has no door, bug-log #279's decision 3): its extra
+        // completion clears what the first one cleared and logs nothing (no session log here).
+        let lab_run_cfg = if matches!(msg, Message::LabRunRequested) {
+            ui::lab::runner::lab_run_config(&self.cockpit.lab_state)
+        } else {
+            None
+        };
 
         ui::state::update(&mut self.cockpit, msg);
 
@@ -294,27 +297,11 @@ impl App {
         if cross_link_strategies {
             return iced::Task::done(Message::SwitchScreen(Screen::Strategies));
         }
-        if lab_run_requested {
-            // Synthetic completion — fixtures binary has no engine wired.
-            // Returns the same empty `RunSummary` shape `spawn_lab_run`
-            // produces in its no-runtime branch (`runner.rs:267-275`).
-            let strategy = self
-                .cockpit
-                .lab_state
-                .strategy
-                .as_ref()
-                .map(|s| s.0.clone())
-                .unwrap_or_else(|| smol_str::SmolStr::new_static(""));
-            let symbol = self
-                .cockpit
-                .lab_state
-                .pair
-                .as_ref()
-                .map(|(_, s)| s.0.clone())
-                .unwrap_or_else(|| smol_str::SmolStr::new_static(""));
+        if let Some(run_cfg) = lab_run_cfg {
+            // The shape `spawn_lab_run` returns in its no-runtime branch.
             let summary = ui::lab::runner::RunSummary {
-                strategy_id: strategy,
-                symbol,
+                strategy_id: run_cfg.strategy_id,
+                symbol: run_cfg.symbol,
                 report_path: None,
                 equity_series: Vec::new(),
                 fills: Vec::new(),

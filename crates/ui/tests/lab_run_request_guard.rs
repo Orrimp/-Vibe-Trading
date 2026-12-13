@@ -1,7 +1,10 @@
-//! bug-log `#279` (ADR-0055 D10, amended) — a Lab Run press while a Lab run is in flight starts
-//! nothing: through the production door `ui::lab::runner::is_lab_run_request_while_in_flight`,
-//! which `bin/cockpit_live.rs` calls as its `update`'s first statement, and the production
-//! `ui::state::update`, whose `LabRunRequested` arm ignores such a request too.
+//! bug-log `#279` and `#300` (ADR-0055 D10, amended) — a Lab Run press while a Lab run is in
+//! flight starts nothing: through the production door
+//! `ui::lab::runner::is_lab_run_request_while_in_flight`, which `bin/cockpit_live.rs` calls as its
+//! `update`'s first statement, and the production `ui::state::update`, whose `LabRunRequested`
+//! arm ignores such a request too. Since bug-log `#300`, nor does a press no run can be built for
+//! (no strategy or no pair): `update`'s arm, `cockpit_live`'s spawn branch and the fixtures
+//! `cockpit`'s synthetic completion all decide by `ui::lab::runner::lab_run_config` (D3, G5, W2).
 //!
 //! ## The bug
 //!
@@ -24,7 +27,7 @@
 //!   `Task::done` through `AppState::update`.
 //! - [`mirror_then_update`] is `lab_run_mirror_keying.rs`'s `step`: the binary's order without
 //!   the door, so D1 (b) and U1's prior-run cockpit reach their state without the subject.
-//! - D1 and D2 drive `update` alone, as the fixtures binary and every replay test call it.
+//! - D1, D2 and D3 drive `update` alone, as the fixtures binary and every replay test call it.
 //! - [`clicks`] builds the production Lab view (`ui::screens::lab::view`) in one
 //!   `iced_test::Simulator` tree and clicks one label on it: one tree, so one batch
 //!   (`iced_test-0.14.0/src/simulator.rs:143-196`).
@@ -68,12 +71,18 @@
 //! | G3 | `a_pair_clicked_between_two_batched_run_requests_leaves_the_run_keyed_to_the_first` | the mirror half: Req, ETH, Req, `Ok`: one BTCUSDT spawn, the run stored under T_A, not drawn, no markers |
 //! | G4 | `a_pair_clicked_and_a_run_requested_after_the_completion_runs_the_new_pair` | G3's twin, the completion before the second request: an ETHUSDT run stored under T_B and drawn |
 //! | W1 | `the_binary_drops_a_run_request_while_a_lab_run_is_in_flight_at_its_door` | the binary calls the door once, as `update`'s first statement, returning; `update`'s only `return` before its observers; no in-flight read of its own |
+//! | D3 | `update_starts_no_run_for_a_request_with_no_strategy_or_no_pair` | bug-log `#300`, `update` alone after a failed run, (a) no pair and (b) no strategy: the request logs no `run_started`, sets no run in flight and keeps the error; after the selection the request starts a run and clears it |
+//! | G5 | `a_request_with_no_strategy_or_no_pair_starts_nothing_and_a_later_request_runs` | bug-log `#300`, the binary's order, (a) and (b): the request passes the door and spawns nothing, starts no `LabRun` activity, logs no `run_started`; after the selection the request spawns one BTCUSDT run, whose completion ends its activity and stores it under T_A |
+//! | W2 | `every_run_decider_reads_lab_run_config` | bug-log `#300`: `update`'s arm returns when `lab_run_config` is `None` (its one reader in `state.rs`); `cockpit_live` builds its run with it once and spawns only under `if let Some`; the fixtures `cockpit` builds it the same way and posts its one `LabRunCompleted(` inside that `if let`'s block (POS), both names of its summary read from the run it built and nothing from `lab_state` there (SRC); no `r#` in `state.rs` or `cockpit.rs`; each file cut at its last-item `mod tests` |
 //!
 //! **Pairs (`#161`).** U1's idle and in-flight halves; U1's in-flight and in-flight-with-a-stored
 //! -run clauses; B1/B2 (whether the view was rebuilt); D1/D2 and G1/G2 and G3/G4 (whether the
 //! first run is in flight at the second request); D1 (a)/(b) and G1's two cases (whether a run
 //! is stored). W1's `return` count is two-sided: T279-P5 (0) and T279-P16 (2) red it, the fix
-//! holds 1.
+//! holds 1. D3 and G5 (bug-log `#300`) compare each case with its own twin after the selection
+//! (no run, then a run), and the two cases differ in which selection is missing; D3's error
+//! clause is two-sided within the test (kept by the refused request, cleared by the accepted
+//! one, D2's clear).
 //!
 //! ## T-T4 probes
 //!
@@ -107,8 +116,61 @@
 //! | T279-H4 | `lab_run_mirror_render.rs` `build` | `Frame::Db` loses `to_btc()` | render L9 |
 //! | T279-H5 | B1 | two clicks → one | B1 |
 //!
+//! T279-P3, P8, P9 and P14 were measured on the `#279` fix tree. `#300` reshaped their anchor
+//! `if model.lab_run_inflight {` into `if model.lab_run_inflight` /
+//! `|| crate::lab::runner::lab_run_config(&model.lab_state).is_none()` / `{`. On today's tree
+//! (MEASURED 2026-12-13, the `#300` review round), each also reds W2's needle 1 (the arm's
+//! guard):
+//! - P3: `if model.lab_run_inflight` → `if false`; red D1 (a, b), W2 (1).
+//! - P8 and P9: their `|| …` term on a new line after the `lab_run_config` line (`||` is
+//!   associative, so the term still widens the refusal); P8 red D2, G2, D3 clause 2 in both cases
+//!   (the request after the selection follows a failed run), W2 (1); P9 red G2,
+//!   `lab_stop_button_gating::a_stop_completion_is_cancelled_and_a_new_run_clears_it`, W2 (1).
+//! - P14: its `&&` term must attach to the flag: `if model.lab_run_inflight` →
+//!   `if (model.lab_run_inflight && model.lab_state.last_run_report.is_none())`; red D1 (b),
+//!   W2 (1). Appended after the `lab_run_config` line it binds as
+//!   `inflight || (no config && no report)`, leaves the in-flight refusal whole and reds W2 (1)
+//!   alone, D1 green.
+//!
+//! The T300 probes (bug-log `#300`) were MEASURED on 2026-12-13 on the `#300` fix tree (the
+//! bug-log entry records the runs). The run is this target with `lab_run_mirror_render`,
+//! `cockpit_live_lab_run_smoke`, `lab_stop_button_gating`, `lab_run_cancel`,
+//! `lab_yahoo_empty_range_classification`, `lab_runner_cancel_e2e`, `lab_run_mirror_keying`,
+//! `activity_tape_lab_run`, `session_log_replays_66_a4`, `lab_run_integration`, `lab_stop_render`
+//! and `lab_run_activity_render`, then the lib's `run_button` tests. W2's needles: 1 the arm's
+//! guard, 2 `lab_run_config(` in `state.rs`; 3 `cockpit_live`'s `let lab_run_cfg`, 4 its spawn
+//! `else if let`, 5 its `lab_run_config(`; 6 `cockpit.rs`'s `let lab_run_cfg`, 7 its `if let`,
+//! 9 `LabRunCompleted(`, 10 `lab_run_requested`; POS the completion inside 7's block; SRC inside
+//! that block `strategy_id: run_cfg.` and `symbol: run_cfg.` once each, `lab_state` and
+//! `unwrap_or` 0. Needle 8 was `strategy_id: run_cfg.strategy_id,` until the review round, which
+//! replaced it with SRC (it pinned a spelling: P6 reddened it, and a `lab_state` fallback for
+//! `symbol` passed it); P6 and P16 were measured on SRC. Every red set below is the declared one.
+//!
+//! | probe | where | OLD → NEW | red |
+//! |---|---|---|---|
+//! | T300-P1 | `state.rs` | the arm's `\|\| …lab_run_config(&model.lab_state).is_none()` → `\|\| false` (the old arm) | D3 (a, b), G5 (a, b), W2 (1, 2), render L10 (c), `smoke_empty_selection_lifecycle_flags` |
+//! | T300-P2 | `state.rs` | the same → `\|\| model.lab_state.tuple().is_none()` (a second definition) | W2 (1, 2) |
+//! | T300-P3 | `state.rs` | the same → `\|\| model.lab_state.strategy.is_none()` | D3 (a), G5 (a), W2 (1, 2), render L10 (c) |
+//! | T300-P4 | `state.rs` | the same → `\|\| model.lab_state.pair.is_none()` | D3 (b), G5 (b), W2 (1, 2) |
+//! | T300-P5 | `cockpit.rs` | `if matches!(msg, Message::LabRunRequested) {` → `if true {` | W2 (6) |
+//! | T300-P6 | `cockpit.rs` | `strategy_id: run_cfg.strategy_id,` → `….strategy_id.clone(),` | none (SRC: the same source; it reddened the old needle 8) |
+//! | T300-P7 | `cockpit_live.rs` | `lab_run_config(&self.cockpit.lab_state)` → `…lab_state.clone())` | W2 (3) |
+//! | T300-P8 | `run_button.rs` | `if !strategy_selected \|\| !pair_selected {` → `if false {` | render L10 (b) (RUN ACCENT(EN) 1531), lib `run_state_disabled_when_selection_incomplete` |
+//! | T300-P9 | `cockpit_live.rs` | `} else if let Some(run_cfg) = lab_run_cfg {` → `….clone() {` | W2 (4) |
+//! | T300-P10 | `cockpit_live.rs` | a `let _ = ui::lab::runner::lab_run_config(&self.cockpit.lab_state);` after `let lab_run_requested` | W2 (5: 2) |
+//! | T300-P11 | `cockpit.rs` | the completion hoisted out of the `if let` (`let _ = summary;` inside, an `if false { return …LabRunCompleted(Err(…)) }` after) | W2 (POS) |
+//! | T300-P12 | `cockpit.rs` | an `if false { return …LabRunCompleted(Err(…)) }` before `update`'s last `iced::Task::none()` | W2 (9: 2; POS not computed) |
+//! | T300-P13 | `state.rs` | a `let _ = crate::lab::runner::lab_run_config(&model.lab_state);` in the `LabRunCompleted` arm | W2 (2: 2) |
+//! | T300-P14 | `state.rs` | `model.lab_state.last_run_error = None;` before the arm's guard | D3 (a, b) clause 1 (the error cleared), W2 (1) |
+//! | T300-P15 | `run_button.rs` | `RunState::Disabled => LAB_RUN_BUTTON_DISABLED,` → `… => "",` | render L10 (a) (RUN foreground(EN) 104 < 234); `consistency` green (`""` is structural) |
+//! | T300-H1 | this file, D3 | `update(&mut c, select);` → `let _ = select;` | D3 (a, b) clause 2 |
+//! | T300-H2 | this file, G5 | `g.run(vec![select, req()]);` → `g.run(vec![req(), select]);` | G5 (a, b) clauses 2 and 3 |
+//! | T300-H3 | `lab_run_mirror_render.rs` `build` | `Frame::En \| Frame::Nr => lab_without_pair(),` → `Frame::Nr => …` | render L10 (b), (c) (8039 px; its HARNESS holds) |
+//! | T300-H4 | `lab_run_mirror_render.rs` `build` | `Frame::Rq => vec![req()],` → `Frame::Rq => vec![],` | render L11 (0 px) |
+//! | T300-P16 | `cockpit.rs` | `symbol: run_cfg.symbol,` → `symbol: self.cockpit.lab_state.pair.as_ref().map(…).unwrap_or_else(…new_static("")),` (HEAD's fallback) | W2 SRC (`symbol: run_cfg.` 0, `lab_state` 1, `unwrap_or` 1) |
+//!
 //! No cfg but the file's `live` gate (agent, `LabRunActivity`; `live` is a default ui feature):
-//! both CI legs list 11 (`scripts/ci_test_target_counts.py`).
+//! both CI legs list 14 (`scripts/ci_test_target_counts.py`).
 
 #![cfg(feature = "live")]
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -142,6 +204,12 @@ use ui::theme::ThemeMode;
 
 /// The binary's source, read at compile time (a build input of this target).
 const COCKPIT_LIVE_SRC: &str = include_str!("../src/bin/cockpit_live.rs");
+
+/// `update`'s source and the fixtures binary's, read at compile time (build inputs of this
+/// target; bug-log `#300`, W2). `cockpit.rs` is read, not compiled, by `cargo test -p ui`: its
+/// `[[bin]]` has `required-features = ["fixtures"]`.
+const STATE_SRC: &str = include_str!("../src/state.rs");
+const COCKPIT_SRC: &str = include_str!("../src/bin/cockpit.rs");
 
 /// The Lab's enabled Run label and its in-flight label, written out (bug-log `#191`).
 const RUN_LABEL: &str = "Run";
@@ -260,6 +328,14 @@ fn to_eth() -> Message {
     Message::LabSelectPair(Venue::Binance, eth())
 }
 
+fn to_btc() -> Message {
+    Message::LabSelectPair(Venue::Binance, btc())
+}
+
+fn to_sma() -> Message {
+    Message::LabSelectPrimaryStrategy(StrategyId::new("v0.sma"))
+}
+
 fn last_trades(c: &Cockpit) -> Option<usize> {
     c.lab_state
         .last_run_report
@@ -322,6 +398,22 @@ impl Capture {
             .collect()
     }
 
+    /// The `(strategy, pair)` inputs of each `run_started`, in order.
+    fn started_runs(&self) -> Vec<(String, String)> {
+        self.0
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|e| match e {
+                Event::RunStarted { inputs, .. } => Some((
+                    inputs.get("strategy").cloned().unwrap_or_default(),
+                    inputs.get("pair").cloned().unwrap_or_default(),
+                )),
+                _ => None,
+            })
+            .collect()
+    }
+
     /// How many `run_finished` were logged.
     fn finished(&self) -> usize {
         self.0
@@ -343,6 +435,39 @@ fn logged_lab() -> (Cockpit, Arc<Capture>) {
 
 fn pairs(list: &[&str]) -> Vec<String> {
     list.iter().map(|p| (*p).to_owned()).collect()
+}
+
+/// `n` runs of T_A's strategy and pair, as `run_started` logs them.
+fn t_a_runs(n: usize) -> Vec<(String, String)> {
+    vec![("v0.sma".to_owned(), "Binance:BTCUSDT".to_owned()); n]
+}
+
+/// The selection a bug-log `#300` case leaves out of [`lab`].
+#[derive(Clone, Copy, Debug)]
+enum Unset {
+    Pair,
+    Strategy,
+}
+
+impl Unset {
+    /// Clear this selection on `c`; return the message that makes it again.
+    fn apply(self, c: &mut Cockpit) -> Message {
+        let select = match self {
+            Unset::Pair => {
+                c.lab_state.pair = None;
+                to_btc()
+            }
+            Unset::Strategy => {
+                c.lab_state.strategy = None;
+                to_sma()
+            }
+        };
+        assert!(
+            (c.lab_state.pair.is_none() != c.lab_state.strategy.is_none()) && !c.lab_run_inflight,
+            "HARNESS: {self:?} unset: exactly one selection missing, no run in flight"
+        );
+        select
+    }
 }
 
 // ── The activity tape (`activity_tape_lab_run.rs`'s `Tape` and `Ph`) ─────────────────
@@ -554,6 +679,16 @@ impl Clauses {
         self.red += usize::from(!good);
         self.lines
             .push(format!("[{}] {text}", if good { "ok" } else { "RED" }));
+    }
+    /// Take `other`'s clauses, each line prefixed with the file it was counted in.
+    fn absorb(&mut self, file: &str, other: Clauses) {
+        self.red += other.red;
+        self.lines.extend(
+            other
+                .lines
+                .into_iter()
+                .map(|line| format!("{file}: {line}")),
+        );
     }
     fn assert(self, what: &str) {
         assert!(
@@ -782,6 +917,56 @@ fn update_starts_a_second_run_after_the_first_completed() {
         ),
     );
     k.assert("D2 (bug-log #279): a request after the completion must start a second run");
+}
+
+/// D3 — bug-log `#300`: `update` alone (as the fixtures binary and the replays call it) starts
+/// no run for a request with no pair (a) or no strategy (b). After a failed run, such a request
+/// logs no `run_started`, sets no run in flight and keeps the run's error; once the selection is
+/// made again, the request starts a run and clears the error (D2's clear).
+#[test]
+fn update_starts_no_run_for_a_request_with_no_strategy_or_no_pair() {
+    let mut k = Clauses::default();
+    for unset in [Unset::Pair, Unset::Strategy] {
+        let (mut c, log) = logged_lab();
+        for msg in [req(), engine_error()] {
+            update(&mut c, msg);
+        }
+        let error = c.lab_state.last_run_error.clone();
+        assert!(
+            error.is_some() && !c.lab_run_inflight,
+            "HARNESS: {unset:?}: the failed run left its error and no run in flight"
+        );
+        let select = unset.apply(&mut c);
+        update(&mut c, req());
+        let (started, finished) = (log.started_runs(), log.finished());
+        k.check(
+            !c.lab_run_inflight
+                && started == t_a_runs(1)
+                && finished == 1
+                && c.lab_state.last_run_error == error,
+            format!(
+                "{unset:?} unset, the request: in flight {}, run_started {started:?}, \
+                 run_finished {finished}, last_run_error {:?}; want false, the failed run's \
+                 only, 1, {error:?} (kept)",
+                c.lab_run_inflight, c.lab_state.last_run_error
+            ),
+        );
+        update(&mut c, select);
+        update(&mut c, req());
+        let started = log.started_runs();
+        k.check(
+            c.lab_run_inflight && started == t_a_runs(2) && c.lab_state.last_run_error.is_none(),
+            format!(
+                "{unset:?} selected again, the request: in flight {}, run_started {started:?}, \
+                 last_run_error {:?}; want true, two T_A runs, None (cleared)",
+                c.lab_run_inflight, c.lab_state.last_run_error
+            ),
+        );
+    }
+    k.assert(
+        "D3 (bug-log #300): update must start no run and clear nothing for a request with no \
+         strategy or no pair, and start one once both are selected",
+    );
 }
 
 // ── G: the binary's order ───────────────────────────────────────────────────────────
@@ -1072,12 +1257,90 @@ fn a_pair_clicked_and_a_run_requested_after_the_completion_runs_the_new_pair() {
     k.assert("G4 (bug-log #279): a run requested after the completion must run the pair on screen");
 }
 
+/// G5 — bug-log `#300`, the binary's order: a request with no pair (a) or no strategy (b) passes
+/// the door and starts nothing (no spawn, no `LabRun` activity, no `run_started`, no run in
+/// flight); once the selection is made again, the request runs, and its completion ends the
+/// activity and stores the run under T_A, as G1's.
+#[test]
+fn a_request_with_no_strategy_or_no_pair_starts_nothing_and_a_later_request_runs() {
+    let mut k = Clauses::default();
+    for unset in [Unset::Pair, Unset::Strategy] {
+        let mut g = Rig::new();
+        let select = unset.apply(&mut g.c);
+        g.step(req());
+        let (tape, started) = (g.tape.phases(), g.log.started_runs());
+        k.check(
+            g.spawned.is_empty()
+                && g.dropped == 0
+                && tape.is_empty()
+                && started.is_empty()
+                && !g.c.lab_run_inflight
+                && !g.act.is_active(),
+            format!(
+                "{unset:?} unset, the request: spawned {:?}, dropped {}, tape {tape:?}, \
+                 run_started {started:?}, in flight {}, activity held {}; want [], 0, [], [], \
+                 false, false",
+                g.spawned_symbols(),
+                g.dropped,
+                g.c.lab_run_inflight,
+                g.act.is_active()
+            ),
+        );
+        g.run(vec![select, req()]);
+        let (tape, started) = (g.tape.phases(), g.log.started_runs());
+        k.check(
+            g.spawned_symbols() == ["BTCUSDT"]
+                && g.spawned.first().is_some_and(|c| c.strategy_id == "v0.sma")
+                && g.dropped == 0
+                && tape == [(ActivityKind::LabRun, Ph::Start)]
+                && started == t_a_runs(1)
+                && g.c.lab_run_inflight
+                && g.act.is_active(),
+            format!(
+                "{unset:?} selected again, the request: spawned {:?} ({:?}), dropped {}, tape \
+                 {tape:?}, run_started {started:?}, in flight {}, activity held {}; want \
+                 [BTCUSDT] (v0.sma), 0, [(LabRun, Start)], one T_A run, true, true",
+                g.spawned_symbols(),
+                g.spawned
+                    .iter()
+                    .map(|c| c.strategy_id.as_str())
+                    .collect::<Vec<_>>(),
+                g.dropped,
+                g.c.lab_run_inflight,
+                g.act.is_active()
+            ),
+        );
+        g.step(ok(12, 2));
+        let (tape, finished) = (g.tape.phases(), g.log.finished());
+        k.check(
+            tape == [(ActivityKind::LabRun, Ph::Success)]
+                && finished == 1
+                && !g.c.lab_run_inflight
+                && last_tuple(&g.c) == Some(t_a())
+                && last_trades(&g.c) == Some(12)
+                && g.markers == [2],
+            format!(
+                "{unset:?}, after the completion: tape {tape:?}, run_finished {finished}, in \
+                 flight {}, last {:?} with {:?} trades, markers {:?}; want [(LabRun, Success)], \
+                 1, false, T_A with 12, [2]",
+                g.c.lab_run_inflight,
+                last_tuple(&g.c),
+                last_trades(&g.c),
+                g.markers
+            ),
+        );
+    }
+    k.assert(
+        "G5 (bug-log #300): a request with no strategy or no pair must start nothing in the \
+         binary's order, and the request after the selection must run",
+    );
+}
+
 // ── W1: the binary's door ──────────────────────────────────────────────────────────
 
-/// `src` blanked by `source_guard::code_only`, flattened whitespace-free with each byte tagged
-/// by its source line, and cut at its single `mod tests {` (`lab_run_mirror_keying.rs`'s
-/// `production_flat`, the `#224` W1 recipe).
-fn production_flat(src: &str, file: &str) -> (String, Vec<usize>) {
+/// `src` blanked by `source_guard::code_only` and flattened whitespace-free, each byte tagged
+/// by its source line (the `#224` W1 recipe).
+fn flatten(src: &str) -> (String, Vec<usize>) {
     let code = source_guard::code_only(src);
     let mut flat = String::new();
     let mut line_of: Vec<usize> = Vec::new();
@@ -1087,12 +1350,51 @@ fn production_flat(src: &str, file: &str) -> (String, Vec<usize>) {
             line_of.extend(std::iter::repeat_n(n + 1, ch.len_utf8()));
         }
     }
+    (flat, line_of)
+}
+
+/// The index in `flat` of the brace that closes the `{` at `open`, by depth (`None` when `open`
+/// is not a `{` or the block never closes).
+fn block_end(flat: &str, open: usize) -> Option<usize> {
+    if !flat.get(open..).is_some_and(|rest| rest.starts_with('{')) {
+        return None;
+    }
+    let mut depth = 0usize;
+    for (i, ch) in flat[open..].char_indices() {
+        match ch {
+            '{' => depth += 1,
+            '}' => {
+                depth -= 1;
+                if depth == 0 {
+                    return Some(open + i);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
+}
+
+/// [`flatten`]ed `src`, cut at its single `mod tests {` (`lab_run_mirror_keying.rs`'s
+/// `production_flat`). Everything after the cut is unchecked, so the tests module must be the
+/// file's last item: after its closing brace the flattened text must be empty
+/// (`session_log_replays_66_a4.rs` W1's tail HARNESS).
+fn production_flat(src: &str, file: &str) -> (String, Vec<usize>) {
+    let (mut flat, line_of) = flatten(src);
     let cuts: Vec<usize> = flat.match_indices("modtests{").map(|(i, _)| i).collect();
     assert_eq!(
         cuts.len(),
         1,
         "HARNESS: {file} must hold exactly one `mod tests {{`, at line(s) {:?}",
         cuts.iter().map(|&i| line_of[i]).collect::<Vec<_>>()
+    );
+    let close = block_end(&flat, cuts[0] + "modtests".len())
+        .unwrap_or_else(|| panic!("HARNESS: {file}'s `mod tests {{` never closes"));
+    assert!(
+        flat[close + 1..].is_empty(),
+        "HARNESS: {file} has code after its `mod tests` (from line {}); only the part before \
+         `mod tests {{` is checked, so the tests module must stay the file's last item",
+        line_of[close + 1]
     );
     flat.truncate(cuts[0]);
     (flat, line_of)
@@ -1190,5 +1492,168 @@ fn the_binary_drops_a_run_request_while_a_lab_run_is_in_flight_at_its_door() {
         "W1 (bug-log #279): cockpit_live.rs must drop a LabRunRequested while a Lab run is in \
          flight as update's first statement, through ui::lab::runner::\
          is_lab_run_request_while_in_flight, with no other early return before its observers",
+    );
+}
+
+// ── W2: every run decider reads `lab_run_config` ───────────────────────────────────
+
+/// The fixtures binary's spawn-free branch, flattened, up to its opening brace (W2).
+const FIXTURES_RUN_IF: &str = "ifletSome(run_cfg)=lab_run_cfg";
+
+/// W2 — bug-log `#300`: every run decider reads `lab_run_config` (`#190` wiring, the `#224` W1
+/// recipe), so with no run in flight a press is a run in all three or in none (while one is in
+/// flight the fixtures binary, which has no door, still completes a run `update` refused:
+/// `#279` decision 3).
+///
+/// - `state.rs` (cut at its `mod tests`, which must be its last item): `update`'s
+///   `LabRunRequested` arm opens with `if model.lab_run_inflight ||
+///   crate::lab::runner::lab_run_config(&model.lab_state).is_none() { return; }`, and that is
+///   the file's only `lab_run_config(`; no `r#`.
+/// - `cockpit_live.rs` (cut likewise): it builds `lab_run_cfg` with `lab_run_config` before
+///   `update`, reads it nowhere else, and spawns only under `else if let Some(run_cfg) =
+///   lab_run_cfg {`.
+/// - `cockpit.rs`, the fixtures binary (no `mod tests`: the whole file is production): it builds
+///   `lab_run_cfg` the same way, posts `LabRunCompleted(` exactly once, keeps no
+///   `lab_run_requested` flag and no `r#`; POS: that one `LabRunCompleted(` lies strictly inside
+///   the block opened by the `{` of `if let Some(run_cfg) = lab_run_cfg`, so no completion is
+///   posted for a request it built no run for; and SRC: inside that block both names of the
+///   summary come from the run it built (`strategy_id: run_cfg.` and `symbol: run_cfg.` once
+///   each), and nothing reads `lab_state` or falls back with `unwrap_or` (the `""` fallbacks it
+///   had). POS and SRC are not computed, so red, unless that `if let` and `LabRunCompleted(` each
+///   occur once and the block closes. SRC pins where the names come from, not how they are
+///   spelled: a `.clone()` of `run_cfg`'s field passes it (T300-P6), a `lab_state` read fails it
+///   (T300-P16).
+///
+/// Declared trade-offs: the counts are substring counts over comment- and literal-blanked code,
+/// so a future second reader of `lab_run_config(` in `state.rs` or `cockpit_live.rs` production
+/// raises a count in the same commit, deliberately (`#246` W2's precedent). The fixtures binary's
+/// `AppState` cannot be built in a test (ADR-0048 K3 #6), so its behaviour is pinned here at the
+/// source level only. A lexing slip can drop or add a match (a literal read as code, or code
+/// blanked as a literal); none of the three files holds `r#`, and the `r#` needles keep it so.
+#[test]
+fn every_run_decider_reads_lab_run_config() {
+    let mut k = Clauses::default();
+
+    let (state, state_lines) = production_flat(STATE_SRC, "state.rs");
+    k.absorb(
+        "state.rs",
+        needle_report(
+            &state,
+            &state_lines,
+            &[
+                (
+                    "Message::LabRunRequested=>{ifmodel.lab_run_inflight\
+                     ||crate::lab::runner::lab_run_config(&model.lab_state).is_none(){return;}",
+                    1,
+                ),
+                ("lab_run_config(", 1),
+                ("r#", 0),
+            ],
+        ),
+    );
+
+    let (live, live_lines) = production_flat(COCKPIT_LIVE_SRC, "cockpit_live.rs");
+    k.absorb(
+        "cockpit_live.rs",
+        needle_report(
+            &live,
+            &live_lines,
+            &[
+                (
+                    "letlab_run_cfg=iflab_run_requested{\
+                     ui::lab::runner::lab_run_config(&self.cockpit.lab_state)}else{None};",
+                    1,
+                ),
+                ("elseifletSome(run_cfg)=lab_run_cfg{", 1),
+                ("lab_run_config(", 1),
+            ],
+        ),
+    );
+
+    let (fixtures, fixtures_lines) = flatten(COCKPIT_SRC);
+    assert_eq!(
+        fixtures.matches("modtests{").count(),
+        0,
+        "HARNESS: cockpit.rs holds no `mod tests {{`, so the whole file is production"
+    );
+    k.absorb(
+        "cockpit.rs",
+        needle_report(
+            &fixtures,
+            &fixtures_lines,
+            &[
+                (
+                    "letlab_run_cfg=ifmatches!(msg,Message::LabRunRequested){\
+                     ui::lab::runner::lab_run_config(&self.cockpit.lab_state)}else{None};",
+                    1,
+                ),
+                ("ifletSome(run_cfg)=lab_run_cfg{", 1),
+                ("LabRunCompleted(", 1),
+                ("lab_run_requested", 0),
+                ("r#", 0),
+            ],
+        ),
+    );
+    let opens: Vec<usize> = fixtures
+        .match_indices(&format!("{FIXTURES_RUN_IF}{{"))
+        .map(|(i, _)| i + FIXTURES_RUN_IF.len())
+        .collect();
+    let completions: Vec<usize> = fixtures
+        .match_indices("LabRunCompleted(")
+        .map(|(i, _)| i)
+        .collect();
+    if let ([open], [done]) = (opens.as_slice(), completions.as_slice()) {
+        let end = block_end(&fixtures, *open);
+        let inside = end.is_some_and(|end| *open < *done && *done < end);
+        k.check(
+            inside,
+            format!(
+                "cockpit.rs: POS: the one `LabRunCompleted(` (line {}) lies inside the block of \
+                 `if let Some(run_cfg) = lab_run_cfg {{` (lines {} to {:?}): {inside}, want true",
+                fixtures_lines[*done],
+                fixtures_lines[*open],
+                end.map(|end| fixtures_lines[end])
+            ),
+        );
+        match end {
+            Some(end) => {
+                let block = &fixtures[*open..=end];
+                for (needle, want) in [
+                    ("strategy_id:run_cfg.", 1),
+                    ("symbol:run_cfg.", 1),
+                    ("lab_state", 0),
+                    ("unwrap_or", 0),
+                ] {
+                    let n = block.matches(needle).count();
+                    k.check(
+                        n == want,
+                        format!(
+                            "cockpit.rs: SRC: `{needle}` {n} time(s) inside the block (lines {} \
+                             to {}), want {want}",
+                            fixtures_lines[*open], fixtures_lines[end]
+                        ),
+                    );
+                }
+            }
+            None => k.check(
+                false,
+                "cockpit.rs: SRC not computed: the `if let` block never closes".to_string(),
+            ),
+        }
+    } else {
+        k.check(
+            false,
+            format!(
+                "cockpit.rs: POS not computed: `if let Some(run_cfg) = lab_run_cfg {{` {} time(s), \
+                 `LabRunCompleted(` {} time(s), want 1 and 1; SRC not computed",
+                opens.len(),
+                completions.len()
+            ),
+        );
+    }
+    k.assert(
+        "W2 (bug-log #300): update's LabRunRequested arm, cockpit_live's spawn branch and the \
+         fixtures cockpit's synthetic completion must each decide a run by \
+         ui::lab::runner::lab_run_config, the completion inside its if-let and named from its run",
     );
 }

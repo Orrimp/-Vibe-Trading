@@ -320,7 +320,7 @@ pub struct LabState {
     /// to the operator instead of disappearing silently.
     ///
     /// NOT cloned (`LabState::clone` sets to None) and NOT serialized.
-    /// Cleared on next `LabRunRequested` and on `LabRunCompleted(Ok)`.
+    /// Cleared by an accepted `LabRunRequested` and on `LabRunCompleted(Ok)`.
     pub last_run_error: Option<smol_str::SmolStr>,
 
     /// Operator-facing NOTICE from the most-recent run — a non-error, expected
@@ -328,8 +328,8 @@ pub struct LabState {
     /// in a neutral/muted style, NOT the red ⚠ error treatment. Mutually
     /// exclusive with `last_run_error` in practice (a run produces one or the
     /// other). Same carve-out as `last_run_error`: NOT cloned (`LabState::clone`
-    /// sets `None`) and NOT serialized (schema stays `version: 1`). Cleared on
-    /// `LabRunRequested`.
+    /// sets `None`) and NOT serialized (schema stays `version: 1`). Cleared by
+    /// an accepted `LabRunRequested`.
     ///
     /// lab-yahoo-empty-range-ux v0.1.0 — D-ER-3 (Q3=(a) / M-DEV.8).
     pub last_run_notice: Option<smol_str::SmolStr>,
@@ -338,7 +338,7 @@ pub struct LabState {
     /// `LabRunCompleted(Err(_))` carried `preload_notice::CANCELLED_TAG`.
     /// Drives `RunState::Cancelled` ("Cancelled — Run again") through
     /// `RunState::with_cancelled`; a Stop sets neither `last_run_error` nor
-    /// `last_run_notice`. Cleared on `LabRunRequested` and on any other
+    /// `last_run_notice`. Cleared by an accepted `LabRunRequested` and on any other
     /// completion. Same carve-out as `last_run_error`: NOT cloned
     /// (`LabState::clone` sets `false`) and NOT serialized (schema stays
     /// `version: 1`).

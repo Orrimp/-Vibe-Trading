@@ -218,8 +218,18 @@ impl Capture {
 fn lab_after(error: SmolStr, events: &[ActivityEvent]) -> (Cockpit, Arc<Capture>) {
     let capture = Arc::new(Capture::default());
     let mut cockpit = Cockpit::new();
+    cockpit.lab_state.strategy = Some(trading_core::StrategyId::new("v0.sma"));
+    cockpit.lab_state.pair = Some((
+        trading_core::Venue::Binance,
+        trading_core::Symbol::new("BTCUSDT"),
+    ));
     cockpit.session_log = Some(Arc::clone(&capture) as Arc<dyn SessionSink>);
     update(&mut cockpit, Message::LabRunRequested);
+    assert!(
+        cockpit.lab_run_inflight,
+        "HARNESS: the request starts a run (bug-log #300; else the completion's clear of \
+         lab_run_inflight passes vacuously)"
+    );
     for ev in events {
         update(&mut cockpit, Message::ActivityEventReceived(ev.clone()));
     }

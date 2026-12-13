@@ -1037,9 +1037,12 @@ async fn sample_corpus_without_bars_is_a_failure_not_a_skip() {
 /// Variant 7 — empty selection: cold-start `strategy = None`, `pair = None`.
 ///
 /// What it pins, through the production `ui::state::update`: `LabRunRequested`
-/// sets `lab_run_inflight` even with nothing selected (a pure flag), and
-/// `LabRunCompleted` clears it. With the selection empty, the `apply_wrapper`
-/// COPY builds no tuple, so `last_run_report` stays `None`.
+/// with nothing selected starts no run (bug-log `#300`): no binary builds one
+/// (`runner::lab_run_config` is `None`), and `lab_run_inflight` stays false.
+/// With the selection empty, the `apply_wrapper` COPY builds no tuple, so
+/// `last_run_report` stays `None`. Since bug-log `#300` no binary posts a
+/// completion for this request (the fixtures `cockpit` did until then); the
+/// test dispatches one by hand to pin that no-tuple half, not a live sequence.
 ///
 /// What it does NOT pin: the binary's gate. In `AppState::update`
 /// (`crates/ui/src/bin/cockpit_live.rs`) the run config is built only from a
@@ -1063,22 +1066,23 @@ fn smoke_empty_selection_lifecycle_flags() {
         "cold-start cockpit must have strategy=None"
     );
 
-    // state::update sets the inflight flag regardless of the selection; only
-    // the binary-side gate (not linked here) decides whether the engine runs.
+    // state::update starts no run with nothing selected (bug-log #300): the
+    // binaries build none (`lab_run_config` is `None`), so nothing would clear it.
     ui::state::update(&mut cockpit, Message::LabRunRequested);
     assert!(
-        cockpit.lab_run_inflight,
-        "state::update sets lab_run_inflight regardless (binary gate prevents engine call)"
+        !cockpit.lab_run_inflight,
+        "a request with nothing selected must start no run (bug-log #300)"
     );
 
     // No LabRunCompleted has been dispatched, so nothing has rotated yet.
     assert!(
         cockpit.lab_state.last_run_report.is_none(),
-        "last_run_report must remain None when gate prevents engine call"
+        "last_run_report must remain None: a request with nothing selected starts no run"
     );
 
-    // Dispatch LabRunCompleted(Ok(_)) by hand: `last_run_report` stays None
-    // because the apply_wrapper copy builds no tuple when strategy+pair are unset.
+    // Dispatch LabRunCompleted(Ok(_)) by hand (no binary posts one for this
+    // request since bug-log #300): `last_run_report` stays None because the
+    // apply_wrapper copy builds no tuple when strategy+pair are unset.
     let dummy_summary = RunSummary {
         strategy_id: smol_str::SmolStr::new(""),
         symbol: smol_str::SmolStr::new(""),
@@ -1098,9 +1102,5 @@ fn smoke_empty_selection_lifecycle_flags() {
     assert!(
         cockpit.lab_state.last_run_report.is_none(),
         "last_run_report must remain None when selection was empty"
-    );
-    assert!(
-        !cockpit.lab_run_inflight,
-        "lab_run_inflight must be false after LabRunCompleted"
     );
 }

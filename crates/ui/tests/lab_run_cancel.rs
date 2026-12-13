@@ -14,11 +14,11 @@
 //! `LabRunStopRequested` on a `Cockpit::default()`, whose `lab_run_inflight`
 //! is already `false`, and asserted it stayed `false`: an arm that CLEARED the
 //! flag passed too. Since Wave E3 the test first arms a run through the
-//! production `update` (`LabRunRequested` sets `lab_run_inflight = true`,
-//! `LabRunProgress` stores bar 200), asserts both preconditions, and only then
-//! dispatches Stop: the flag must stay `true` and the progress must stay
-//! `Some(200)` (the Stop arm is documented as "pure state is unchanged
-//! (inflight stays true until LabRunCompleted arrives)").
+//! production `update` (`LabRunRequested`, with a strategy and a pair selected,
+//! sets `lab_run_inflight = true`, `LabRunProgress` stores bar 200), asserts both
+//! preconditions, and only then dispatches Stop: the flag must stay `true` and
+//! the progress must stay `Some(200)` (the Stop arm is documented as "pure state
+//! is unchanged (inflight stays true until LabRunCompleted arrives)").
 //!
 //! ## T-T4 falsification probe table (story 2-63 AC4)
 //!
@@ -44,6 +44,11 @@ fn lab_run_stop_requested_is_noop_on_model() {
     use ui::state::{Cockpit, Message};
 
     let mut model = Cockpit::default();
+    model.lab_state.strategy = Some(trading_core::StrategyId::new("v0.sma"));
+    model.lab_state.pair = Some((
+        trading_core::Venue::Binance,
+        trading_core::Symbol::new("BTCUSDT"),
+    ));
     ui::state::update(&mut model, Message::LabRunRequested);
     ui::state::update(
         &mut model,

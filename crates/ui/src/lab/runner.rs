@@ -15,8 +15,10 @@
 //! ```
 //!
 //! - At most one in-flight run at a time: `Cockpit::lab_run_inflight`, set by an accepted
-//!   `LabRunRequested` and cleared by its `LabRunCompleted`. A `LabRunRequested` while it is set
-//!   starts nothing ([`is_lab_run_request_while_in_flight`], bug-log `#279`).
+//!   `LabRunRequested` (no run in flight, and [`lab_run_config`] builds a run: bug-log `#300`)
+//!   and cleared by its `LabRunCompleted`. A `LabRunRequested` while it is set starts nothing
+//!   ([`is_lab_run_request_while_in_flight`], bug-log `#279`), nor does one with no strategy or
+//!   no pair.
 //! - Cancellation: the Stop button drops the run's `RunCancelHandle` (`LabState::run_cancel`),
 //!   which the engine sees at its next poll.
 //! - The iced thread is **never blocked** — the run lives on the side-thread
@@ -215,6 +217,13 @@ impl LabRunConfig {
 /// The run a Lab `Run` press dispatches (bug-log `#230`; was inline in `cockpit_live`'s
 /// `update`). `None` until a strategy and a pair are selected. The range is
 /// [`LabState::run_range`](crate::lab::state::LabState::run_range): what the range fields show.
+///
+/// The one definition of whether a press is a run (bug-log `#300`): `state::update`'s
+/// `LabRunRequested` arm starts no run when it is `None`, `cockpit_live` spawns only a run it
+/// built here, and the fixtures `cockpit` completes only such a run, so with no run in flight a
+/// request starts a run in all three or in none. While one is in flight `update` and
+/// `cockpit_live`'s door refuse every request, but the fixtures `cockpit` has no door (bug-log
+/// `#279`, decision 3) and still completes a run built here for it.
 #[must_use]
 pub fn lab_run_config(lab: &crate::lab::state::LabState) -> Option<LabRunConfig> {
     let (strategy, (venue, symbol)) = (lab.strategy.as_ref()?, lab.pair.as_ref()?);

@@ -1,6 +1,7 @@
 //! bug-log `#246` (ADR-0055 D10) — a Lab run's result is drawn only under the tuple it was
 //! requested for, at the rendered-PIXEL layer (AD-10); since bug-log `#279`, also after a second
-//! run request batched while the run is in flight (L8, L9).
+//! run request batched while the run is in flight (L8, L9); since bug-log `#300`, a run request
+//! with no pair draws nothing of a run (L10, with L11 its populated twin).
 //!
 //! ## What this file drives
 //!
@@ -13,8 +14,9 @@
 //! binary's `Task::done` through `AppState::update`). Since bug-log `#279` the binary first
 //! drops a `LabRunRequested` while a Lab run is in flight, through the production
 //! `ui::lab::runner::is_lab_run_request_while_in_flight` as its `update`'s first statement, and
-//! `step` does too; only DP and DB send such a request. The test calls no clock: `observe`'s
-//! clock is `OffsetDateTime::UNIX_EPOCH`, and no frame draws `generated_at`.
+//! `step` does too; only DP and DB send such a request. NR sends one with no pair, which
+//! `step`'s door admits and `update` refuses (bug-log `#300`). The test calls no clock:
+//! `observe`'s clock is `OffsetDateTime::UNIX_EPOCH`, and no frame draws `generated_at`.
 //!
 //! [`lab`]: `test_support::charts_screen_cockpit()`, `Screen::Lab`, strategy `v0.sma`, pair
 //! Binance `BTCUSDT` (`selected_symbol` the same), `set_range(Preset(H1_2024))`, the source the
@@ -51,6 +53,9 @@
 //! | RP | `lab()` + Requested + Completed(Ok(S without a position curve)) | EA's position strip; R and RP differ in the summary's position curve only |
 //! | DP | `lab()` + Requested + `LabSelectPair(ETH)` + Requested + Completed(Ok(S)) (bug-log `#279`: the second request, in flight, is dropped at the door) | = EP (as MP) |
 //! | DB | `lab()` + Requested + `LabSelectPair(ETH)` + Requested + `LabSelectPair(BTC)` + Completed(Ok(S)) | = R (as B) |
+//! | EN | `lab_without_pair()`: `lab()` with `lab_state.pair = None` (strategy v0.sma; `selected_symbol` stays BTCUSDT, so the chart draws BTCUSDT's bars) | the no-pair idle reference: "Select pair & strategy" (disabled), Tune… |
+//! | NR | EN + Requested (bug-log `#300`: `step`'s door admits it, `update` refuses it) | = EN |
+//! | RQ | `lab()` + Requested | in flight: "Running…", Stop, the spinner at phase 0 (bug-log `#303`), the indeterminate bar, no Tune… |
 //!
 //! ## The bands
 //!
@@ -109,6 +114,14 @@
 //! | BODY differing px, R vs RD and B vs R | 0 and 0 | — |
 //! | PRICE_AXIS differing px, R vs EA / RN vs EA (fix round, 2026-11-30) | 1470 / 0 | [`PRICE_AXIS_DIFF_FLOOR`] 735 |
 //! | POSITION differing px, R vs EA / RP vs EA (fix round) | 2908 / 0 | [`POSITION_DIFF_FLOOR`] 1454 |
+//! | RUN foreground, EN (2026-12-13, bug-log `#300`; HEAD `56682e53`'s src and the fix alike) | 468 | [`NO_PAIR_RUN_INK_FLOOR`] 234 |
+//! | RUN differing px, RQ vs EA (the in-flight row; HEAD's src and the fix alike) | 5017 | [`INFLIGHT_RUN_DIFF_FLOOR`] 2508 |
+//! | RUN `ACCENT`, EN / RQ (HEAD's src and the fix alike) | 0 / 0 | — (L10 (b) holds EN's below [`IDLE_ACCENT_FLOOR`]) |
+//! | BODY differing px, NR vs EN: HEAD's src / the fix | 4731 (all in RUN: the in-flight row, the bug) / 0 | — |
+//!
+//! EN against EA: BODY 8039 px, RUN 5464 and the other 2575 in the pair chips row (KPI, CHART
+//! and POSITION 0), so EN's layout is EA's outside the chips and the Run row. Under the fix the
+//! EN and NR PNGs are byte-identical, and every other frame is byte-identical to HEAD's src.
 //!
 //! ## Tests
 //!
@@ -123,6 +136,8 @@
 //! | L7 `a_run_completed_under_its_own_tuple_draws_its_fills` | BODY(R) = BODY(RD), 0 px (the chart draws exactly S's 2 triangles), and BODY(R0) ≠ BODY(RD) (≥ [`FILLS_DIFF_FLOOR`]: the detector) |
 //! | L8 `a_second_run_request_after_a_mid_run_pair_change_leaves_the_run_undrawn` | bug-log `#279`, the negative control: BODY(DP) = BODY(EP), 0 px |
 //! | L9 `a_second_run_request_after_a_mid_run_pair_change_draws_the_run_when_its_pair_comes_back` | bug-log `#279`, the populated state: BODY(DB) = BODY(R), 0 px |
+//! | L10 `a_run_request_with_no_pair_draws_the_disabled_run_button_not_running_and_stop` | bug-log `#300`, HARNESS on the fixture `lab_without_pair()`: (a) scope (`#188`), EN's BODY foreground ≥ [`BODY_INK_FLOOR`] and its Run row's ≥ [`NO_PAIR_RUN_INK_FLOOR`]; (b) the disabled button, EN's Run-row `ACCENT` < [`IDLE_ACCENT_FLOOR`], which L6 holds EA's at or above; (c) the negative control, BODY(NR) = BODY(EN), 0 px |
+//! | L11 `a_run_request_with_a_pair_redraws_the_run_row` | bug-log `#300`, L10's populated twin and the detector: RUN differing px(RQ, EA) ≥ [`INFLIGHT_RUN_DIFF_FLOOR`] |
 //! | `measure` (`#[ignore]`) | prints what the bands and floors were read from, and writes the PNGs |
 //!
 //! **Pairs (`#161`).** R/MS and R/MP differ in one message and expect populated against
@@ -134,16 +149,23 @@
 //! (`LabSelectPair(BTC)` before the completion) and expect EP-equal against R-equal. Range and
 //! source changes are pinned at the event layer only (`lab_run_mirror_keying.rs` M4, M5). L8 and
 //! L9 add no band or floor: L1 measures R against EA and L6 the bands, and under the fix DP's
-//! cockpit is MP's and DB's is B's, which L3 and L4 hold at 0 px.
+//! cockpit is MP's and DB's is B's, which L3 and L4 hold at 0 px. In the pair-selected dimension
+//! (bug-log `#300`), the same request changes BODY by 0 px without a pair (EN → NR, L10 (c)) and
+//! the Run row by at least [`INFLIGHT_RUN_DIFF_FLOOR`] px with one (EA → RQ, L11); and L10 (b)
+//! and L6 hold EN's and EA's Run-row `ACCENT` on either side of [`IDLE_ACCENT_FLOOR`], EN and EA
+//! differing in the pair only. The no-strategy case is pinned at the event layer only
+//! (`lab_run_request_guard.rs` D3 (b), G5 (b)): a refused request takes one `return` whichever
+//! selection is missing, so its drawn outcome cannot depend on which.
 //!
 //! The T-T4 probes (T246-P1..P19, H1..H3) and their measured red sets are recorded in bug-log
 //! `#246`; those of L8 and L9 (T279-P1, P2, P11, H2-H4) in `lab_run_request_guard.rs` and
-//! bug-log `#279`.
+//! bug-log `#279`; those of L10 and L11 (T300-P1, P3, P8, P15, H3, H4) in
+//! `lab_run_request_guard.rs` and bug-log `#300`.
 //!
 //! ## macOS gate (ADR-0057 § D2)
 //!
 //! Real-renderer pixel assertions are macOS-canonical. `scripts/ci_test_target_counts.py`
-//! declares this target at 10 on macOS (9 tests + the ignored `measure`, which `--list`
+//! declares this target at 12 on macOS (11 tests + the ignored `measure`, which `--list`
 //! includes) and 0 on Windows.
 //!
 //! PNGs: set `UI_DUMP_PNG` to a directory (else the OS temp dir is used):
@@ -224,6 +246,12 @@ const CHART_ACCENT_FLOOR: u64 = 430;
 /// L6: EA's Run-row `ACCENT` (the enabled "Run"): 1531 measured, halved (`lab_stop_render.rs`'s
 /// 765).
 const IDLE_ACCENT_FLOOR: u64 = 765;
+/// L10: EN's Run-row foreground (the disabled "Select pair & strategy" label and the Tune
+/// button's): 468 measured, halved.
+const NO_PAIR_RUN_INK_FLOOR: u64 = 234;
+/// L11: RQ's Run row differs from EA's by at least this many px (the in-flight row): 5017
+/// measured, halved.
+const INFLIGHT_RUN_DIFF_FLOOR: u64 = 2508;
 
 /// A frame (module doc).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -244,6 +272,9 @@ enum Frame {
     Rp,
     Dp,
     Db,
+    En,
+    Nr,
+    Rq,
 }
 
 impl Frame {
@@ -254,7 +285,7 @@ impl Frame {
             _ => BTC_LAYOUT,
         }
     }
-    const ALL: [Frame; 16] = [
+    const ALL: [Frame; 19] = [
         Frame::Ea,
         Frame::R,
         Frame::Rd,
@@ -271,6 +302,9 @@ impl Frame {
         Frame::Rp,
         Frame::Dp,
         Frame::Db,
+        Frame::En,
+        Frame::Nr,
+        Frame::Rq,
     ];
     fn name(self) -> &'static str {
         match self {
@@ -290,6 +324,9 @@ impl Frame {
             Frame::Rp => "rp",
             Frame::Dp => "dp",
             Frame::Db => "db",
+            Frame::En => "en",
+            Frame::Nr => "nr",
+            Frame::Rq => "rq",
         }
     }
 }
@@ -390,6 +427,14 @@ fn lab() -> Cockpit {
     c
 }
 
+/// [`lab`] with no pair (EN, NR; bug-log `#300`): strategy v0.sma; `selected_symbol` stays
+/// BTCUSDT, so the chart draws BTCUSDT's bars. The Run button is disabled.
+fn lab_without_pair() -> Cockpit {
+    let mut c = lab();
+    c.lab_state.pair = None;
+    c
+}
+
 /// One message in the binary's order (module doc): the bug-log `#279` door first, then
 /// `observe`, then `update`; a returned markers message is fed back.
 fn step(c: &mut Cockpit, m: &mut LabRunMirror, msg: Message) {
@@ -461,8 +506,14 @@ fn build(frame: Frame) -> Cockpit {
         Frame::Rp => vec![req(), done(s_no_position())],
         Frame::Dp => vec![req(), to_eth(), req(), done(s(2))],
         Frame::Db => vec![req(), to_eth(), req(), to_btc(), done(s(2))],
+        Frame::En => vec![],
+        Frame::Nr => vec![req()],
+        Frame::Rq => vec![req()],
     };
-    let mut c = lab();
+    let mut c = match frame {
+        Frame::En | Frame::Nr => lab_without_pair(),
+        _ => lab(),
+    };
     let mut m = LabRunMirror::default();
     for msg in msgs {
         step(&mut c, &mut m, msg);
@@ -913,6 +964,73 @@ fn a_second_run_request_after_a_mid_run_pair_change_draws_the_run_when_its_pair_
     );
 }
 
+/// L10 — bug-log `#300`: a run request with no pair draws the disabled Run button, not
+/// "Running…" and Stop. (a) Scope (`#188`): EN's BODY and Run row hold ink. (b) The disabled
+/// button, two-sided with L6 (`#161`): EN's Run row holds less `ACCENT` than
+/// [`IDLE_ACCENT_FLOOR`], which L6 holds EA's (a pair selected) at or above, so the enabled
+/// Run's fill is drawn with a pair and not without one. (c) The negative control and the fix's
+/// claim: BODY(NR) = BODY(EN), 0 px (`step`'s door admits the request, `update` refuses it).
+#[test]
+fn a_run_request_with_no_pair_draws_the_disabled_run_button_not_running_and_stop() {
+    harness();
+    let fixture = lab_without_pair();
+    assert!(
+        fixture.lab_state.pair.is_none()
+            && fixture.lab_state.strategy == Some(StrategyId::new("v0.sma"))
+            && !fixture.lab_run_inflight,
+        "HARNESS: the no-pair Lab has strategy v0.sma, no pair and no run in flight"
+    );
+    let (en, nr) = (render(Frame::En), render(Frame::Nr));
+    let (body_fg, run_fg, run_accent) = (
+        foreground(&en, BODY),
+        foreground(&en, RUN),
+        accent(&en, RUN),
+    );
+    assert_clauses(
+        "L10 (bug-log #300): a run request with no pair must leave the Lab drawing the disabled \
+         Run button",
+        &[
+            (
+                body_fg >= BODY_INK_FLOOR,
+                format!("BODY foreground(EN) = {body_fg} >= {BODY_INK_FLOOR}"),
+            ),
+            (
+                run_fg >= NO_PAIR_RUN_INK_FLOOR,
+                format!(
+                    "RUN foreground(EN) = {run_fg} >= {NO_PAIR_RUN_INK_FLOOR} (the disabled label \
+                     and the Tune button)"
+                ),
+            ),
+            (
+                run_accent < IDLE_ACCENT_FLOOR,
+                format!(
+                    "RUN ACCENT(EN) = {run_accent} < {IDLE_ACCENT_FLOOR} (no enabled Run fill; L6 \
+                     holds EA's at or above it)"
+                ),
+            ),
+            body_equal_clause(("NR", &nr), ("EN", &en), BTC_LAYOUT),
+        ],
+    );
+}
+
+/// L11 — bug-log `#300`, L10's populated twin and the detector: a run request with a pair
+/// redraws the Run row (RQ against EA, at least [`INFLIGHT_RUN_DIFF_FLOOR`] px).
+#[test]
+fn a_run_request_with_a_pair_redraws_the_run_row() {
+    harness();
+    let (ea, rq) = (render(Frame::Ea), render(Frame::Rq));
+    let diff = differing(&rq, &ea, RUN);
+    assert_clauses(
+        "L11 (bug-log #300): a run request with a pair must redraw the Run row",
+        &[(
+            diff >= INFLIGHT_RUN_DIFF_FLOOR,
+            format!(
+                "RUN differing px(RQ, EA) = {diff} >= {INFLIGHT_RUN_DIFF_FLOOR} (the in-flight row)"
+            ),
+        )],
+    );
+}
+
 /// Prints what the bands and floors were read from, and writes every frame's PNG.
 #[test]
 #[ignore = "measurement: run by hand to re-derive the bands and floors (ADR-0092)"]
@@ -946,6 +1064,10 @@ fn measure() {
         (Frame::Rp, Frame::Ea),
         (Frame::Dp, Frame::Ep),
         (Frame::Db, Frame::R),
+        (Frame::En, Frame::Ea),
+        (Frame::Nr, Frame::En),
+        (Frame::Rq, Frame::Ea),
+        (Frame::Rq, Frame::En),
     ] {
         let (x, y) = (get(a), get(b));
         let layout = b.layout();
@@ -966,12 +1088,13 @@ fn measure() {
     for (f, rgba) in &frames {
         let layout = f.layout();
         eprintln!(
-            "{}: KPI down={} fg={}; RUN accent={}; CHART accent={} rightmost-accent={:?}; BODY \
-             fg={}",
+            "{}: KPI down={} fg={}; RUN accent={} fg={}; CHART accent={} rightmost-accent={:?}; \
+             BODY fg={}",
             f.name(),
             down(rgba, layout.kpi),
             foreground(rgba, layout.kpi),
             accent(rgba, RUN),
+            foreground(rgba, RUN),
             accent(rgba, layout.chart),
             rightmost_accent_column(rgba, layout.chart),
             foreground(rgba, BODY),

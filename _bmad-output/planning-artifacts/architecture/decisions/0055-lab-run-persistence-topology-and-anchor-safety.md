@@ -5,7 +5,7 @@ status: accepted
 date: 2026-06-12
 supersedes: none
 superseded-by: none
-updated: 2026-12-12
+updated: 2026-12-13
 ---
 
 # ADR-0055: Lab run persistence topology & anchor-safety
@@ -708,7 +708,9 @@ the chart's markers for any stored run.
   outcome lines (an error with "Retry", a no-data note, "Cancelled — Run again") are not keyed
   (bug-log `#274`); the chart's markers are keyed to no tuple (`#275`); a run's SMA windows are
   not part of its tuple (`#276`). The in-flight frame and the cold path are unchanged by D10 and
-  are not pinned by its tests.
+  are not pinned by its tests. *(2026-12-13, bug-log `#300`: `lab_run_mirror_render` L11 now
+  tells the in-flight Run row from EA's, and L10 shows that a refused request draws none of it;
+  the cold path is still unpinned.)*
 - **One run at a time is a premise, not a guard.** `LabRunMirror` holds one tuple, and a second
   `LabRunRequested` before a completion overwrites it. The binary builds a run for every
   `LabRunRequested` with no in-flight check (the bake-off has one), and iced applies a whole batch
@@ -724,6 +726,12 @@ the chart's markers for any stored run.
   from an accepted request to its completion, a Stop included). So no second run is built,
   spawned or started, and `LabRunMirror` keeps the in-flight run's tuple. `state::update`'s arm
   ignores it too. D10.1 is qualified above; D10.2-D10.5 unchanged.)*
+  *(2026-12-13, bug-log `#300`: an accepted request is one with no Lab run in flight for which
+  `ui::lab::runner::lab_run_config` builds a run, the one definition read by `state::update`'s
+  arm, `cockpit_live`'s spawn branch and the fixtures `cockpit`'s synthetic completion. A request
+  with no strategy or no pair starts nothing: `LabRunMirror` captures no tuple (as before), no
+  `LabRun` activity starts, `lab_run_inflight` stays false and the last run's outcome is kept.
+  D10.1-D10.5 unchanged.)*
 
 **Enforced by.**
 
@@ -731,11 +739,13 @@ the chart's markers for any stored run.
   D10.1's wiring (W1: the call's position, the markers return's position, nothing of the old store
   left) and D10.3's readers and one definition (W2) at the source level.
 - `cargo test -p ui --test lab_run_mirror_render` (macOS, AD-10): D10.3-D10.5 at the pixel layer
-  (L1-L9; L8, L9: a batched second request does not re-key the run).
+  (L1-L11; L8, L9: a batched second request does not re-key the run; L10, L11: a request with no
+  pair draws the Lab unchanged, one with a pair redraws the Run row).
 - `cargo test -p ui --test lab_run_request_guard`: the guard at the event layer (U1, U2, D1, D2,
   G1-G4), the premise through the Lab view in iced_test's Simulator (B1, B2), and the binary's
   door at the source level by position, as `update`'s only early return before its observers
-  (W1).
+  (W1); a request no run can be built for starts nothing and clears nothing (D3, G5), and every
+  run decider reads `lab_run_config`, the fixtures binary's completion by position (W2).
 - D10.1's committed range: `lab_custom_range_render` F6 (probe T246-P14).
 
 The probes and their measured red sets are in bug-log `#246`. D1-D9 unchanged; anchor-neutral,
@@ -743,6 +753,13 @@ The probes and their measured red sets are in bug-log `#246`. D1-D9 unchanged; a
 
 ## Changelog
 
+- 2026-12-13 (orchestrator, bug-log `#300` fix): **an accepted request is one a run can be built
+  for.** `state::update`'s `LabRunRequested` arm returns early when
+  `ui::lab::runner::lab_run_config` builds no run (no strategy or no pair), as `cockpit_live`'s
+  spawn branch already did. The fixtures `cockpit` builds the run the same way and completes only
+  a run it built. Pinned by `lab_run_request_guard.rs` D3, G5, W2 (11 → 14) and
+  `lab_run_mirror_render.rs` L10, L11 (10 → 12). No other decision changes; no ADR added.
+  Anchor-neutral, 119/119.
 - 2026-12-12 (orchestrator, bug-log `#279` fix): **D10's one-run premise is a guard; D10.1's
   'once per message' is qualified.** `cockpit_live`'s `update` drops a `LabRunRequested` while a
   Lab run is in flight as its first statement, through
