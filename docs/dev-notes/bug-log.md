@@ -15327,9 +15327,27 @@ After the batch, the 21 changed files were `cmp`-equal to their saved final copi
 
 ### `#276` — a Lab run's SMA windows are not part of its tuple: editing the fast or slow window, during or after a run, leaves the KPI strip and curve of the run of the old windows drawn under the editor's new ones, and the cold path cannot tell a tuned run's report from a default one
 
-**Status**: **`open`** 2026-11-30. Found by the `#246` design pass (its sibling 3), re-read at HEAD `110a9927` by the `#246` fix session. Not changed by the `#246` fix: its tuple is the same four fields (`LabState::tuple()`), so a run is drawn while its strategy, pair, committed range and source are on screen, whatever its windows were. Anchor-impacting: **no**. Paper/sim only. Severity: low (an SMA run's numbers drawn beside windows they were not computed with).
+**Status**: **`fixed` 2026-12-14 — `89a78989fc24`** (a Lab run's SMA windows are part of its tuple. `LabTuple` gains `sma: Option<SmaWindows>`, the windows the run reads: `LabState::sma_windows()`, the committed `sma_fast_len`/`sma_slow_len` with each `None` resolved to 20/50. That one definition keys the run (`LabState::tuple()`), and `lab::runner::lab_run_config` sends it, so the run reads exactly what its key holds. A strategy whose run reads no windows holds `None`: `SmaWindows::read_by` is the engine's own `strategy_dir_slug` test against `v0.sma`'s, true for the five aliases of its SMA arm (and for the dir slug `v0-paper-sma`, which no arm dispatches and the Lab never selects). The editor commits by the Custom range's draft rule (`state::sma_window_after`, ADR-0105 D3): an empty field resets, text that parses commits, other text keeps the committed window. Neither arm clears a mirror. So an edit that changes the windows hides the run's KPIs, curve, "Re-run", outcome and fills, and the windows coming back draw them again. A mid-run edit stores the run under the windows it ran, and its fills, dispatched because its selection is on screen (`LabTuple::same_selection`), stay hidden behind `#275`'s run-id gate until then. The delta badge pairs two runs of one selection, so an SMA A/B is a pair. The editor is drawn for every strategy `read_by` names. ADR-0055 D9 gains criterion 5: a tuple with windows answers only a report whose `signal:` states them, and a report stating none ran the defaults. `EquityCache` walks the roots at most once per selection between clears, so only the first window edit after a run walks them. Pinned at the event layer by `tests/lab_run_mirror_keying.rs` S1-S8, at the source layer by its W8-W10, at the pixel layer by `tests/lab_run_mirror_render.rs` L27-L33 (AD-10, macOS), by `tests/lab_run_engine.rs` E1 (the engine's writer and the Lab's reader) and by the lib tests U1-U6. ADR-0055 amended (D10.10), no new ADR).
 
-Every claim below is tagged. **MEASURED** = read off the tree at HEAD `110a9927` (line numbers are HEAD's); **REASONED** = inferred, not run. Nothing was built or run for this entry.
+History:
+- **Filed** **`open`** 2026-11-30 by the `#246` design pass (its sibling 3), and re-read at HEAD `110a9927` by the `#246` fix session. Pre-existing; anchor-impacting: **no**; paper/sim only; severity low as filed. The filing paragraphs are kept below as filed, from "The code" to "Fix (proposed; its own change)", with HEAD `110a9927`'s line numbers.
+- **Designed** 2026-12-14 at HEAD `411ee499` (`bug-designs/276.md`, session scratch). No cargo was run: the production hunks were applied to scratch copies by a script asserting each old text's count, `rustfmt --check` ran on them, and a Python port of the source guards counted the needles.
+  - Two verifier lenses (correctness C1-C10, test quality Q1-Q14) returned 24 findings, all accepted (`## VERDICT sound=true`). The largest:
+    - Round 1's mid-run residual regressed HEAD: a run whose windows were edited mid-run dispatched no fills at its completion, so the windows coming back drew it without the fills HEAD drew (C2: dispatch on the selection, D10.9's gate hiding them).
+    - Each committing keystroke would walk both report roots on the iced thread (C5: one walk per selection).
+    - A bad keystroke reset the window to the default, so S1 pinned the symptom (C6: the draft rule).
+    - The editor was drawn for `v0.sma` only, while a Compare press opens `sma_crossover` (C4: folded in as bug 5).
+    - L30's `BELOW_RUN == 0` was false, because the badge shifts rows (C1, Q1), and the render harness held subject facts (Q2: collected clauses).
+  - Option A (widen the key) was taken over B (an SMA edit as a tuple writer that clears both mirrors). B loses a result at each intermediate digit, ends the A/B the editor was built for, and still draws a mid-run result and the newest cold report under the new windows.
+  - The siblings were renumbered `#342`-`#345` after `#335` filed `#340` and `#341`. Round 1's editor sibling is folded in.
+- **Fixed** 2026-12-14 on HEAD `bb34e917`, the `#335` docs commit, after `#335` (`99b750a16341`) had landed on the design's base. Of this fix's paths, only the decisions README changed between `411ee499` and HEAD (`#335`'s Changelog bullet and its chained `updated:` marker), so every `crates/` hunk applied as designed, and the README's new marker chains `#335`'s.
+- **Review round** 2026-12-14, the orchestrator: no blocker. Two should-fix doc errors (R1, R2) and five nits (R3-R7), all decided and applied as prose and comment edits, with no behaviour change; `#346` and `#347` filed. The orchestrator's gates, its full ui suite (one failure outside `#276`, `#347`) and its probe O1 are in § Review round.
+
+Every claim below is tagged.
+- **MEASURED** = read or grepped off the tree, or produced by a run in the fix session. The trees: the filing's HEAD `110a9927`; the fix session's HEAD `bb34e917` with the 28 paths applied, with line numbers the final tree's unless stated "HEAD". Runs: macOS, Darwin 25.6.0, 2026-12-14; `SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk`; targeted runs with `TRADING_SESSION_LOG=0` and both XDG homes in scratch; the full suite with the session log on and both XDG homes in scratch; every cargo run alone.
+- **REASONED** = inferred, not run.
+
+The filing's own tag line read: nothing was built or run for it.
 
 **The code** (MEASURED, read).
 - `LabTuple` (`crates/ui/src/lab/equity_loader.rs:157-163`) holds the strategy, symbol, range and source, no parameters.
@@ -15339,6 +15357,235 @@ Every claim below is tagged. **MEASURED** = read off the tree at HEAD `110a9927`
 **What the operator sees** (REASONED from the code). Run `v0.sma` with the default windows, then type `10` into the fast field: the KPI strip, the curve and "Re-run" still show the 20/50 run under a 10/50 editor. Run it with 10/50, then restart: the cold path redraws the newest report of the four-field tuple, which can be either run's. During a run the edit is the same, and the run's result lands under the new windows.
 
 **Fix (proposed; its own change).** Make the windows part of what a run is keyed to: either add them to `LabTuple` (a cache-key and report-match change, ADR-0055 D9) or treat an SMA edit as a tuple change that clears both mirrors, and decide what the cold path matches. Pin: an event-layer pair (an SMA edit after a completed run against none) through `last_run_on_screen()`.
+
+**Step 0** (MEASURED at `bb34e917`, before the first edit; logs in `bug-designs/276-drafts/final/gate-logs/step0/`).
+- The repository: HEAD `bb34e917`, two commits ahead of `origin/main` (`411ee499`, the design's base). The highest bug-log entry was `#341`, so the design's siblings are `#342`-`#345`; the review round filed `#346` and `#347`. Another session held `trace.toml`, `sprint-status.yaml` and the 6-13 story dirty, and none of them is touched here.
+- The 19 files the fix or a probe edits and the design holds a HEAD copy of (the 13 `src` files, `crates/backtest/src/engine.rs`, and five test files) were byte-equal to `git show HEAD:<path>`, and none was dirty. `git diff --stat 411ee499 HEAD` over `crates/`, the counts script, the render guide and the decisions directory listed the decisions README only. The design's 47 production hunks, each asserting its old text's count, applied to HEAD's copies with exit 0.
+- Baselines:
+  - `target/debug/deps` 95,571 entries, `target/debug/incremental` 34 G, 48 GiB free;
+  - anchors `ANCHORS PASS  (119 / 119)   [declared 119 · floor 119]`;
+  - on HEAD, `lab_run_mirror_keying` listed 46 tests, `lab_run_mirror_render` 27 and `lab_run_engine` 2.
+- The defect, re-read on HEAD (the design's `411ee499` line numbers hold, since no `crates/` file changed):
+  - `LabTuple` (`equity_loader.rs:153-163`) holds four fields, and `LabState::tuple()` builds it from them;
+  - `LabSetSmaFast`/`LabSetSmaSlow` set `sma_*_len = parse_sma_window(&s)` and clear no mirror, so `1`, `abc`, `600` and `""` all reset to the default;
+  - `lab_run_config` sends the raw fields (`runner.rs:271-272`);
+  - every reader compares the four-field tuple: the mirror's capture and dispatch, `last_run_on_screen`, `last_run_tuple`, the overlay's hot path, the cache key, the badge;
+  - `report_matches` reads no `signal:`;
+  - the editor gate is `s.0.as_str() == "v0.sma"`.
+
+**Root cause.** A run has five inputs the operator can change: strategy, pair, range, source and the SMA windows. ADR-0055 D10 keyed the result, the outcome (D10.8) and the fills (D10.9) to `LabState::tuple()`, which held the first four. The windows reached the engine through `lab_run_config` but not the key, so every gate that asks "is this run's input on screen?" answered yes across a window change. The cold path had the same blind spot one layer down: D9 matched a report by strategy, coin, range and source, and nothing read the windows each report states. The editor's gate was a third copy of "which strategies read the windows", and it disagreed with the engine.
+
+**Fix (landed in `89a78989fc24`).** The design (`bug-designs/276.md`, round 2) implemented as written (see Deviations).
+- `crates/ui/src/lab/equity_loader.rs`:
+  - **`SmaWindows { fast, slow }`**: `DEFAULT` (20/50); `read_by(strategy)` = `strategy_dir_slug(strategy) == strategy_dir_slug("v0.sma")`, through the engine's own map, so it is true for the five aliases of the engine's SMA dispatch arm (W8 pins the two lists together) and for the dir slug `v0-paper-sma` itself, which `strategy_dir_slug` returns unchanged (`other => other`), no arm dispatches and the Lab never selects; `keyed(strategy, fast, slow)` resolves each `None` to the default for a strategy `read_by` names and is `None` otherwise; `from_signal` reads the one format the engine writes, `sma_crossover(fast=F, slow=S)`.
+  - **`LabTuple::sma`**, and `LabTuple::new` takes it as a required sixth argument (C9), so no caller keys the defaults by omission. `selection()` returns the tuple with `sma: None` through an exhaustive destructure, and `same_selection()` compares selections.
+  - **D9 criterion 5** (`sma_windows_match`): a tuple with `Some(w)` answers only a report whose `signal:` states `w`; a report whose `signal:` states none ran the defaults.
+  - **`EquityCache::walks`**, a `HashMap<LabTuple, Walk>` keyed by the selection: a tuple that misses `by_tuple` reuses its selection's walk and filters the candidates by windows in memory (`resolve_walk`, `walk_roots`), so a committing keystroke of a selection already walked walks no directory. `clear()` empties both maps, and every `LabRunCompleted` calls it (`#208`), so the roots are walked at most once per selection between clears: the first committing keystroke after a run walks both roots, synchronously in `view` (HEAD walked nothing on that edit, which moved no tuple). `resolve_walk` then reads the report it picks, and the next candidates of its source tier when that one does not read.
+- `crates/ui/src/lab/state.rs`: `LabState::sma_windows()`, `SmaWindows::keyed` over the committed lengths, the one definition `tuple()` keys by. The field docs of `sma_fast_len`, `sma_fast_input`, `last_run_report` and `prev_run_report` say what the windows now do.
+- `crates/ui/src/lab/runner.rs`: `lab_run_config` sends `lab.sma_windows()` explicitly, so the run reads exactly what its key holds. The engine's output is unchanged: it applied the same 20/50 default.
+- `crates/ui/src/state.rs`: `sma_window_after(text, committed)`, the Custom range's draft rule (ADR-0105 D3): `""` resets, text that `parse_sma_window` accepts commits, any other text keeps the committed window. Both SMA arms commit through it and clear no mirror. The `chart_markers` and `LabRunMarkersLoaded` docs name the selection.
+- `crates/ui/src/lab/run_mirror.rs`: `store_result` returns the run's fills as `LabRunMarkersLoaded` when its **selection** is on screen (C2). A run completed under other windows of its selection holds the slot under its id, hidden by D10.9's gate until its windows come back. That replaces the slot as HEAD's four-field comparison did in the same sequence (`#338`'s shared slot, unchanged).
+- `crates/ui/src/screens/lab.rs`: the badge pairs on `same_selection` (C8: a run stored off screen by a mid-run edit pairs with the next run of its selection); the editor is drawn when `SmaWindows::read_by` (C4).
+- The rest: `lab/mod.rs` re-exports `SmaWindows`; `test_support.rs` gains `lab_report_with_sma_signal` and its seeded tuple's windows; the `LabTuple` literals in `bin/cockpit_live.rs` (two `#[cfg(test)]` sites) and `fixtures.rs`; the docs in `strings.rs`, `widgets/mod.rs` and `widgets/run_delta_badge.rs` say "selection".
+- Production `src` is +369 / -65 lines over 13 files, the design's figure. No engine, binary production code, session schema or `LabState` field changes.
+- Eight more test files only follow the API (C7): the `#264` copies of `lab_run_config` in `cockpit_live_lab_run_smoke.rs`, `lab_run_integration.rs` and `lab_run_real_engine.rs` call `ls.sma_windows()`; `lab_binance_persist_compare.rs`, `lab_buy_sell_overlay_render.rs`, `lab_custom_range_render.rs`, `lab_run_request_guard.rs` and `live_equity_render.rs` pass the sixth argument as literals (20/50 for an SMA strategy, `None` otherwise).
+
+**Operator-visible change** (REASONED from the code; the pixel half MEASURED below).
+- Run `v0.sma`, then type `10` into the fast field: the KPI strip shows dashes, the button reads "Run", and the triangles, the Buys/Sells figures, the position strip and the volume bars are gone. Clear the field and they come back. Type `20` instead and nothing changes, since 20 is the window in force.
+- While typing `25`, the `2` commits a window (2 is valid); `1` on the way to `10`, `abc` and `600` commit nothing.
+- An edit during a run: the run completes hidden, with "Run" and dashes under the new windows, and the windows coming back draw it with its fills.
+- After a restart, the default windows draw the default run's curve, not the newest tuned one; a tuple whose windows no report states draws no curve.
+- An SMA A/B (run 20/50, type `10`, run again) draws the delta badge.
+- A Compare press on `sma_crossover`, or an Inspect of `v0.sma_cross_ls`, draws the SMA editor, holding the windows the run will use. No Lab chip names either id, so the editor stands beside a strategy nothing on screen names (`#346`).
+
+**Pins.**
+- `tests/lab_run_mirror_keying.rs` (46 → 57, both legs; event layer in the binary's order unless noted):
+  - **S1** an SMA edit after a completed run hides it (its trades, fills and "Re-run"; stored, not cleared) exactly when it changes the committed windows. Rows over `ran()` (20/50) and `ran_tuned()` (10/50): `10`, `400`, `20`, `1`, `abc`, `600`, `""`, each row's windows declared from its input.
+  - **S2** the windows coming back redraw the run, the middle step asserted hidden and stored.
+  - **S3** a mid-run edit stores the run under the windows it was requested with and hides it, and dispatches its fills (its selection is on screen), tagged and hidden until the windows come back. Partner: a mid-run range change dispatches nothing.
+  - **S4** a failed run's error is keyed to its windows: hidden after a mid-run edit, drawn when they come back. Partner: no edit, drawn.
+  - **S5** an edit hides a run only of a strategy whose run reads the windows: `v0.sma`, `sma_crossover`, `v0.sma_cross_ls` and a Compare press on `sma_crossover` against `v0.5.macd`, `pairs_mr_h1` and `v1.momentum`, which key and send none.
+  - **S6** Run sends the engine the windows the key holds (`lab_run_config` against `tuple()`), over eight typed sequences.
+  - **S7** an SMA A/B pairs: two runs of one selection and two tuples. **S8** a run stored off screen by a mid-run edit pairs with the next run of its selection.
+  - **W8** (source) the engine arm that reads the windows is the one `read_by` names: its alias list equals `v0.sma`'s dir's, and it is the engine's only reader of `cfg.sma_fast_len`/`cfg.sma_slow_len`.
+  - **W9** (source) `tuple()` and `lab_run_config` read `LabState::sma_windows()`, and `lab_run_config` reads neither raw field.
+  - **W10** (source) the view pairs on `same_selection` and gates the editor on `read_by`; each SMA arm goes through `sma_window_after`; the mirror dispatches on the selection.
+  - **F6** keeps its `"400"` row as a distinct-tuple re-run and adds a `"50"` row (Q3); its tuple check is a collected clause, not HARNESS. **M9**'s clause is `!same_selection`.
+- `tests/lab_run_mirror_render.rs` (27 → 34 on macOS, AD-10; frames and floors below): L27-L33.
+- `--lib`: **U1** `from_signal` reads only the engine's format (the writer's `format!` copied); **U2** the restart scenario (an older 20/50 report and a newer 10/50 one: the default resolves the older, 10/50 the newer, 30/50 neither; a legacy report without `signal:` answers the default only; a `v0.5.macd` control); **U3** `selection` drops the windows and keeps every other field; **U4** `read_by` is true for the five aliases and false for every other Lab chip and three other ids (the dir slug `v0-paper-sma`, also true, is not checked), and `keyed` resolves the defaults; **U5** one walk per selection, in seven steps (a report written after the walk is not seen by a new window until `clear()`, the `#208` rule); **U6** `sma_window_after`'s eight rows.
+- `tests/lab_run_engine.rs` (2 → 3, both legs): **E1**, two real `v0.sma` runs at 20/50 and 10/50 into their own roots, read back 2×2 with one `EquityCache` per root: each resolves its own run under its windows and `NoReport` under the other's. HARNESS: each report's `signal:` states its windows.
+
+**Pairs (`#161`).** Each windows dimension has a pair whose outcomes differ: the edit that changes the windows against the one that keeps them (S1 `10` vs `20`; L27 RW vs RK); the edit against its return (S1 vs S2; L27 vs L28); a mid-run edit against a mid-run edit undone before completion (L29 MW vs MB); an SMA strategy against one that reads no windows (S5; L32 XT vs XQ); a draft keystroke against an empty field (S1 `1` vs `""`; L33 WD vs WZ); a report that states the windows against one that does not (U2; L31 CT vs CW); a run of the same selection against one of another selection (S7 vs M9).
+
+**AD-10 pixel proof** (`tests/lab_run_mirror_render.rs`). 22 new frames (`Frame::ALL` 48 → 70), all from `lab_no_markers()` and `program_from_build`, rendered at 1600×900 by `iced_test`. The cold frames CR, CD, CT and CW read a root that is a fresh `tempfile` directory under `CARGO_TARGET_TMPDIR`, deleted on drop (C10, Q10), holding `lab_report_with_sma_signal` fixtures. HARNESS holds only bug-independent facts (the typed text, the slots); the subject facts are collected clauses (Q2).
+- The frames, in brief: WE (idle under 10/50, the reference); RW (a run, then `10`, the entry's scenario); WK and RK (`20` typed before and after a run); WB (RW then `""`); WZ (`10`, a run, then `""`); WJ and WD (a draft `1`); MW, MB, MR (mid-run edits); WW, AB, AO, WR (the A/B and the badge); CR, CD, CT, CW (the cold reports); XC, XT, XQ (the editor).
+- The tests: L27 RW = WE and RK = WK, the detector RUN/BELOW_RUN px(RK, RW); L28 WB = RZ; L29 MW = WE, MB = RZ, MR = RZ, the MW and MR slots holding the run's 2 fills under its id; L30 AB = WW and AO = WW, the detector RUN px(AB, WR); L31 BELOW_RUN px(CR, ZA), CD = CR, BELOW_RUN px(CT, CD), CW = WE, and the overlay's report per frame; L32 BODY px(XT, XC) and XQ = ZS; L33 WD = WJ and WZ = ZA.
+
+**Measured** (`cargo test -p ui --test lab_run_mirror_render -- --ignored --exact measure --nocapture` with `UI_DUMP_PNG` set; HEAD's src with the red-first tests, then the fix; logs `gate-logs/step0/measure-head.log`, `gate-logs/fix/measure-fix.log`). Floors are the fix's values halved.
+
+| pair (band) | HEAD's src | fix | floor |
+|---|---|---|---|
+| RW vs WE, MW vs WE, WZ vs ZA (BODY) | 130,673 each (RUN 2,088, KPI 53,130, CHART 61,791, POSITION 2,908, rest 10,756) | 0 | — |
+| RK vs RW (RUN / BELOW_RUN) | 0 / 0 (BODY 111, the editor's text alone) | 2,088 / 128,585 | 1,044 / 64,292 |
+| AB vs WR (RUN) | 1,231 | 1,231 | 615 |
+| CR vs ZA (BELOW_RUN) | 17,477 | 17,477 | 8,738 |
+| CT vs CD (BELOW_RUN) | 0 (CD draws the newer tuned report; CD vs CR 5,330) | 5,330 | 2,665 |
+| CW vs WE (BODY) | 17,477 (the 20/50 curve under 10/50) | 0 | — |
+| XT vs XC (BODY) | 0 (no editor under `sma_crossover`) | 518 (the editor reads `10`) | 259 |
+| WE vs ZA (BODY) | 518, RUN 0, BELOW_RUN 0 | the same | — |
+
+- PNG `cmp`, HEAD's src against the fix: the 48 frames before WE are byte-identical, and so are 15 of the 22 new ones. RW, MW, WZ, CD, CW, XC and XT differ. Under the fix RW, MW, CW and XT are byte-identical to WE; WZ and XC to ZA; CD to CR; MB, MR and WB to RZ; AB and AO to WW; RK to WK; WD to WJ; XQ to ZS. Under HEAD's src RW and MW draw WR, WZ draws RZ, and XT draws XC.
+- The 51 measure lines the file printed before `#276` are identical between HEAD's src and the fix.
+
+**The frames read** (the PNGs, read as images; copies under `bug-designs/276-drafts/final/png-head/` and `png-fix/`, `lab_run_mirror_246_<frame>.png`). Every frame shows the BTCUSDT chip, Synthetic and `2024 H1`.
+- **RW.** HEAD: the fast field reads `10`, and the button reads "Re-run" beside Return 3.20%, Max DD -8.00%, Final equity 103,200.00 USDT, Buys 8, Sells 4, "+4,000.00 USDT (1 trades)", a filled position strip and two volume bars: the 20/50 run under a 10/50 editor, the entry. Fix: the same field, "Run", eight dashes, "0.00 USDT (0 trades)", an empty position strip and no volume bars: WE.
+- **RK** (the control, `20` typed after the run), fix: "Re-run" and the populated run, as WK.
+- **CD** (no field typed, a root with an older rising 20/50 report and a newer falling 10/50 one). HEAD: the overlay ends low, the falling tuned curve, under the default windows. Fix: it ends high, the rising default one, as CR.
+- **XT** (a Compare press on `sma_crossover` after `10` was typed). HEAD: no SMA editor in the strategy row, though the run would use 10/50. Fix: the editor reads `10` and `slow (default 50)`.
+- **What the frames cannot show.** The strategy chip row in these frames is the strategies panel's, which the fixture fills with one `pairs_mr_h1` row (`fixtures.rs:713`), not the selected strategy; no chip names `v0.sma` or `sma_crossover`. Under the fix XC is byte-identical to ZA, so the PNG cannot tell `sma_crossover` from `v0.sma`: L32's attribution of XT to `sma_crossover` rests on its HARNESS lines (the strategy each frame selected), not on the pixels.
+
+**Red first** (MEASURED 2026-12-14, on HEAD's src). The new test API (`SmaWindows`, `same_selection`, `t_w`) does not exist at HEAD, so only the clauses that name none of it ran: S1-S4's event clauses, L27-L33's pixel clauses with every floor at `u64::MAX`, and `measure`. The only `src` change was the design's `test_support.rs` helper hunk, which is test-only. Logs: `gate-logs/step0/keying-redfirst.log`, `render-redfirst.log`, `measure-head.log`.
+- Keying: 46 passed, 4 failed, S1-S4, at the declared clauses: S1's `ran()` `10`/`400` and `ran_tuned()` `""`/`20` rows; S2's middle clauses; S3 row 1 (on screen `Some(12)`, drawn 2); S4 the error drawn. S1's drawn rows, S3 rows 2-4 and S4's partner were green, as declared.
+- Render: 27 passed, 6 failed. L27 (RW vs WE 130,673 px, and its floors), L29 (MW vs WE), L31 (CD vs CR 5,330 px, CW vs WE 17,477 px, the overlay's reports), L32 (XT vs XC 0 px), L33 (WZ vs ZA) red at their declared clauses. L30 was red on its floor only: AB = WW is green at HEAD, as declared (the badge pairs four-field tuples, and AB's two runs had one). L28 was green, as declared: HEAD never hides the run, so WB = RZ.
+- `measure` as tabulated above.
+
+**Go green** (MEASURED). On the applied tree with every test written (`gate-logs/fix/touched2.log`), one `cargo test -p ui --lib --bin cockpit_live` plus `--test` for the 11 touched targets, `--no-fail-fast`: exit 0. `--lib` 814 passed (U1-U6 among them); the `cockpit_live` bin 2; `cockpit_live_lab_run_smoke` 7; `lab_binance_persist_compare` 2; `lab_buy_sell_overlay_render` 10; `lab_custom_range_render` 10 + 1 ignored; `lab_run_engine` 3; `lab_run_integration` 2; `lab_run_mirror_keying` 57; `lab_run_mirror_render` 33 + 1 ignored (`measure`); `lab_run_real_engine` 3; `lab_run_request_guard` 25; `live_equity_render` 31.
+
+**Probes** (MEASURED 2026-12-14; two batches, each declared in `bug-designs/276-drafts/final/PROBES_DECLARED.md` before it ran; logs in `gate-logs/probes/`).
+- **Method.** One exact-once old → new edit per probe on the fixed tree with every test written: a Python `count == 1` assert on the live file, the file saved first with `shutil.copy2` (`cp -p`'s equivalent) and restored the same way in a `finally`, then `cmp`-checked and touched. Each probe ran its row's targets in one `cargo test -p ui … --no-fail-fast`, `TRADING_SESSION_LOG=0`, both XDG homes in scratch, serially: batch 1 (19 probes) 291 s, batch 2 (2) 28 s. The old texts are the design's (`count_probes.py`, round 2), plus H1, counted 1 in the render file after it was written (Q14). After P8 and after P9, `git diff --quiet HEAD -- crates/backtest` held. After each batch, all 28 changed paths matched their saved sha256 and `crates/backtest` was clean.
+- **Result.** 21 probes. 20 turned red exactly their declared tests; R0 turned red a declared superset, explained below. P2 and P7 are sizing probes; their full sets were measured, as declared. Batch 2 (P18, P19) was added after batch 1 left U3 and U6 reddened by no production edit (§ Deviations).
+
+| probe | mutation | declared red | observed red |
+|---|---|---|---|
+| T276-R0 | `tuple()` keys `SmaWindows::keyed(strategy, None, None)`: HEAD's key | S1-S8, F6, W9; L27, L29, L31, L33 | as declared, plus L30 and L32 at their windows-on-screen clauses only (their pixel clauses green); lib green |
+| T276-P1 | criterion 5 off | U2, U5; E1; L31 | as declared |
+| T276-P2 | a report stating no windows matches none (legacy fail-closed; sizing) | U2 plus a named minimum | 41: lib 37 (U2, the three named, 31 more `lab::equity_loader` tests and the two `#208` `state` tests), `lab_buy_sell_overlay_render` LR-209 and LR-212b, `live_equity_render`'s two `load_two_run_scene` users; L31 and `lab_binance_persist_compare` green, as declared |
+| T276-P3 | option B: the fast arm clears both mirrors | S1, S2, S3, S5; L27, L28, L29, L30, L33 | as declared |
+| T276-P4 | the badge pairs on strict equality | W10; L30 | as declared |
+| T276-P5 | Run reads the raw `sma_fast_len` | S5, S6, W9 | as declared |
+| T276-P6 | `read_by` is `== "v0.sma"` | U4; S5; L32 | as declared |
+| T276-P7 | `read_by` is true for every strategy (sizing) | at least U4; S5, S6; L32 | the minimum, plus `compare_cell_run_render` 1 and `lab_run_request_guard` 6 (each a non-SMA `sma: None` literal against `tuple()`); `lab_custom_range_render`, `live_equity_render`, `lab_buy_sell_overlay_render` green |
+| T276-P8 | the engine arm loses `"sma_cross_h1"` | W8 | as declared |
+| T276-P9 | the engine arm stops reading the windows | W8; E1 | as declared |
+| T276-P10 | `from_signal`'s prefix drifts from the writer | U1, U2, U5; E1; L31 | as declared |
+| T276-P11 | the key reads the editor text | S1, S6; L33 | as declared |
+| T276-P12 | `by_tuple` keyed by the selection | U2, U5 | as declared |
+| T276-P13 | criterion 5 skipped for DEFAULT | U2, U5; E1; L31 | as declared |
+| T276-P14 | one walk per window, not per selection | U5 | as declared |
+| T276-P15 | the dispatch compares the whole tuple (C2 reverted) | S3, W10; L29 | as declared |
+| T276-P16 | the fast arm resets on bad text (C6 reverted) | S1, S6, W10; L33 (U6 green) | as declared |
+| T276-P17 | the editor gate is `== "v0.sma"` (C4 reverted) | W10; L32 | as declared |
+| T276-H1 | WE types nothing (the render harness is live) | L27, L29, L31 at WE's HARNESS line | as declared: all three panicked at `HARNESS: we typed "10" …`, with no subject clause red |
+| T276-P18 | `same_selection` is strict equality (batch 2) | U3; S3, S7, S8; L29, L30 | as declared |
+| T276-P19 | `sma_window_after` resets on bad text (batch 2) | U6; S1, S6; L33 | as declared |
+
+- **R0's superset.** The design's R0 row predates Q2, which made the windows on screen a collected clause in every L-test (`windows_clauses`). That clause reads `LabState::tuple().sma`, which is R0's subject, so L30 and L32 go red there and nowhere else: AB = WW, AO = WW, the badge floor and XT vs XC stay green. Every other R0 clause matched the red first at HEAD: `RW`/`MW`/`WZ` against `WE`/`ZA` 130,673 px, `CW` vs `WE` 17,477 px, `CT` vs `CD` 0 px.
+- **Coverage.** Every new test is reddened by at least one production edit: S1 (R0, P3, P11, P16, P19), S2 (R0, P3), S3 (R0, P3, P15, P18), S4 (R0), S5 (R0, P3, P5, P6, P7), S6 (R0, P5, P7, P11, P16, P19), S7 and S8 (R0, P18), W8 (P8, P9), W9 (R0, P5), W10 (P4, P15, P16, P17); L27 (R0, P3), L28 (P3), L29 (R0, P3, P15, P18), L30 (P3, P4, P18), L31 (R0, P1, P10, P13), L32 (P6, P7, P17), L33 (R0, P3, P11, P16, P19); U1 (P10), U2 (P1, P2, P10, P12, P13), U3 (P18), U4 (P6, P7), U5 (P1, P10, P12, P13, P14), U6 (P19); E1 (P1, P9, P10, P13).
+
+**Gates** (MEASURED 2026-12-14, each gate alone and serially, on the final tree: after batch 1 for the list below, and again after batch 2's comment edits for the gates those edits reach; logs in `bug-designs/276-drafts/final/gate-logs/gates/`, `regate/` and `full/`). The review round's comment-only edits came after these; their proof is in § Review round.
+- **The tree.** Before and after the list, all 28 paths matched their saved sha256. After batch 2 three of them changed by comments and prose only (the two module docs' probe sentences, the render-guide bullet's wording), and the hashes were re-saved.
+- **fmt.** `cargo fmt -p ui -- --check` and `cargo fmt --all -- --check` (CI's): exit 0 each, no output. Re-run after batch 2: exit 0.
+- **clippy**:
+  - `cargo clippy -p ui --all-targets -- -D warnings`, after touching all 24 changed Rust files so that every one is re-linted: exit 0, one `Checking ui`, 0 warning or error lines. The same after batch 2.
+  - `cargo clippy -p ui --bin cockpit --features fixtures -- -D warnings`: exit 0, 0 warnings.
+- **The minimal build.** `cargo check -p ui --no-default-features --features fixtures --lib --bins`: exit 0, 0 warnings.
+- **The full ui suite, alone, on the final tree** (after batch 2), as CI's macOS step runs it: `ci_run_annotated.sh "ui-macos" cargo test -p ui --no-fail-fast`, the session log ON and both XDG homes in scratch. Exit 0 in 411 s; 140 result lines (the lib, 2 bins, 136 integration targets and the doc-tests), none not ok; 1839 passed, 0 failed, 49 ignored (the 1886 listed tests plus 2 doc-tests); 0 annotations.
+  - The `#259` check on that log and the scratch state home (`check_no_session_log_from_ui_tests.sh`): `PASS (bug-log #259): nothing under <scratch>/state after 140 ui test result line(s)`, fallback `crates/ui/.local/state` checked; `--self-test`: `SELF-TEST PASS`. The scratch state and config homes held 0 entries; 0 `*.snap.new`; no baseline or snapshot file changed.
+- **CI's macOS counts step**, as written: `ci_run_annotated.sh "ui-list-macos" cargo test -p ui --tests --no-fail-fast -- --list`, then `python3 scripts/ci_test_target_counts.py --os macos` on its log, then `--self-test`.
+  - `ci-test-target-counts: PASS (37/37 declared targets list exactly their declared count on macos)`, over 139 test binaries and 1886 tests.
+  - `lab_run_mirror_keying` 57, `lab_run_mirror_render` 34 (33 tests + `measure`), `lab_run_engine` 3.
+  - `SELF-TEST PASS`.
+- **The Windows leg's list, built here.** `ci_run_annotated.sh "ui-list-windows" cargo test -p ui --tests --features fixtures --no-fail-fast -- --list`, then `--os windows` on its log: 25 targets OK, `lab_run_mirror_keying` 57 and `lab_run_engine` 3 among them. The 12 violations are exactly the 12 targets whose two rows differ (11 `#![cfg(target_os = "macos")]` pixel targets and `bidi_paragraph_separators`), each listing its macOS count, as a macOS build must (`gate-logs/gates/counts-windows-analysis.txt`).
+- **`cargo test -p ui --test lab_run_mirror_render`, three times**: 33 passed, 1 ignored each. **`measure`, three times** with `UI_DUMP_PNG` in three directories: 70 PNGs each, byte-identical across the three runs and to the fix dump the floors were taken from, and the 70 pair lines identical. (The gate script's own comparison with that dump pointed at a directory that does not exist and counted 70 missing files as different; the re-check is `gate-logs/gates/png-recheck.txt`.)
+- **The repo's own checks**, each with its self-test:
+
+| check | result | self-test |
+|---|---|---|
+| `bash scripts/check_no_clocks_in_ui_tests.sh` | `CLOCKS PASS  (82 file(s) read [floor 60] …)` | `PASS (11/11 probes)` |
+| `python3 scripts/ci_ceilings_check.py` | `PASS — 1 job(s), 16 cargo step(s) [floor 16] …` | `PASS (44 fixtures)` |
+| `python3 scripts/spec_lint.py` | `spec-lint: PASS (0 violations)`, and again after batch 2 | all 9 `_self_test_*` functions ran |
+| `python3 scripts/feature_gated_targets_check.py` | `PASS (0 violations)` | `SELF-TEST PASS` |
+| `bash scripts/verify_anchors.sh` | `ANCHORS PASS  (119 / 119)   [declared 119 · floor 119]`, as at Step 0 | — |
+
+- **AD-18.**
+  - `python3 scripts/adr_registry_check.py --ci` (CI's mode, `#335`): `PASS — 104 ADR files, 104 Registry rows: (a) (c) (d) hold; … 157 commit(s) checked: 49 changed 76 ADR path(s), 3 ADR(s) added; (a) and (d) read at 50 commit(s) that touch the decisions directory; 0 waived`. It reads commits, so it covers HEAD, not this uncommitted tree; the staged mode below covers the tree. `--self-test`: `PASS (49 cases [floor 49] …)`.
+  - **On a scratch index** (a copy of the real index plus the 28 paths, with a scratch object directory whose alternate is the real one): `--pre-commit` exit 0, `(b) 1 staged ADR path(s), README staged`. Its negative control, ADR-0055 staged alone: exit 1, `(b) updated-not-bumped … README.md not staged in this commit`.
+  - **The tracked `.githooks/pre-commit` on that scratch index**: exit 0 in 27 s, 28 staged paths. It covers spec-lint, anchors 119/119, verdict-transcription, feature-gated, anchor-namespace-collapse, sha-mirror-census, the ADR check (staged), the secrets scan and its 12 probes, the clocks check and its 11 probes, the operator ledger, queue staleness, and the staged bug-log schema (`PASS — 153 entries gated (#189–#341)`).
+  - The real `.git/index` hash (`775bc22b59c49146`) was the same before and after.
+- **Again after batch 2 and the full suite** (`gate-logs/final/`): the 28 paths matched the re-saved hashes; `--pre-commit` on a fresh scratch index exit 0, the same PASS line; its negative control exit 1; the tracked hook exit 0 in 31 s, 28 staged paths; `.git/index` unchanged (`775bc22b59c49146`); anchors 119/119.
+- **The bug-log** (`gate-logs/asm/asm.log`, after the review round):
+  - `build_276.py` built the entry from `parts/` and the live filed block. With HEAD standing in for the SHA, `assemble_buglog.py` wrote the assembled copy with no flag, since the review round is filled.
+  - `bug_log_schema_check.py` on that copy: `PASS — 159 entries gated (#189–#347)`, a +346 / -2 diff against the live file.
+  - Each refusal probe exited 1 and wrote nothing: a non-hex SHA; a SHA naming no commit; a live highest entry of `#342`, and of `#340`; the filed paragraph reworded; a doubled `#277` heading; `#277` or `#338` already noted; a placeholder word in a sibling; `#343` missing, and `#347` missing; an unfilled SHA placeholder left in the entry; a note missing; a note of two paragraphs; the review-round placeholder put back; OUT = LIVE (the copy unchanged).
+  - The control wrote. The trigger scan found 0 hits over the 28 paths and the 13 drafts.
+- **`git status --short evidence vendor`**: empty; `git diff --quiet HEAD -- crates/backtest`: clean; no `crates/ui/tests/visual-baselines` or `snapshots` file changed.
+
+**Review round** (2026-12-14, the orchestrator; no blocker). This round changed no behaviour: its Rust edits are comment-only (MEASURED, below).
+- **Clean**, in the reviewer's list: the windows reach the key on every traced path; W9's single construction (`LabState::sma_windows`); `EquityCache` staleness (the walk ages with `by_tuple` and is cleared on every completion); the delta badge cannot pair a run with itself; every pixel identity in § AD-10 holds; the README `updated:` chain is byte-equal; the sampled line references hold; the scope is the Lab only.
+- **R1 (should-fix).** ADR-0055 (D9 criterion 5, D10.10) and `equity_loader.rs` (the module doc, `EquityCache`'s doc, `resolve_roots`' doc) said a window edit "walks no root" or "reads at most one report". That was false. `clear()` runs on every completion, so the first changing keystroke after a run walks both roots synchronously inside `view`; HEAD walked nothing on that edit, which moved no tuple. And `resolve_walk` reads further candidates when the top one does not materialize. All now say: at most one walk per selection between clears, and the first window edit after a run walks. So do this entry's Status line and § Fix.
+- **R2 (should-fix).** `#345` said its first half was new with `#276`'s draft rule. Wrong: at HEAD `1`, `abc` and `600` already stayed in the field while the run used 20/50, and the placeholder is hidden once the field holds text. `#345` is now marked pre-existing, and says `#276` changes only which window applies: the last committed one instead of the default.
+- **R3 (nit).** The windowed `signal:` line arrived with `5ac69f2a` (2026-04-19), not `b85f876a`, at which the windows were only in the Notes text. ADR-0055 D9 criterion 5 and `sma_windows_match`'s doc now cite `5ac69f2a`. They keep the conclusion with the reviewer's reasoning: reports from before `5ac69f2a` have no `id:` and answer nothing; every run before `c1cddbe2` was 20/50; and `run_with_strategy`'s bare `signal:` is reached only by the DVOL arm with `write_report=false`.
+- **R4 (nit).** `read_by("v0-paper-sma")` is true, because `strategy_dir_slug` falls through with `other => other`. The "exactly the five aliases" claims (this entry's § Fix and its U4 line, U4's doc) now say: the five aliases plus the dir slug itself, which no arm dispatches and the Lab never selects. `read_by`'s doc and ADR-0055 D10.10 say the same. No code change.
+- **R5 (nit).** Filed `#346`: the Lab chips omit `sma_crossover` and `v0.sma_cross_ls`, so a Compare press or an Inspect on one highlights no chip (pre-existing), and since `#276` the editor stands beside a strategy nothing on screen names. § The frames read now says the chip row is the fixture's strategies panel, not the selection, and that L32's attribution rests on its HARNESS lines, because XC is byte-identical to ZA.
+- **R6 (nit).** `#338`'s note now states the on-screen effect. HEAD drew the off-screen-windows run's fills under the wrong label; the fix removes the visible live-ledger fills and draws nothing until the windows return.
+- **R7 (nit).** The render floors are the measured values halved, the file's convention. Recorded here; nothing changed.
+- **The orchestrator's gates on the reviewed tree:**
+  - fmt; clippy `--all-targets`; the minimal build; the cockpit with `--features fixtures`;
+  - 23 targets plus `--lib` (814), all green;
+  - counts 37/37 and its self-test; the cockpit smoke, 0 panics; clocks and ceilings, each with its self-test; render ×3; spec_lint; `adr_registry_check --self-test` (49) and `--ci`, PASS; feature_gated; anchors 119/119;
+  - the operator's state directory unchanged; 0 evidence and 0 baseline changes.
+- **The orchestrator's full ui suite** (session log ON, XDG homes in scratch): 1838 passed, 1 FAILED, 49 ignored, over 140 result lines. The `#259` check PASS.
+  - The failure was `activity_tape_event_storm::activity_tape_handles_10k_event_burst_without_lag`: "FAIL delivery_rate: 0.2516 < 0.95 (received 2516 / 10000)", at load average 9.8-11.
+  - It passed 5/5 when run alone. #276 touches neither the test nor the agent crate. Filed as `#347`.
+- **The orchestrator's probe O1, `slow_not_keyed`** (declared before it ran). The mutation: `SmaWindows::keyed`'s `slow: slow.unwrap_or(Self::DEFAULT.slow),` becomes `slow: Self::DEFAULT.slow,`. This drops the committed slow window from both the key and the run; every probe above edits the fast path.
+  - Declared: at least U4, S1, S2 and S6, with S7 and F6 possible. Observed: exactly U4, S1, S2, S6, S7 and F6.
+  - S7 went red because run 2's tuple loses slow 400, so the last and previous runs are one tuple. F6 went red at its slow steps.
+  - Every render test stayed green, as declared. The file was restored byte-identical.
+- **This round's proof** (MEASURED 2026-12-14, serially; logs in `gate-logs/review/`).
+  - **Comment-only.** Against the orchestrator's snapshot of the reviewed tree: of the 24 `.rs` files only `equity_loader.rs` changed, by -14 / +29 lines, every one a `//` comment. Each of the 24 strips to the same code before and after, under `port.py`'s `code_only` and under a stricter strip that blanks comments only and keeps every literal. That strict strip was probed: a changed literal, and a `//` inside a literal, each make it differ where `code_only` does not, and a code change makes both differ.
+  - **The other paths.** ADR-0055 (R1, R3, R4) and the drafts (R2, R4-R7, `#346`, `#347`) changed as prose.
+  - **fmt and clippy.** `cargo fmt -p ui -- --check`: exit 0. `cargo clippy -p ui --all-targets -- -D warnings` with the changed file touched: exit 0, one `Checking ui`, 0 warnings.
+  - **Tests.** `cargo test -p ui --lib --test lab_run_mirror_keying --test lab_run_mirror_render --test lab_run_engine --no-fail-fast`: `--lib` 814 passed; keying 57; render 33 and 1 ignored; engine 3.
+  - **Repo checks.** spec_lint: PASS (0 violations). Anchors: 119/119. `evidence/`, `vendor/` and `crates/backtest` are clean.
+  - **AD-18 on a scratch index of the 28 paths.** `adr_registry_check --pre-commit`: PASS. ADR-0055 staged alone is refused. The tracked hook: exit 0 in 32 s. `.git/index` is unchanged (`775bc22b59c49146`).
+  - **The bug-log.** The schema on the assembled copy is in § Gates.
+- **The orchestrator's checks on the final tree** (MEASURED 2026-12-14). Against its snapshot, only `equity_loader.rs` differs, and all 43 changed lines are `//` comments. After pruning `target/debug/deps` (195,788 → 111,941 entries) and with no other cargo running, the full ui suite (session log ON, XDG homes in scratch) gave 1839 passed, 0 failed, 49 ignored over 140 result lines, exit 0, at load 7.2 to 12.9. The `#259` check passed, and the operator's session dir is unchanged. `activity_tape_handles_10k_event_burst_without_lag` passed this time; it still has its `#347` entry.
+
+**Deviations from the design, decided and recorded.**
+- **Two probes beyond the design, P18 and P19** (batch 2, declared before they ran). After batch 1, U3 and U6 were reddened by no production edit: P4 and P15 revert `same_selection`'s call sites and P16 the arm's call, but not the helpers. P18 makes `same_selection` strict and P19 makes `sma_window_after` reset on bad text; each turned red exactly its declared set. The two module docs' probe sentences name P1-P19.
+- **T276-R0 was declared at the design's set and observed at a superset**: L30 and L32 also go red at their windows-on-screen clauses (§ Probes). The design's R0 row predates Q2's collected clauses.
+- **Two type aliases** for clippy's `type_complexity`: `KeyedRow<'a>` at the scope of `lab::equity_loader`'s tests module (a local `type` tripped `items_after_statements`) and `WindowsRow` at file scope in the keying file. They are test-only.
+- **No decisions-README Changelog bullet.** That Changelog records registry-level changes (`#335`'s `--ci`, ADR-0079's file, invariant (d)). The D10.x amendments of `#274` (`0c379eaf`) and `#275` (`985bfad5`) changed only the `updated:` marker and row 0055, and so does this one. The marker chains: the new marker, then "Prior marker: " and HEAD's line 5 verbatim, a byte-equal suffix of the new line (50 markers, up from 49).
+- **The render-guide bullet is worded more narrowly than the design's**: the design's "a frame that types a window after a run draws none of them" is false for the window in force (RK types `20` and draws the run), so the bullet says "another window" and names RK.
+- **ADR-0055's `updated:` stays 2026-12-14**, `#274`'s landing date, which is this fix's too. The design's `<date>` is 2026-12-14 throughout.
+- **The design's S3 run order** (twelve targets, then `--lib`) was one `--no-fail-fast` run of the 11 touched targets, `--lib` and the `cockpit_live` bin, plus the full suite (§ Gates), which covers `compare_cell_run_render`.
+
+**Not done.**
+- **Filed, not fixed:**
+  - `#342` (the design's sibling 1): the session log's `RunStarted` record omits a run's SMA windows.
+  - `#343` (sibling 2): Compare shows a tuned Lab run as the strategy's cell with no windows, and its press opens the Lab on the Lab's windows (the `#326` analog).
+  - `#344` (sibling 3): the Lab report purge's quota (20 per scenario name) is shared across windows, so twenty tuned runs can purge the default run's report.
+  - `#345` (sibling 4, D10.10's residual): the field can show text that is not the window in force, and fast ≥ slow is not refused (pre-existing; review R2).
+  - `#346` (review R5): the Lab chips omit `sma_crossover` and `v0.sma_cross_ls`, so a Compare press on one highlights no chip, and the editor stands beside a strategy nothing on screen names.
+  - `#347` (the review's full suite): `activity_tape_handles_10k_event_burst_without_lag` fails under desktop load, outside `#276`.
+  - `#277` gains a dated note: its KPI-less cold curve now also follows an SMA A/B within one selection.
+  - `#338` gains a dated note: a completion under other windows of its selection replaces the slot as before, and its fills are now hidden until its windows return instead of drawn under the edited ones.
+- **Accepted residuals** (the design's risks; those that bear on the decision are recorded in ADR-0055 D10.10):
+  - **Only the last run is a mirror.** After an A/B, typing the first run's windows back draws its curve from disk and dashes for its KPIs (`#277`).
+  - **The walk ages with `by_tuple`.** A report written by another process between two `LabRunCompleted` is not seen by a new window of a walked selection. HEAD had the same for a walked tuple, and the Lab's own runs clear the cache (`#208`). U5 step 3 pins it as the observable form of "no walk per keystroke".
+  - **The slot in C2's sequence.** A run completed off screen under other windows replaces the ledger's untagged fills with its own, tagged and hidden. HEAD did the same in that sequence, and also drew them under the wrong windows (`#338`).
+  - **An unknown strategy id equal to `v0-paper-sma`.** `strategy_dir_slug` falls back to the verbatim id, so `read_by` is true for it. Over-keying is the safe direction.
+  - **Two 20/50 literals**: the engine's `unwrap_or` and `SmaWindows::DEFAULT`. The Lab now sends its windows explicitly, and E1 and U2 pin the two ends.
+- **Deliberately not edited:**
+  - `CHANGELOG.md`, `trace.toml` and the stories (house bug-fix commits touch none; `trace.toml`, `sprint-status.yaml` and the 6-13 story carry another session's uncommitted edits and are not staged);
+  - the engine and its report writer (`git diff --quiet HEAD -- crates/backtest` after every probe that edited it);
+  - the session log (`#342`), Compare (`#343`), the purge (`#344`), the chip list (`#346`) and the event-storm test (`#347`);
+  - `evidence/` and `vendor/`.
+- **What only CI can measure:**
+  - That `lab_run_mirror_keying` lists and passes 57 and `lab_run_engine` 3 on the Windows leg. No new item carries an OS cfg; E1 sits in `lab_run_engine`'s `#[cfg(feature = "live")] mod inner`, and `live` is a default ui feature on both legs. W8-W10 read their sources through the file's `flat` (`source_guard::code_only`, whitespace dropped), so a CRLF checkout flattens the same (REASONED; never run on Windows here). The Windows-shaped list built here is in § Gates.
+  - That `lab_run_mirror_render` lists 0 on Windows (its `#![cfg(target_os = "macos")]`) and 34 through the macOS leg's own `ui-list-macos` step. This was measured here through the same wrapper, not on the runner.
+  - That cargo sets `CARGO_TARGET_TMPDIR` on the macOS runner, as it did here for every render run.
+  - A red there writes an annotation; logs are 403.
 
 ### `#277` — the Lab's KPI strip has no cold path: after a restart, or any tuple change and back, the equity overlay redraws the tuple's persisted run from disk while the KPI strip shows dashes, although the report carries the KPIs
 
@@ -15354,6 +15601,8 @@ Every claim below is tagged. **MEASURED** = read off the tree at HEAD `110a9927`
 **What the operator sees** (REASONED from the code). Run `v0.sma` on BTCUSDT `2024 H1`, then click ETHUSDT and back to BTCUSDT (or restart the cockpit): the curve of that run is drawn again from its `lab-runs/` report, and all eight KPI cards show dashes. The report's Summary holds the KPIs (REASONED: the backtest report's summary table; not re-read for this entry).
 
 **Fix (proposed; its own change), or a ruling.** Either load the KPIs with the curve on the cold path (extend the cached series with the report's summary figures) and draw them under a "from disk" marker, or record that the KPI strip shows the current session's run only and say so on screen. Pin, if fixed: an AD-10 frame of a tuple with a persisted report and no in-memory run, against the same frame with no report.
+
+*(2026-12-14, bug-log `#276`: a Lab run's SMA windows are now part of its tuple (`LabTuple::sma`, ADR-0055 D10.10), so this also happens within one selection. After an SMA A/B (run `v0.sma` at 20/50, type `10` into the fast field, run again), clearing the field brings back the 20/50 tuple, whose run is no longer the mirror (`last_run_report` holds the 10/50 run, `prev_run_report` the 20/50 one, and only the last is drawn). The cold path draws the 20/50 run's curve from its `lab-runs/` report, D9 criterion 5 picking the report whose `signal:` states 20/50, and all eight KPI cards show dashes. A fix that loads the KPIs on the cold path covers this case too; one that keeps `prev_run_report` drawable under its own tuple would also cover it.)*
 
 ### `#278` — the Lab's pair and the chart's symbol can name different coins: the pair chip, Run, the session file and the run's on-screen gate read `lab_state.pair`, the chart's bars and markers read `selected_symbol`, and three writers set only one of the two
 
@@ -18117,6 +18366,8 @@ Every claim below is tagged. **MEASURED** = read off the `#275` fix tree (line n
 
 The split keeps `#275`'s variant, the gate method, its W6/W7 source guards and the step helpers. It moves `#246`'s M1/M6 raw-slot clauses to the run slot, and it makes `#328`'s proposed race guard unnecessary. Pin: the late-fetch order at the event layer (a completion, then a `ChartMarkersLoaded`: the run's fills still drawn), and an AD-10 frame of the same order against the completion alone.
 
+*(2026-12-14, bug-log `#276`: the mirror now dispatches a completed run's fills when its selection is on screen, whatever SMA windows it ran (`LabTuple::same_selection`, ADR-0055 D10.4 as amended by D10.10). So a run whose windows were edited while it ran also stores its fills in this one slot, tagged with its id, replacing the ledger's fills exactly as the four-field comparison did before in that sequence: the slot behaviour above is unchanged. What the screen shows does change. HEAD drew that run's fills under the edited windows, a label they were not computed with; the fix hides them (`chart_markers_on_screen`) until the run's windows come back, so the live ledger's fills the slot held are no longer drawn either, and the chart shows no fills in the meantime. The split proposed above would give that run's fills the run slot and keep the ledger's on screen.)*
+
 ### `#339` — four docs in `ui::state` claim work at `BarClose`: those of `chart_signals`, `ChartMarkersLoaded` and `ChartSignalsLoaded` say the binary refetches the chart's markers and signals "after `BarClose` for the active symbol", and `StrategiesRefreshed`'s says it is a refresh "at `BarClose`"; no binary does either, `cockpit_live` refetches the markers and signals on `SelectSymbol` and `LabSelectPair` only, and no production code sends `StrategiesRefreshed`
 
 **Status**: **`open`** 2026-12-14. Filed by the `#275` fix (its design's sibling 3, widened from one doc to three on the fix tree, and to four by its review round). Read on the `#275` fix tree (HEAD `4075e17a` plus the fix). Pre-existing. Anchor-impacting: **no**. Paper/sim only. Severity: low: the docs describe a refetch and a refresh that do not exist. No behaviour is wrong.
@@ -18172,3 +18423,97 @@ Every claim below is tagged. **MEASURED** = read or run; **REASONED** = inferred
 **Why it matters** (REASONED). The hook is the gate meant to stop an ADR without its row before the commit exists. A half-staged change passes it: `git add` of the ADR with an older README, or `git add -p` leaving the row's hunk out. Its PASS line then reports a row count the commit does not have. Before `#335` nothing caught the landed commit. Since then CI catches it after the push, when the only remedy is a waiver.
 
 **Fix (proposed; its own change).** In the staged mode, read the README and the numbered ADR files from the index (`git ls-files -s` plus `git cat-file --batch` on the blobs), not the disk. `--ci` keeps its working-tree read: in CI, tree and HEAD coincide. Pin it with a W2-shaped pair: a row on disk but not staged gives rc `1`, and the same row staged gives rc `0`. Add a probe that points the read back at the disk and turns the pair red. The self-test's c17 (the staged read follows the hook's `GIT_INDEX_FILE`) must cover the new reads too.
+
+### `#342` — the session log's `RunStarted` record omits a Lab run's SMA windows, so a log cannot tell a tuned run from a default one
+
+**Status**: **`open`** 2026-12-14. Filed by the `#276` fix (its design's sibling 1). Read on the `#276` fix tree (HEAD `bb34e917` plus the fix). Pre-existing: the record has held four fields since the session log was added; `#276` makes the windows part of a run's tuple but does not touch the log. Anchor-impacting: **no**. Paper/sim only. Severity: low.
+
+Every claim below is tagged. **MEASURED** = read off the `#276` fix tree (line numbers its); **REASONED** = inferred, not run. Nothing was built or run for this entry.
+
+**The code** (MEASURED, read).
+- `crates/ui/src/state.rs:3112-3130`: `lab_run_inputs` builds the `RunStarted` inputs map from `strategy`, `pair`, `range` and `source` only.
+- Since `#276` a run's tuple also holds its SMA windows (`LabTuple::sma`, `LabState::sma_windows`), and `lab_run_config` sends them to the engine (`crates/ui/src/lab/runner.rs:261`, `:274-275`).
+
+**What the operator sees** (REASONED from the code). Run `v0.sma` at 20/50, type `10` into the fast field and run again: the session log holds two `RunStarted` records with the same four inputs, so it cannot say which run was tuned, while the Lab keys and draws them apart.
+
+**Fix (proposed; its own change).** Add `sma_fast` and `sma_slow` to `lab_run_inputs` when `LabState::sma_windows()` is `Some`, from that call (not the raw fields, W9's one definition). Pin: a session-log test pair, a tuned run against a default one, each record's windows declared from the typed text; and a non-SMA run whose record holds neither.
+
+### `#343` — Compare shows a tuned Lab run as the strategy's cell with no windows, and its press opens the Lab on the Lab's current windows, not the report's
+
+**Status**: **`open`** 2026-12-14. Filed by the `#276` fix (its design's sibling 2). Read on the `#276` fix tree (HEAD `bb34e917` plus the fix). Pre-existing: Compare's key has never held a run's parameters; since `#276` draws the SMA editor on `sma_crossover`, the mismatch is visible after a press. The `#326` analog. Anchor-impacting: **no**. Paper/sim only. Severity: low.
+
+Every claim below is tagged. **MEASURED** = read off the `#276` fix tree (line numbers its); **REASONED** = inferred, not run. Nothing was built or run for this entry.
+
+**The code** (MEASURED, read).
+- `crates/ui/src/compare/cache.rs:384` and `:422`: the cache is a `BTreeMap<(SmolStr, Symbol, DateRange), CachedCell>`, keyed by strategy id, symbol and range, with no windows.
+- `:392-397`: production scans `lab-runs/` first, then `evidence/` (ADR-0055 D5), so a Lab run's report is a Compare candidate.
+- `:66-76`: `scenario_universe` accepts any scenario that starts with `btc`, `top10` or `pairs`, so a BTCUSDT Lab scenario name (`btcusdt-<range>-<arm>-<source>`, `crates/backtest/src/engine.rs:1073`) is read as a BTCUSDT cell.
+- The Lab's report match reads a report's `signal:` windows since `#276` (ADR-0055 D9 criterion 5); Compare's does not.
+
+**What the operator sees** (REASONED from the code). Run `v0.sma` on BTCUSDT at 10/50 in the Lab. Compare's `sma_crossover` cell can then show that run's numbers as the strategy's, with no windows on screen. A press on the cell opens the Lab on `sma_crossover` with whatever windows the Lab holds, so the Lab draws another report than the cell (or none).
+
+**Fix (proposed; its own change).** Either key Compare's cache by the report's `signal:` windows and name them in the cell, or skip tuned reports in Compare (cells show the default windows only, as their header says). A press then opens the Lab on the cell's windows. Pin: a Compare cache test pair (a default and a tuned report of one tuple) and an AD-10 frame of the press.
+
+### `#344` — the Lab report purge keeps 20 reports per scenario name across all SMA windows, so twenty tuned runs can purge the default run's report
+
+**Status**: **`open`** 2026-12-14. Filed by the `#276` fix (its design's sibling 3). Read on the `#276` fix tree (HEAD `bb34e917` plus the fix). Pre-existing: the purge's quota has been per scenario name since it was added; since `#276` the Lab's report match reads a report's windows (ADR-0055 D9 criterion 5), so which reports survive now decides what a tuple draws. Anchor-impacting: **no** (Lab reports are not anchored). Paper/sim only. Severity: low.
+
+Every claim below is tagged. **MEASURED** = read off the `#276` fix tree (line numbers its); **REASONED** = inferred, not run. Nothing was built or run for this entry.
+
+**The code** (MEASURED, read).
+- `crates/backtest/src/engine.rs:910-911`: `purge_old_lab_reports(reports_dir, scenario_name)` keeps the newest `KEEP_LAST_N = 20` reports of one scenario name.
+- `:1073`: `lab_scenario_name` is `<symbol>-<range>-<arm>-<source>`, with no windows.
+
+**What the operator sees** (REASONED from the code). Run `v0.sma` on BTCUSDT once at the default windows, then twenty times at other windows. The purge deletes the default run's report; after a restart the default tuple draws no curve (D9 criterion 5 finds no 20/50 report), though the operator never deleted it.
+
+**Fix (proposed; its own change).** Count the quota per scenario name and `signal:` windows (read from each report's frontmatter, as the Lab reads them), or add the windows to the Lab scenario name. Pin: an engine test that writes 21 tuned reports and one default report and asserts the default one survives, against a run of 21 default reports that purges the oldest.
+
+### `#345` — the SMA field can show text that is not the window in force, and a fast window at or above the slow one is not refused
+
+**Status**: **`open`** 2026-12-14. Filed by the `#276` fix (its design's sibling 4, the residual ADR-0055 D10.10 records). Read on the `#276` fix tree (HEAD `bb34e917` plus the fix). Pre-existing, both halves, since the editor was added (lab-polish-round-2 R2). At HEAD, `1`, `abc` or `600` already stayed in the field while the run used 20/50, and the field's default placeholder is hidden once it holds text; `#276`'s draft rule changes only which window applies to such text: the last committed one instead of the default. Anchor-impacting: **no**. Paper/sim only. Severity: low.
+
+Every claim below is tagged. **MEASURED** = read off the `#276` fix tree (line numbers its); **REASONED** = inferred, not run. Nothing was built or run for this entry.
+
+**The code** (MEASURED, read).
+- `crates/ui/src/state.rs:2868-2874`: `sma_window_after` keeps the committed window for text that does not parse as 2..=500 (`parse_sma_window`, `:2853-2860`), so `1`, `abc` or `600` leave the window in force unchanged while `sma_fast_input` holds the text.
+- `crates/ui/src/screens/lab.rs:406` and `:411`: the field draws `sma_fast_input` / `sma_slow_input`, with the defaults as placeholders; nothing on screen shows the committed window.
+- `crates/strategy/src/sma_crossover.rs:22`: `SmaCrossover::new(fast_len, slow_len)` accepts `fast_len >= slow_len`, a reversed crossover; no arm or runner refuses it.
+
+**What the operator sees** (REASONED from the code). After a 10/50 run, type `1` into the fast field: the field reads `1` and the Lab still draws and runs 10/50, with nothing to say so (at HEAD it ran 20/50, equally unsaid). Type `60` into the fast field with the slow window at 50: Run runs a 60/50 crossover, whose signal is inverted.
+
+**Fix (proposed; its own change).** Show the window in force beside each field (a muted "in force: 10" when the text is not a window), and refuse fast ≥ slow at the arm (keep the committed pair, as for a draft) with the field marked. Pin: an event-layer pair (a draft keystroke against a committing one, the window in force declared) and an AD-10 frame of the marked field.
+
+### `#346` — the Lab's strategy chips omit `sma_crossover` and `v0.sma_cross_ls`, so after a Compare press or an Inspect on one no chip is highlighted, and the SMA editor stands beside a strategy nothing on screen names
+
+**Status**: **`open`** 2026-12-14. Filed by the `#276` fix's review round (the orchestrator's R5). Read on the `#276` fix tree (HEAD `bb34e917` plus the fix). The missing highlight is pre-existing: the chip list has never held either id. The editor beside it is new with `#276`, which draws the editor for every alias of the engine's SMA arm. Anchor-impacting: **no**. Paper/sim only. Severity: low.
+
+Every claim below is tagged. **MEASURED** = read off the `#276` fix tree (line numbers its); **REASONED** = inferred, not run. Nothing was built or run for this entry.
+
+**The code** (MEASURED, read).
+- `crates/ui/src/lab/defaults.rs:59-73`: `LAB_SEED_STRATEGIES` holds eight chips, of which `v0.sma` is the only SMA one: no `sma_crossover`, no `v0.sma_cross_ls`.
+- `crates/ui/src/bin/cockpit_live.rs:680-697`: the bin seeds `cockpit.strategies` from that list, one `StrategyRow` per chip.
+- `crates/ui/src/screens/lab.rs:359`: the Lab's strategy chips are `model.strategies`' ids; `:383` draws them through `strategy_chip::row`, which highlights a chip only when its id equals the selected strategy (`crates/ui/src/widgets/strategy_chip.rs:225`, `primary == Some(id)`).
+- `crates/ui/src/screens/lab.rs:399-403`: since `#276` the SMA editor is drawn when `SmaWindows::read_by` holds for the selected strategy, which it does for `sma_crossover` and `v0.sma_cross_ls` (ADR-0055 D10.10).
+- A Compare press selects the cell's strategy id, `sma_crossover` for the SMA row (`#343`), and the editor's own comment names an Inspect of `v0.sma_cross_ls` as the other way in (`screens/lab.rs:393-395`).
+
+**What the operator sees** (REASONED from the code). Press Compare's SMA cell: the Lab opens on `sma_crossover`, none of the eight chips is highlighted, and the fast and slow fields sit in the strategy row beside a selection nothing on screen names. Before `#276` the same press highlighted no chip and drew no editor, so the run's windows were invisible instead.
+
+**Fix (proposed; its own change).** Either highlight the chip whose dir slug the selected strategy shares (`strategy_dir_slug`, the rule `read_by` already uses), or name the selected strategy in the strategy row when no chip holds it. Pin: an AD-10 frame pair, a Compare press on `sma_crossover` against a click on the `v0.sma` chip, with the highlight declared; the render harness's fixture would need the seeded chip list, since its strategies panel holds one `pairs_mr_h1` row (`crates/ui/src/fixtures.rs:713`).
+
+### `#347` — `activity_tape_handles_10k_event_burst_without_lag` fails under desktop load, so a full ui suite can go red for a reason outside its subject
+
+**Status**: **`open`** 2026-12-14. Filed by the `#276` fix's review round (the orchestrator's full ui suite). Pre-existing, outside `#276`: the fix touches neither the test file nor the agent crate. The `#189` shape: a gate that fails for reasons outside its subject. Anchor-impacting: **no**. Test-only. Severity: low.
+
+Every claim below is tagged. **MEASURED** = read off the `#276` fix tree, or measured by the orchestrator in the review round; **REASONED** = inferred, not run.
+
+**The code** (MEASURED, read).
+- `crates/ui/tests/activity_tape_event_storm.rs:62`: `activity_tape_handles_10k_event_burst_without_lag` sends 10,000 `agent::activity::ActivityEvent`s through a broadcast channel it drives directly, without `activity_stream_impl` (`:17`), producer and consumer as concurrent tasks on a four-worker multi-thread runtime.
+- It asserts three budgets: drain time under 1 s, delivery rate at least 0.95 (`:208`), and p99 send-to-receive latency under 16 ms. A lagging consumer loses events (`RecvError::Lagged`, `:139`).
+- Its module doc names the 256-slot ring of the production `EventBus` (`:11`, `:20`, `:23`); the channel it builds is `tokio::sync::broadcast::channel::<ActivityEvent>(512)` (`:85`). The file compiles under the `live` feature, a default ui feature.
+- The bug-log has no entry for this test. The nearest are `#99` and `#155`, the agent crate's `audit_aggregator_handles_10k_event_storm`.
+
+**Measured** (the orchestrator, 2026-12-14, the full ui suite on the `#276` fix tree, session log ON, XDG homes in scratch): 1838 passed, 1 FAILED, 49 ignored, over 140 result lines. The failure: "FAIL delivery_rate: 0.2516 < 0.95 (received 2516 / 10000)", drain 10.116 ms, p99 8.255 ms, load average 9.8-11 from desktop apps. Re-run alone 5×: 5/5 pass.
+
+**What it costs** (REASONED). The drain and p99 budgets held while three events in four were lost, so the consumer fell behind the ring under CPU contention rather than the channel being slow. A full suite run on a busy desktop can therefore go red here, and a red read as noise teaches skipping the suite (`#189`). `#155` is the counter-lesson: a storm test's red that looked like a flake was a real defect's only witness, so the fix should keep the subject measured.
+
+**Fix (open; its own change).** Undecided between: widen the delivery budget (or assert on a lag count the test reports); mark it `#[ignore]` when the machine is loaded, with the skip printed as unmeasured; or serialize it so no other test target competes for its workers. Pin, whichever is chosen: a run under a declared synthetic load, two-sided, so the gate is shown to fail on a real loss and pass on contention alone.
