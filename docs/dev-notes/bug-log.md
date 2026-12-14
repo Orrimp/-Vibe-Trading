@@ -17758,9 +17758,26 @@ Every claim below is tagged. **MEASURED** = read off the `#244` fix tree; **REAS
 
 ### `#335` — `scripts/adr_registry_check.py`'s default mode, which CI's "Governance — AD-18 ADR registry" step runs, prints nothing when it passes, and its same-commit README check, invariant (b), reads the staged index, which is empty in CI, so (b) cannot fail there; `--ci`, the mode meant for CI, exits 2 unimplemented and cites a story that does not mention it
 
-**Status**: **`open`** 2026-12-13. Filed by the `#244` fix's review round (the orchestrator's sibling), measured on the `#244` fix tree (HEAD `4d406be6` plus the fix) and in a throwaway repo built from HEAD's script and decisions directory. Pre-existing: the step dates from `#190`. Anchor-impacting: **no**. Severity: low (the pre-commit hook enforces (b) locally; CI cannot back it up).
+**Status**: **`fixed` 2026-12-14 — `99b750a16341`** (AD-18's per-commit rules are checked in CI, and a pass says what it read. `scripts/adr_registry_check.py --ci`, the mode CI's AD-18 step now runs, reads every non-merge commit after `ENFORCED_FROM` (`cb41720c`, the `#190` wiring commit), one commit at a time. For each it checks (b), a numbered ADR changed ⇒ `README.md` changed in the same commit. At each commit that touches the decisions directory it also checks (a) and (d) in that commit's own tree and README, so an ADR lands with its row, a row lands with its ADR, and neither leaves without the other. (a), (c) and (d) are also read at HEAD. Merges are counted, not checked. A commit on main that breaks a per-commit rule is waived only in `WAIVED_COMMITS`. Each entry is a full SHA → a reason naming a bug-log entry that exists at HEAD; the commit must already be on `origin/main`; a stale entry fails. Cannot measure (a shallow clone, the mark missing or not an ancestor, README unreadable, not a repository, a `-z` stream with an odd token count) is exit 2, never a pass. The staged mode, which the hook now calls as `--pre-commit`, exits 2 under `GITHUB_ACTIONS`. Both modes print one PASS line naming what they read, and the CI step turns it into a notice. The staged read and every commit `--ci` reads go through one parser (`_z_pairs`) and one filter (`_classify`, `ACMRT`, `[0-9]`). The hook runs the self-test, now 49 cases, only when the script or the hook is staged. Recorded in the decisions README § Changelog, whose `updated:` marker chains its predecessor; AD-18's "Enforced by" names both commands and what each reads. No new ADR).
 
-Every claim below is tagged. **MEASURED** = read off the tree or run; **REASONED** = inferred, not run.
+History:
+- **Filed** **`open`** 2026-12-13 by the `#244` fix's review round (the orchestrator's sibling), measured on the `#244` fix tree (HEAD `4d406be6` plus the fix). Pre-existing since `#190`; anchor-impacting: **no**; severity low as filed. The filing paragraphs are kept below as filed, from "The code" to "Fix (proposed; its own change)", with that tree's line numbers.
+- **Designed** 2026-12-14 at HEAD `411ee499` (`bug-designs/335.md`, session scratch). No cargo was run: a prototype was driven by its self-test, 54 probes, a CI-step dry run and CLI runs on a `--shared` clone.
+  - Two verifier lenses (correctness C1-C7, test quality Q1-Q12) returned 19 findings, all accepted (`## VERDICT sound=true`). The largest:
+    - The first design checked (a) only at HEAD, so a new ADR's row could land one commit late and CI passed both commits (C1: (a) per commit, for each ADR a commit adds).
+    - The `#191` precedent it gave for a spine edit with no record was wrong (C2: a dated bullet in the decisions README's Changelog).
+    - (a), (c) and (d) were pinned through neither mode's entry point (Q1), and the staged read's reliance on the hook's `GIT_INDEX_FILE` was unpinned (Q2).
+    - The PASS-line numbers were not derived (Q3), five of the eight exit-2 conditions had no case (Q4), and the (b) filter existed twice (Q5).
+  - The waiver ledger is keyed by SHA, and the pre-push re-sign changes an unpushed SHA. The coordinator ruled that it accepts only commits already on `origin/main`, the gate enforcing it (C4).
+  - Round 1's sibling `#3xx-b`, the pre-mark census, is folded into this entry (§ Gates); `#3xx-a` is `#340`, and `#341` is new.
+- **Fixed** 2026-12-14 on HEAD `411ee499`, the design's own base, so nothing needed reconciling: `git show HEAD:scripts/adr_registry_check.py` was byte-equal to the file the prototype was built from.
+- **Review round** 2026-12-14 (§ Review round): no blocker; three should-fix and three nits, all applied. S1: the README's `updated:` had been overwritten, dropping 50 chained prior markers (97,781 bytes down to 113); it now chains them. S2: a `-z` stream with an odd token count was paired off silently; it is now an exit 2. S3: (a) and (d) per commit covered only ADRs a commit adds, so four sequences passed `--ci` (a row before its ADR; an ADR edited while its row is gone; a row removed and restored; an ADR deleted before its row); both are now read in every commit's own tree. N1-N3: a waiver's id must exist, a type change counts, `[0-9]` not `\d`. Self-test 41 → 49 cases.
+
+Every claim below is tagged.
+- **MEASURED** = read or grepped off the tree, or produced by a run in the fix session. The trees: the filing's (HEAD `4d406be6` plus the `#244` fix); the fix session's HEAD `411ee499` with the eight files applied, before (round 1) and after the review round (round 2). Runs: macOS, Darwin 25.6.0, 2026-12-14; git 2.50.1, python3 3.15.3, uv 0.13.15, `/bin/bash` 3.2.57.
+- **REASONED** = inferred, not run.
+
+The filing's own tag line read: "**MEASURED** = read off the tree or run; **REASONED** = inferred, not run."
 
 **The code** (MEASURED, read).
 - `scripts/adr_registry_check.py`: the default mode (`main`, `:586-633`, no flag) is `_run_pre_commit` (`:262-305`), which returns `0` with no output when nothing drifts (`:301-302`; the module doc, `:12`, says "Silent"). Invariant (b) (`_check_invariants_raw`, `:509-518`) fires only when `_staged_adr_files()` (`:67`, `git diff --cached --name-only`) lists an ADR and `_readme_staged()` (`:106`, the same command on the README) is false. Invariants (a), (c) and (d) read the working tree and run anywhere.
@@ -17776,6 +17793,262 @@ Every claim below is tagged. **MEASURED** = read off the tree or run; **REASONED
 **Why it matters** (REASONED). A green CI step says nothing about AD-18's same-commit rule: a commit made with `--no-verify`, or from a clone without `core.hooksPath` set, that amends an ADR without its README marker passes CI exactly as M2 does. And a pass leaves no line in the log, so a step that never ran the check (a renamed script, an emptied run block) reads the same as one that passed (`#187`).
 
 **Fix (proposed; its own change).** Implement `--ci` as the docstring describes (`git diff HEAD~1 HEAD`, or the push's range) and run it in the step instead of the default mode; print one success line naming the invariants checked and the paths (b) saw; fix the citation to where Q-ADR-WHEN is recorded. Pin it with a self-test case per mode, two-sided (an ADR change without the README in the range fails `--ci`, the same change with it passes).
+
+**Step 0** (MEASURED at `411ee499`, before the first edit; logs in `bug-designs/335-drafts/final/gate-logs/step0/`).
+- The repository: HEAD `411ee499` = `origin/main`. The highest bug-log entry was `#339`, so the siblings are `#340` and `#341`. `git diff HEAD` was empty for every path this fix edits and for the bug-log. Another session held `trace.toml`, `sprint-status.yaml` and the 6-13 story dirty, and none of them is touched here.
+- Baselines:
+  - `spec_lint` PASS (0 violations);
+  - `ci_ceilings_check` PASS (1 job, 16 cargo steps);
+  - `bug_log_schema_check` PASS (151 entries gated, `#189`-`#339`);
+  - anchors `ANCHORS PASS  (119 / 119)   [declared 119 · floor 119]`.
+- The defect, re-measured on HEAD's script in a throwaway repo (`git archive` of the script and the decisions directory, `GIT_*` scrubbed, dates pinned):
+  - M0, a clean tree: rc `0`, 0 bytes.
+  - M1, ADR-0060 staged without the README: rc `1`.
+  - **M2, the same change committed** (index = HEAD, CI's view): rc `0`, 0 bytes. `git diff --cached` lists 0 paths, and `HEAD~1..HEAD` lists the ADR.
+  - M3, `--ci`: rc `2`, "not implemented at v0.1.0; see Q-ADR-WHEN in …6-6…".
+  - M4, `--self-test`: 7 cases, OK.
+  - The tree holds 104 ADR files and 104 rows. So the defect was present at HEAD.
+
+**Root cause.**
+- Q-ADR-WHEN ratified (a), "pre-commit only, CI deferred", and left `--ci` as an exit-2 stub. `#190` later wired the script into CI by copying the hook's two lines. Its census asked "is the gate invoked?", not "can it fail where it is invoked?". The default mode's subject, the staged index, does not exist after a checkout (`#189`'s subject failure, with the environment in place of the file set).
+- R2.3, "a clean run produces zero output", predates `#187`, so the vacuous pass was invisible by contract.
+- The `--ci` message cited a document by path. The BMAD migration replaced that document with a retro stub, and the pointer rotted. Q-ADR-WHEN lives only in `git show 79721ced^:spec/adr-registry-atomic-lint/feature.md`.
+
+**Fix (landed in `99b750a16341`).** The design (`bug-designs/335.md`, round 2) implemented as written, plus three tidy-ups (see Deviations), then the review round's S1-S3 and N1-N3 (§ Review round).
+- `scripts/adr_registry_check.py`:
+  - **`--ci` (`_run_ci`).** The range is `ENFORCED_FROM..HEAD` on every run, not the push's range. Under `ci.yml`'s `concurrency`, a run superseded while pending never reads its push's commits; the mark's tail is read whole each time, so they are read by the next run.
+  - **Per commit.** `_commit_changes` runs two `rev-list` calls (the non-merge commits, oldest first, and the merges' count) and one `diff-tree --stdin --root -r --name-status --no-renames -z` over the decisions directory, and pairs each commit's tokens through `_z_pairs`. For every commit that touches the directory, `_trees_at` reads that commit's directory tree object and README with one `cat-file --batch`. (a) and (d) are checked there: each numbered file (by `_ADR_PATH_RE`; a symlink counts, a subdirectory does not) has a row, and each row has a file. A missing directory or README reads as empty, so it is drift, not a skip.
+  - **Merges** are counted in the PASS line, not checked: their parents' commits are in the range.
+  - **Exit 2:** SHALLOW, the mark missing, the mark not an ancestor ("HEAD predates it, or history was rewritten past it"), README missing or unreadable, not a repository, waivers without `refs/remotes/origin/main`, and an odd `-z` token count in either mode (`_z_pairs` raises: a rename or copy line has three tokens, and pairing it off drops or shifts a path).
+  - **`WAIVED_COMMITS`** is empty at landing. A reason must name at least one id (`#[0-9]+`), and every id it names must be a `### `#N`` heading of `docs/dev-notes/bug-log.md` at HEAD (`_bug_log_ids`, read only when there are waivers).
+  - **One parser, one filter.** `_z_pairs` and `_classify` serve both modes: `ACMRT` numbered ADRs, a type change such as a symlink swap counting as a change, matched by `_ADR_PATH_RE` (`[0-9]{4}`, top level only), and the README by exact path. `_b_drift` is (b)'s one implementation.
+  - **The staged mode** (`_run_pre_commit`, `_staged_changes`) keeps the hook's `GIT_INDEX_FILE` on purpose. `_git_ci` and the fixtures run under `_clean_env()`, which drops every `GIT_*` except `GIT_CEILING_DIRECTORIES`.
+  - The module doc, the `--ci` help and the exit codes were rewritten. The `--ci` stub and its dangling citation are gone.
+- `.githooks/pre-commit`: `--pre-commit` named (`#191`: four citations say `--pre-commit`). The self-test sits behind `#195`'s condition (the script or the hook staged), and the `#190` paragraph's "sub-second" line is amended.
+- `.github/workflows/ci.yml`:
+  - the step "Governance — AD-18 ADR registry (bug-log #190, #335)" runs `--ci` and `--self-test`. The PASS lines become `::notice`. The drift count, each `| (` row and each exit-2 reason become `::error`, and the table's header lines do not. A failing self-test annotates its FAIL line, and a crash its last line. The body uses a `case` loop, not `grep | while`, so `pipefail` cannot end the step before the self-test.
+  - The `concurrency` and Checkout comments name the history read; the `#190` cost line is amended.
+- Docs:
+  - AD-18's "Enforced by" (`architecture.md`) names `--pre-commit` in the hook and `--ci` in CI, with what each reads.
+  - The decisions README gains a dated `## Changelog` bullet (the shape of the 2026-08-15 "invariant (d) added" entry). Its `updated:` marker chains HEAD's verbatim as "Prior marker: …" (51 markers, 97,899 bytes), as the bug-log records the convention. No numbered ADR changes.
+  - `AGENT.md`'s gate table, story 6-6's Dev Notes (a pointer) and the `CHANGELOG.md` line follow.
+
+**Operator-visible change** (REASONED from the code; the step half MEASURED below).
+- CI's AD-18 step now fails when a pushed commit changes a numbered ADR without the README, or leaves the directory with an ADR and no row or a row and no ADR, even for one commit, and even if it was made with `--no-verify`.
+- Its annotations name what was read: "(ci, cb41720c936a..<head12>): PASS — 104 ADR files, 104 Registry rows: … 155 commit(s) checked: 49 changed 76 ADR path(s), 3 ADR(s) added; (a) and (d) read at 49 commit(s) that touch the decisions directory; 0 waived; 0 merge(s) counted, not checked" on today's tree.
+- A local commit prints the staged mode's PASS line. It runs the 18 s self-test only when the script or the hook is staged, and says so when it does not.
+
+**Pins** (the self-test, 7 → 49 cases, floor 49: 41 in round 1, eight more from the review round; the design's `## tests` table lists round 1's).
+- **The harness.** The seven `_SelfTest` cases are unchanged; case 2 now runs through `_b_drift`. `_ModeSelfTest`'s 42 cases (c01-c25; round 1 had 34, c01-c19) drive both modes in throwaway repositories:
+  - `GIT_*` scrubbed, `GIT_CONFIG_GLOBAL=/dev/null`, `GIT_CONFIG_NOSYSTEM=1`, dates pinned;
+  - signing, hooks, sha1, `main` and fsmonitor pinned per repository;
+  - each fixture copied from a template repository per id set, whose base commit holds a one-entry bug-log (`#7`) for the waiver cases.
+- The wrapper scrubs `GIT_*` and `GITHUB_ACTIONS`, sets `GIT_CEILING_DIRECTORIES`, and fails a run of fewer cases than the floor (P20).
+- **The cases.**
+  - c01-c03: an ADR committed alone is red and names its commit (the M2 shape, the index asserted equal to HEAD). ADR plus README in one commit is green, with every PASS-line number derived from the fixture. An ADR in one commit and the README in the next is red, naming the first: per commit, not per range.
+  - c04, c05a, c05b: an empty range says "0 commits after the mark". The mark bounds the range and is exclusive, also when it is itself an ADR-only commit.
+  - c06a, c06b: a merged side commit is checked, and the merge is counted, not read as a commit.
+  - c07a-c07g: the waiver ledger. A waived commit passes and is counted; a stale entry, a reason without a bug-log id, a waiver of an unpushed commit, an id the bug-log does not hold (c07f, `#8`) and an id in non-ASCII digits (c07g, `#٧`, which `int()` reads as 7) each fail; the CLI reads the default ledger.
+  - c08a-c08g: every exit-2 condition (shallow, the mark missing, the mark not an ancestor, README missing or unreadable, not a repository, waivers without `origin/main`), each through both modes where both read it. c08a is a depth-2 clone that holds the mark, so only the shallow check refuses it.
+  - c09: one ADR change committed with its README and then staged alone: `--ci` passes and the staged mode fails, so (b)'s source differs by mode.
+  - c10a-c10d: the staged mode's PASS line with no ADR, one and two staged, and its refusal under `GITHUB_ACTIONS` (rc `2`, "run --ci").
+  - c11: the dispatch, the defaults, and the shape of `ENFORCED_FROM` and of every `WAIVED_COMMITS` key.
+  - c12-c14: a new ADR's row in the next commit (red) or its own (green), and two ADRs in one commit.
+  - c15, c16: (a), (c) and (d) through `_run_ci` and through `_run_pre_commit`.
+  - c17: an ADR staged only in an alternate index is read with `GIT_INDEX_FILE` set and not without it. c18: a hook's `GIT_DIR` and `GIT_INDEX_FILE`, aimed at a victim repository, reach neither `--ci` nor the fixture builder, and the victim's index stays byte-identical.
+  - c19: eight change sets give the same (b) verdict in both modes: an ADR with a `README.md` in a subdirectory, `TEMPLATE.md` alone, an ADR deleted, an ADR renamed, a non-ASCII ADR name, a numbered ADR in a subdirectory, a non-ADR rename that sorts first plus an ADR edit (the reviewer's S2 set: red), and a name in Arabic-Indic digits (N3: green).
+  - c20: `_z_pairs` pairs an even stream and raises on an odd one; with the parser fed one stray token, each mode exits 2 after a clean premise.
+  - c21: an ADR swapped for a symlink (`T`) without the README is red in both modes, and green in both with it.
+  - c22-c25: the four sequences S3 named, each red at its first commit and green when the same change lands in one commit: a row before its ADR, an ADR edited while its row is gone, a row removed then restored, an ADR deleted before its row.
+
+**Pairs (`#161`).** Each case differs from a partner in one dimension and expects another outcome:
+- c01 against c02: the README in the same commit or not, rc `1` against rc `0`. c03 against c02: the README one commit later.
+- c12 against c13: a new ADR's row one commit later or in the same commit, rc `1` against rc `0`.
+- c22, c23, c24 and c25 each against their own second half: the change split over two commits or made in one, rc `1` against rc `0`; c24's green half also pins the README-only commit's count ("read at 1 commit(s)").
+- c21: the same symlink swap with and without the README, rc `1` against rc `0` in each mode. c07f against c07a: `#8` against `#7`; c07g against c07a: `#٧` against `#7`.
+- c19's last two rows: a rename beside an ADR edit is red and a Unicode-digit name alone is green, both modes agreeing.
+- c14 against c02, and c10d against c10a and c10c: two ADRs against one, so every count on the PASS lines moves.
+- c06a against c06b: a merged side commit without or with its README, rc `1` against rc `0`.
+- c07a against c01: the same commit waived or not; c07d against c07a: the waived commit unpushed or on `origin/main`.
+- c09: one fixture, two modes, rc `0` against rc `1`. c10b against c10a: `GITHUB_ACTIONS` set or not, rc `2` against rc `0`.
+- c17: the same repository with `GIT_INDEX_FILE` set and unset, rc `1` against rc `0`.
+
+**Red first** (MEASURED 2026-12-14).
+- On HEAD's script: M2 above (rc `0`, 0 bytes, on the committed shape).
+- The new CI step body, run on HEAD's script: step rc `1`, one `::error`, "`--ci` not implemented at v0.1.0 …" (D6 below).
+- In code: P2 re-introduces HEAD's defect (`--ci` reading the staged index) into the fixed script, and turns 17 cases red on the round-1 suite and 23 on the final one.
+
+**Red first, review round** (MEASURED 2026-12-14, `scratchpad/d335/rf2/redfirst_r2.py`: each shape built in a throwaway repository and run through the round-1 script and the applied one).
+- S3, the four sequences: round 1 rc `0` on each; applied rc `1` on each, naming the first commit: (d) for a row before its ADR and for an ADR deleted before its row, (a) for an ADR edited while its row was gone and for a row removed and restored.
+- N2, a symlink swap without the README: round 1 rc `0` staged and in `--ci`; applied rc `1` in both, `(b) updated-not-bumped`.
+- N3, a name in Arabic-Indic digits staged alone: round 1 rc `1` (it read the name as an ADR changed without the README); applied rc `0`.
+- N1, a waiver naming `#8` against a bug-log holding `#7`: round 1 rc `0`; applied rc `1`.
+- S2, `_z_pairs` on `R100 a b M c`: round 1 returned `[('R100', 'a'), ('b', 'M')]`, dropping `c`; applied raises.
+
+**Go green** (MEASURED). On the applied tree, `--self-test` PASSES: "49 cases [floor 49]". `--ci` on the real repository PASSES with the line above. (a) and (d) were read at all 49 commits that touch the decisions directory, with 0 drift: the reviewer's count, re-measured.
+
+**Probes** (MEASURED 2026-12-14; each round declared in `bug-designs/335-drafts/final/PROBES_DECLARED.md` before any run).
+- **Method.** Each probe applies exact-once edit(s) to a scratch copy of the applied script, `cmp`-equal to the repository file, which stayed byte-identical. It then runs `--self-test` and records the FAIL/ERROR case names and the rc. The harness is the design's round-2 one, pointed at the copy; 4 workers, the hostile-environment probes serial.
+- **Round 1** (the round-1 tree, 41 cases): 54 probes, 54 as declared, 196 s. Each of the 34 `_ModeSelfTest` cases of that round (an earlier draft of this entry said 33), and `_SelfTest`'s case 2, was reddened by at least one probe. Two declarations there were the supersets the design's round 2 had observed: P14 adds c17, and P16′ adds c08g.
+- **The orchestrator's probe, O1** `registry_reads_head`, on a copy of the round-1 script: exactly c12 red, as declared (§ Review round). P23 below is its round-2 form.
+- **Round 2** (the final tree, 49 cases, after the review round): 65 probes, 65 as declared, 456 s. The round-1 probes were re-pointed where the code they mutate was rewritten (P2, P4, P19, P22, P23, P25, P26b, P27), and their declared sets grew where a new case meets the mutant. P52-P63 are new, one per new dimension. Each of the 42 `_ModeSelfTest` cases and case 2 is reddened by at least one probe. The red-first probe, P2 (HEAD's defect, `--ci` reading the staged index), turns 23 cases red.
+- **Two probes were deliberately not run.** P51 under the real home would call the operator's 1Password signer, so P51f measures the same dimension with a home whose config demands SSH signing through `/usr/bin/false`. P18 (the design's round 1, a CLI run under a stray `GIT_DIR`) is covered in-suite by c18/P17.
+
+Round 2, declared against observed (`gate-logs/probes-r2/`; round 1's table is in `gate-logs/round1/probes/`):
+
+| probe | mutation | declared | observed | vs round 1 |
+|---|---|---|---|---|
+| P0 | control | - | - |  |
+| P2 | RED-FIRST: --ci reads the staged index (HEAD's defect) | c01 c02 c03 c04 c05a c05b c06a c06b c07a c07d c07e c07f c09 c12 c13 c14 c18 c19 c21 c22 c23 c24 c25 | c01 c02 c03 c04 c05a c05b c06a c06b c07a c07d c07e c07f c09 c12 c13 c14 c18 c19 c21 c22 c23 c24 c25 | re-targeted; set grown |
+| P3 | --ci dispatches to the staged mode | c11 | c11 |  |
+| P4 | per range, not per commit | c03 c06a c06b c12 c22 c23 c24 c25 | c03 c06a c06b c12 c22 c23 c24 c25 | re-targeted; set grown |
+| P5 | the mark does not bound the range | c02 c04 c05a c05b c06b c13 c14 c24 | c02 c04 c05a c05b c06b c13 c14 c24 | set grown |
+| P6 | --ci passes silently | c02 c04 c05a c05b c06b c07a c07e c13 c14 c24 | c02 c04 c05a c05b c06b c07a c07e c13 c14 c24 | set grown |
+| P7 | no empty-range message | c04 c05a c05b | c04 c05a c05b |  |
+| P8 | merges read as commits | c06b | c06b |  |
+| P9 | waivers ignored | c07a c07e | c07a c07e |  |
+| P10 | no stale-waiver check | c07b | c07b |  |
+| P11 | no shallow refusal | c08a | c08a |  |
+| P12 | no ancestor check | c08c | c08c |  |
+| P13 | staged mode runs under GITHUB_ACTIONS | c10b | c10b |  |
+| P14 | staged mode passes silently | c10a c10c c10d c17 | c10a c10c c10d c17 |  |
+| P15 | (b) dropped from the ONE implementation | case2 c01 c03 c06a c07a c07d c07e c07f c09 c17 c18 c19 c21 | c01 c03 c06a c07a c07d c07e c07f c09 c17 c18 c19 c21 case2 | set grown |
+| P16 | control under a hook-shaped env (victim GIT_INDEX_FILE + GITHUB_ACTIONS) | - | -; victim index UNCHANGED |  |
+| P16' | wrapper scrub removed, hook-shaped env | c08d c08e c08g c09 c10a c10c c10d | c08d c08e c08g c09 c10a c10c c10d; victim index UNCHANGED |  |
+| P17 | _clean_env keeps GIT_* (--ci and the builder follow a hook's GIT_DIR) | c18 | c18 |  |
+| P19 | a waiver needs no bug-log id | c07c c07g | c07c c07g | re-targeted; set grown |
+| P46 | mark-present check removed | c08b | c08b |  |
+| P20 | a case renamed off test_ | - | -; adr-registry-check --self-test: FAIL (48 cases ran [floor 49], 0 failed) |  |
+| P21 | staged read scrubs the env (drops the hook's GIT_INDEX_FILE) | c17 | c17 |  |
+| P22 | per-commit (a) removed (C1; review S3) | c12 c23 c24 | c12 c23 c24 | re-targeted; set grown |
+| P23/O1 | the orchestrator's registry_reads_head: each commit's README read at HEAD | c12 c23 c24 c25 | c12 c23 c24 c25 | re-targeted; set grown |
+| P24 | staged read without -z (C3) | c19 c20 | c19 c20 | set grown |
+| P25 | diff-tree without -z (C3) | c19 | c19 | re-targeted |
+| P26 | README matched by basename (Q5) | c19 | c19 |  |
+| P26b | ADR filter accepts subdirectories (Q5) | c19 | c19 | re-targeted |
+| P27 | a deletion counts as a change (Q5) | c19 | c19 | re-targeted |
+| P28 | --ci skips (a) (c) (d) on the tree (Q1) | c15 | c15 |  |
+| P29 | staged mode skips (a) (c) (d) on the tree (Q1) | c16 | c16 |  |
+| P30 | ci PASS: ADR-file count constant (Q3) | c14 | c14 |  |
+| P31 | ci PASS: row count constant (Q3) | c14 | c14 |  |
+| P32 | ci PASS: names the mark as head (Q3) | c02 c14 | c02 c14 |  |
+| P33 | ci PASS: path count = touched (Q3) | c14 | c14 |  |
+| P34 | ci PASS: touched counts paths (Q3) | c14 | c14 |  |
+| P35 | ci PASS: added count 0 (Q3) | c13 | c13 |  |
+| P36 | staged PASS: staged-path count constant (Q3) | c10d | c10d |  |
+| P37 | staged PASS: row count constant (Q3) | c10d | c10d |  |
+| P38 | staged PASS: ADR-file count constant (Q3) | c10d | c10d |  |
+| P39 | README missing read as an empty tree (Q4) | c08d | c08d |  |
+| P39b | README unreadable read as an empty tree (Q4) | c08g | c08g |  |
+| P40 | --ci: not-a-repository check removed (Q4) | c08e | c08e |  |
+| P41 | staged: a git failure read as nothing staged (Q4) | c08e | c08e |  |
+| P42 | waiver not-on-origin-main check removed (C4) | c07d | c07d |  |
+| P43 | origin/main absence check removed (C4) | c08f | c08f |  |
+| P44 | default mark changed (Q12) | c11 | c11 |  |
+| P45 | default ledger ignored (Q12) | c07e | c07e |  |
+| P48 | not-ancestor wording (C7) | c08c | c08c |  |
+| P49 | fixture config isolation removed, REAL home (Q6/Q7) | - | - |  |
+| P50 | signing pin removed, REAL home (Q7) | - | - |  |
+| P49f | isolation removed, home that demands signing | - | - |  |
+| P50f | signing pin removed, home that demands signing | - | - |  |
+| P51f | BOTH removed, home that demands signing (signer=/usr/bin/false) | all 42 `_ModeSelfTest` cases | all 42 `_ModeSelfTest` cases |  |
+| P52 | S2: _z_pairs pairs off an odd token count | c20 | c20 | new |
+| P53 | S2: the staged read detects renames | c19 | c19 | new |
+| P54 | S2: diff-tree detects renames (-M) | c19 | c19 | new |
+| P56 | S3: per-commit (d) removed | c22 c25 | c22 c25 | new |
+| P57 | S3: README-only commits not read (only commits that change an ADR) | c22 c24 c25 | c22 c24 c25 | new |
+| P58 | S3: each commit's tree read at HEAD | c22 | c22 | new |
+| P59 | S3: PASS line counts every commit as read | c06b | c06b | new |
+| P60 | N1: a waiver's id need not exist | c07f | c07f | new |
+| P61 | N1: waiver ids by \d | c07g | c07g | new |
+| P62 | N2: a type change is not a change | c21 | c21 | new |
+| P63 | N3: ADR names by \d | c19 | c19 | new |
+
+**The CI step, 7 states** (MEASURED; the `run:` block extracted from the applied `ci.yml`, under `/bin/bash` 3.2.57 `-eo pipefail` with `GITHUB_ACTIONS=true`, on a `--shared` clone; `gate-logs/step-dryrun/`, re-run on the final tree). All as declared:
+- D1, HEAD: rc `0`, two `::notice` (the `--ci` PASS line, "(ci, cb41720c936a..411ee499c41c): PASS — …"; the self-test PASS, 49 cases).
+- D2, HEAD plus a commit changing ADR-0060 alone: rc `1`, exactly two `::error` (the count line and the `(b)` row naming the commit); the table's header lines are not annotated.
+- D3, the self-test broken (P20's rename), `--ci` clean: rc `1`, `::error` "FAIL (48 cases ran [floor 49], 0 failed)".
+- D4, the OLD wiring (the bare form) with the applied script: rc `2`, "run --ci". A revert of the step is red.
+- D5, a depth-1 clone: rc `1`, `::error` "cannot measure: a SHALLOW clone …".
+- D6, the new step on HEAD's script: rc `1`, `::error` "--ci not implemented at v0.1.0 …" (the red first for the wiring).
+- D7, `--ci` crashing (an injected `ValueError`): rc `1`, `::error` "rc 1: ValueError: injected crash" through the last-line fallback. The self-test's own `::error` follows, because the injected crash also reds its `--ci` cases.
+
+**Gates** (MEASURED 2026-12-14, re-run serially on the final tree after the review round; logs in `bug-designs/335-drafts/final/gate-logs/`, round 1's under `round1/`). Every index used below is a scratch `GIT_INDEX_FILE` (`read-tree HEAD` plus `update-index --add`); `.git/index`'s SHA-256 was the same before and after.
+- `adr_registry_check.py --self-test`: PASS, "49 cases [floor 49]".
+  - Timings: 17.6, 19.4 and 18.1 s with python3 on an idle machine, right after the edits.
+  - The gate runs came later, while other processes held the load average at 9-19 on 14 cores: python3 22.6-42.9 s (five runs), `uv run` 24.2-27.5 s (three runs).
+  - Round 1's 41 cases took 11.0 s (python3) and 11.8 s (`uv`).
+- `--ci` on the repository: rc `0`, 1.8-3.6 s loaded, "(ci, cb41720c936a..411ee499c41c): PASS — 104 ADR files, 104 Registry rows: (a) (c) (d) hold; per commit, (b), and (a) and (d) in that commit's own tree: 155 commit(s) checked: 49 changed 76 ADR path(s), 3 ADR(s) added; (a) and (d) read at 49 commit(s) that touch the decisions directory; 0 waived; 0 merge(s) counted, not checked". `git rev-list --no-merges cb41720c..HEAD -- <decisions dir>` counts the same 49.
+- `--pre-commit` on a scratch index holding exactly commit 1's eight paths: rc `0`, "(staged index): PASS — 104 ADR files, 104 Registry rows: (a) (c) (d) hold; (b) no numbered ADR staged, so it did not apply".
+- Negative control, a scratch index of HEAD plus ADR-0060 changed and the README not staged: rc `1`, `(b) updated-not-bumped` naming ADR-0060, through `--pre-commit` and through the bare form. The same index under `GITHUB_ACTIONS=true`: rc `2`, "run --ci".
+- The tracked hook on commit 1's scratch index: rc `0`, 87.0 s and 86.3 s (two runs, loaded; round 1, 60.1 s). The AD-18 PASS line printed, and the AD-18 self-test ran, because the script and the hook are staged, and passed, 49 cases.
+- The tracked hook on commit 2's path set: in a `--shared` clone holding commit 1 (made through the same hook, unsigned) and the assembled bug-log staged alone: run three times, the last on this text before its timings were filled in (`gate-logs/c2sim-r2-run1..3/`).
+  - Commit 1 there: rc `0` each time, 37.4-39.2 s, with the AD-18 PASS line and both self-tests run.
+  - Commit 2: rc `0` each time, 23.2-26.7 s. The AD-18 PASS line printed, and the AD-18 and bug-log schema self-tests each printed "not run (the gate and this hook are unchanged in this commit; CI runs it on every push)".
+  - The schema check on the staged log: PASS, 153 entries gated (`#189`-`#341`), 98 commit citations, 88 distinct, all landed.
+  - `--ci` in the clone after both commits: PASS, "157 commit(s) checked: 49 changed 76 ADR path(s), 3 ADR(s) added; (a) and (d) read at 50 commit(s) that touch the decisions directory": commit 1 changes the decisions README, so it is read, and commit 2 does not touch the directory.
+- `ci_ceilings_check.py`: PASS (1 job, 16 cargo steps [floor 16]); `--self-test`: PASS (44 fixtures).
+- `spec_lint.py`: PASS (0 violations); `--self-test`: PASS (all 9 functions).
+- `feature_gated_targets_check.py`: PASS (0 violations). `ci_test_target_counts.py --self-test`: PASS.
+- `ci.yml`:
+  - parses (Ruby Psych: 1 job; the AD-18 step's `run:` block is 50 lines);
+  - `actionlint` without shellcheck: rc `0` on HEAD's and on the applied file;
+  - with shellcheck, both give the same three pre-existing `SC2016` notes, none in the AD-18 step.
+- The hook: `bash -n` passes. `shellcheck` reports one `SC2337`, HEAD's own (the `#195` split's `| grep -q`). Round 1 had added a second with the same pattern; round 2 removes it (§ Review round).
+- `bug_log_schema_check.py` on the assembled bug-log: PASS, "153 entries gated (#189–#341, mark #189) · … · fixed 67 · open 86 · 98 commit citation(s), 88 distinct, all landed", with HEAD standing in for commit 1's SHA against the repository and no `--allow-pending-review` (`gate-logs/asm/`).
+- Anchors: `ANCHORS PASS  (119 / 119)   [declared 119 · floor 119]`. `git status --short evidence vendor`: empty.
+- No cargo was run: the fix touches no crate.
+
+**The census folded in from the design** (`#3xx-b` there; MEASURED with `git log --no-merges --no-renames --name-status` over both ADR homes, `spec/architecture/adr/` before the BMAD move, and with the round-1 `--ci` with its mark moved; `gate-logs/census/`).
+- 41 commits on `main` changed a numbered ADR without that home's README before the rule could be enforced: 20 of 475 up to and including `fd114edb` (the lint landed, 2026-05-30), and 21 of 638 in `fd114edb..cb41720c` (the lint existed, unwired). `cb41720c..HEAD`: 0 of 155.
+- At the current home, the round-1 `--ci` counts 12 `(b)` rows and 0 per-commit `(a)` rows with its mark at the root commit, the same 12 and 0 at `fd114edb`, and 0 and 0 at `cb41720c`.
+- Re-measured with the final `--ci`, which reads (a) and (d) in full in each commit's tree (`gate-logs/census/round2/`):
+  - the same 12 `(b)` rows at the root commit and at `fd114edb`, 0 `(a)` rows, and 4 `(d)` rows;
+  - the 4 are README rows for ADR-0079 with no `0079-*.md`, at the four commits that touched the directory from `d3a069c3` (2026-07-25, the ADR corpus moved here) to `cd7a5c7a` (2026-08-14). The file was written in `b3332d35` (2026-08-15), the fix that bug-log `#86` names, and the decisions README's Changelog records it ("ADR-0079 file WRITTEN"). This is the shape S3 names;
+  - at `cb41720c`: 0 rows.
+- All of them are before the mark, outside `--ci`'s range by design, so nothing fails and nothing is waived.
+
+**Review round** (2026-12-14: the orchestrator's review of the round-1 tree, relayed to the fix session; MEASURED where a number is given).
+- **Verdict.** No blocker. Three should-fix (S1-S3) and three nits (N1-N3), each decided by the orchestrator and applied here. The reviewer's clean list, in brief (all measured in throwaway repos with `GIT_*` scrubbed, global config off, signing off and dates pinned): an ADR edited with its row deleted, a renumber with or without the README, an ADR deleted alone, a README-only row removal and a mode-only change are each caught at HEAD; ADR-shaped files outside `decisions/` and names the regex rejects are treated as the lint defines them; the ratified README-touched proxy keeps the old scope; the mark `cb41720c` is an ancestor of `origin/main`, the pre-push re-sign rewrites only unpushed commits and waivers require `origin/main`; merge side commits are checked and merges counted; the macOS leg's `fetch-depth '0'` gives the full history, and a branch older than the mark exits 2; `--ci` passes on a `--shared` clone of HEAD (155 commits, 0.50 s) and the default mode exits 2 under `GITHUB_ACTIONS`; the AD-18 hook block, driven through `uv` under `commit -a` and `commit -- <ADR path>`, reads the temporary index and refuses; the CI step body under `/bin/bash` 3.2 with `-eo pipefail` gives rc 0 and two notices; the self-test passes on Python 3.15, 3.12, 3.11 and 3.9; every "Enforced by" names `--pre-commit` for the hook and `--ci` for CI, as invoked (`#191`); `#340` and `#341` reproduce; the README Changelog entry follows the 2026-08-15 no-new-ADR precedent.
+- **The orchestrator's gates** on the round-1 tree, all green:
+  - self-test 41 OK, 12 s;
+  - `--ci` PASS (155 commits, 49 changed 76 ADR paths, 3 added);
+  - `--pre-commit` on a scratch index of the eight paths, rc `0`; the negative control (ADR-0060 staged without the README), rc `1`, `updated-not-bumped`;
+  - the tracked hook on that scratch index, rc `0` in 63 s;
+  - ceilings, spec_lint and its self-test, feature_gated, the counts self-test, the schema, `ci.yml`'s YAML, anchors 119/119, `evidence/` and `vendor/` clean, `.git/index` unchanged.
+- **The orchestrator's probe**, O1 `registry_reads_head`, declared first: `_registry_at` reads `HEAD:README` for every commit, which is C1's original defect. On a copy of the round-1 script it turned exactly `test_c12_new_adr_row_in_the_next_commit` red, as declared. Its round-2 form is P23 (`_trees_at` reads `HEAD:README` for every commit); see § Probes.
+- **The orchestrator's gates and probe on the final tree**, declared first: the self-test 49 cases OK in 18 s; `--ci` on the real repo PASS (155 commits, 49 changed 76 ADR paths, 3 added, (a) and (d) read in each such commit's own tree); `--pre-commit` on a scratch index of the 8 paths rc 0, and rc 1 with ADR-0060 staged without the README; the tracked hook on that index rc 0 in 60 s; ceilings, spec-lint and its self-test, feature-gated, the counts self-test, the bug-log schema, `ci.yml` YAML, anchors 119/119, `evidence/` and `vendor/` clean, `.git/index` unchanged. O2 `snapshot_only_adr_changing_commits` (`_run_ci` snapshots only the commits that change an ADR file, so README-only commits and ADR deletions go unread), on a copy: red exactly `test_c22_a_row_before_its_adr`, `test_c24_a_row_removed_and_restored` and `test_c25_an_adr_deleted_before_its_row`, as declared; `test_c23_an_adr_edited_while_its_row_is_gone` stays green, since that commit changes the ADR and is still read.
+- **S1, the README's `updated:` chain.** Round 1 overwrote line 5 of the decisions README. That dropped 50 chained prior markers (97,781 bytes down to 113): in the reviewer's words the chain is the README's only record of the `#216`, `#219` and `#208` amendments, and the bug-log records the convention. Done: the new marker, then "Prior marker: " and HEAD's value verbatim, which is a byte-equal suffix of the new line (51 markers, 97,900 bytes with the newline). Round 1's Deviations line, "overwritten, as the field always is", was false; it is replaced below.
+- **S2, an odd `-z` token count.** With `--no-renames` removed, the round-1 self-test stayed 41/41: `_z_pairs` paired tokens through `zip` and dropped the odd one. Done:
+  - `_z_pairs` raises, and both modes report it as exit 2;
+  - c19 gains the reviewer's change set: a non-ADR rename that sorts first (`00-index.txt` → `00-index2.txt`) plus an ADR-0001 edit, the README not staged. It is red in both modes;
+  - c20 pins the raise as a unit and through each mode.
+- **S3, (a) and (d) in one direction only.** Round 1 checked per commit only that an ADR a commit adds has its row. Four sequences passed `--ci`: a row before its ADR (the `#86` shape); an ADR edited while its row was deleted, the row restored a commit later; a README-only row removal, later restored; an ADR deleted, its row dropped a commit later. Done:
+  - `_trees_at` reads the decisions tree and the README of every non-merge commit that touches the directory, and (a) and (d) are checked there in full;
+  - c22-c25 pin each sequence red at its first commit, against the same change made in one commit, green;
+  - re-measured on the repository: 49 commits since the mark touch the directory, all 49 read, 0 drift, the reviewer's count;
+  - before the mark, the same reading finds the `#86` shape itself: an ADR-0079 row with no file at four commits, 2026-07-25 to 2026-08-14 (§ Gates, the census). Nothing fails: it is outside the range;
+  - the PASS line, AD-18's "Enforced by", the hook and `ci.yml` comments, the decisions README's Changelog bullet and this entry say what is read (`#191`).
+- **N1, a waiver's id.** Done: every `#[0-9]+` in the reason must be a `### `#N`` heading of `docs/dev-notes/bug-log.md` at HEAD, else `(waiver) unknown-bug-log-id`. c07f (`#8` against a fixture log holding `#7`) and c07g (`#٧`, which `int()` reads as 7) each stand against c07a.
+- **N2, a type change.** Done: `_classify` counts `ACMRT`. c21: an ADR swapped for a symlink without the README is red in both modes, and green in both with it.
+- **N3, `[0-9]`.** Done: `_ADR_PATH_RE` reads `[0-9]{4}`. c19's last row, `٠٠٠٢-x.md` staged alone, is green in both modes; round 1 read it as an ADR changed without the README (rc `1`).
+- **Found in round 2's gates.** shellcheck showed that round 1 added a second `SC2337` to the hook: the `#195` split's condition was `git diff … | grep -q .` under `pipefail`. It is now an assignment, so a failing `git` aborts the hook (`set -e`) rather than skip the self-test, and the hook is back to HEAD's one `SC2337`.
+- **Round 2.** The probes (§ Probes) and the gates (§ Gates) were re-run on the final tree. The red first for each finding is in § Red first, review round.
+
+**Deviations from the design.**
+- Three tidy-ups to the prototype, made in round 1. T1 and T3 are type annotations; T2 changes only the path where `git` is missing. In round 1 no probe's edit target moved, and all 54 probes ran as declared on the applied file:
+  - T1, `from collections.abc import Callable`;
+  - T2, the per-commit README reader (round 1's `_registry_at`, now `_trees_at`) turns a missing `git` into `RuntimeError("git not found on PATH")`, as `_git_ci` does, so `--ci` reports it as exit 2 rather than a traceback;
+  - T3, `_tree_drifts` is annotated `list[tuple[str, Callable[[], None], str]]`.
+- The review round goes past the design: its C1 ruling checked (a) per commit only for each ADR a commit adds; S3 reads (a) and (d) in full in the tree of every commit that touches the directory.
+- The design's "2026-12-xx" dates are 2026-12-14.
+- The decisions README's `updated:` chains its predecessor (S1). Round 1 overwrote it and called that the field's convention; it is not.
+- P14 and P16′ were declared at the supersets the design's round 2 observed (c17; c08g), not at round 2's declarations.
+
+**Not done.**
+- `trace.toml`'s row for the lint still says pre-commit only, with a five-case self-test: filed as `#340`, because another session holds `trace.toml` dirty.
+- The staged mode still reads (a), (c) and (d) off the working tree: filed as `#341`. `#335` adds a mode and does not redefine the existing one.
+- The first CI run of the new step is read by the orchestrator after the push.
 
 ### `#336` — a re-run of a tuple that fails, is stopped or finds no data keeps the previous completed run's KPIs, bars, position curve and fills drawn beside its outcome ("⚠ <error>" with "Retry", "Cancelled — Run again", or "Note: …" beside "Re-run"), with nothing saying they belong to the earlier run
 
@@ -17864,3 +18137,38 @@ Every claim below is tagged. **MEASURED** = read or grepped off the `#275` fix t
 **Why it matters** (REASONED). A reader of the docs would expect the triangles and ghost signals to follow the paper loop bar by bar, and the strategies panel to refresh at each bar. They do not: they are the last hour as of the last chip click (`#328` names the coins they can then be drawn on). The `#275` design and fix had to measure the refetch triggers to rule out a `BarClose` refetch racing a run's markers.
 
 **Fix (proposed; its own change).** Rewrite the three chart docs to name the refetch's real triggers (a `SelectSymbol` or `LabSelectPair` in `cockpit_live`; the fixtures reseed on `SelectSymbol`), and name the Lab instead of the Charts screen. Rewrite `StrategiesRefreshed`'s to say that no production code sends it, or retire the variant (a decision of its own). It may ride with `#329`'s change (which decides `SelectSymbol`'s fate and so the docs' first trigger) or with `#328`'s refetch decision. It is a docs-only change, so no test is needed; if `#328` adds a `BarClose` refetch, these docs become true and only need checking.
+
+### `#340` — `trace.toml`'s `REQ-ADR-REGISTRY-ATOMIC-LINT-001` still describes the lint as pre-commit only, "per Q-ADR-WHEN=(a)", with a five-case self-test; since `#335` it also runs `--ci` in CI, per commit after its mark, with 49 cases
+
+**Status**: **`open`** 2026-12-14. Filed by the `#335` fix (its design's sibling 1, `#3xx-a` there). Read at HEAD `411ee499` with `git show`, because another session holds `trace.toml` dirty in the working tree, which is also why the `#335` fix does not touch it. Anchor-impacting: **no**. Severity: low (a stale description; no lint reads the text).
+
+Every claim below is tagged. **MEASURED** = read at HEAD `411ee499`; **REASONED** = inferred, not run.
+
+**The row** (MEASURED, `git show HEAD:_bmad-output/planning-artifacts/trace.toml`, `:2525-2548`).
+- `title` (`:2527`) says the script "enforces the contract via pre-commit hook (per Q-ADR-WHEN=(a) DURABLE)", and records Option C, "both", as "deferred v0.2.0+".
+- `tests` (`:2544`) says "self-test 5 cases + P-ADR-1 probe". HEAD's script has 7 cases; after `#335` it has 49, across two classes.
+- `state = "shipped"` (`:2546`). The ADR-0082 triad lint reads `state`, not the text, so the row passes `spec_lint` either way.
+
+**Why it matters** (REASONED). The ledger is where a reader looks for what a requirement's code enforces and how it is tested. Since `#335`, AD-18's per-commit rules are also checked in CI (`--ci`: for every non-merge commit after `ENFORCED_FROM`, (b), and (a) and (d) in the tree of each commit that touches the decisions directory), and the self-test count is 49. The row says neither, so a reader is told CI cannot catch what it now catches.
+
+**Fix (proposed; its own change).** Once the session that holds `trace.toml` dirty has landed, append a dated note to the row's `title` or `tests`. It should name `--ci` (bug-log `#335`), the mark `cb41720c`, the per-commit (a) and (d), the `WAIVED_COMMITS` ledger and the 49-case self-test, and record that Q-ADR-WHEN's Option C, both modes, is now built. Do not change `state`. No test is needed; the next `spec_lint` run is the check.
+
+### `#341` — `scripts/adr_registry_check.py`'s staged mode, which the pre-commit hook runs, reads invariants (a), (c) and (d) off the working tree, not the index being committed: a new ADR whose Registry row is written to disk but left unstaged passes the hook, and the commit lands without the row
+
+**Status**: **`open`** 2026-12-14. Filed by the `#335` fix (its design's sibling 2). Measured on the `#335` fix tree (HEAD `411ee499` plus the fix) in a throwaway repository. Pre-existing: (a), (c) and (d) have read the working tree since the lint's v0.1.0 (2026-05-30). Anchor-impacting: **no**. Severity: low. Since `#335`, CI's `--ci` catches the landed commit, but only after the push; main is not amended, so the remedy is a `WAIVED_COMMITS` entry, not a fix.
+
+Every claim below is tagged. **MEASURED** = read or run; **REASONED** = inferred, not run.
+
+**The code** (MEASURED, read on the `#335` fix tree).
+- `_run_pre_commit` takes the ADR files and the Registry ids from `_read_tree`, which globs the decisions directory and reads `README.md` from disk. Only invariant (b) comes from the index (`_staged_changes`, `git diff --cached`).
+- So (a) "every ADR has a row", (c) "status in the enum" and (d) "every row has a file" describe the working tree. A file or a row that is on disk but not staged counts as committed, and the PASS line's counts are the working tree's.
+
+**Measured** (the `#335` fix's script in a throwaway repository: `git archive HEAD` of the decisions directory, `GIT_*` scrubbed, no user or system config, dates pinned, the script's mark moved to the repository's root; `bug-designs/335-drafts/final/gate-logs/w341/`. Run on the round-1 script and again after the `#335` review round, with the same four results, `round2.txt`).
+- W1, a new ADR-0107 and a README `updated:` bump WITHOUT its row, both staged: `--pre-commit` rc `1`, `(a) registry-row-missing` for ADR-0107.
+- W2, the row then written to `README.md` on disk and NOT staged (1 row on disk, 0 in the index): `--pre-commit` rc `0`, "PASS — 105 ADR files, 105 Registry rows: (a) (c) (d) hold".
+- The commit made from that index has 0 rows for ADR-0107 (`git show HEAD:…/README.md`).
+- `--ci` over that commit: rc `1`, `(a) registry-row-missing`, "no row for ADR-0107 in README.md at commit …". It stays red after the row lands in the next commit, because the rule is per commit.
+
+**Why it matters** (REASONED). The hook is the gate meant to stop an ADR without its row before the commit exists. A half-staged change passes it: `git add` of the ADR with an older README, or `git add -p` leaving the row's hunk out. Its PASS line then reports a row count the commit does not have. Before `#335` nothing caught the landed commit. Since then CI catches it after the push, when the only remedy is a waiver.
+
+**Fix (proposed; its own change).** In the staged mode, read the README and the numbered ADR files from the index (`git ls-files -s` plus `git cat-file --batch` on the blobs), not the disk. `--ci` keeps its working-tree read: in CI, tree and HEAD coincide. Pin it with a W2-shaped pair: a row on disk but not staged gives rc `1`, and the same row staged gives rc `0`. Add a probe that points the read back at the disk and turns the pair red. The self-test's c17 (the staged read follows the hook's `GIT_INDEX_FILE`) must cover the new reads too.
