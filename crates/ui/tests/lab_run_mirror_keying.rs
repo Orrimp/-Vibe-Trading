@@ -4,7 +4,8 @@
 //! `#278` (ADR-0055 D10.7), also that the Lab chart's coin is the Lab's pair after every pair
 //! writer and both binaries' boot (K1-K9, W3, W4); since bug-log `#274` (ADR-0055 D10.8), also
 //! that a run's outcome (its error, notice or Stop, and the Run button's Retry or Cancelled) is
-//! drawn only under that tuple (O1-O12, W5).
+//! drawn only under that tuple (O1-O12, W5); since bug-log `#275` (ADR-0055 D10.9), also that a
+//! run's fills are drawn only while its result is (F1-F7, W6, W7).
 //!
 //! ## The bug
 //!
@@ -65,6 +66,15 @@
 //! | O11 | a run's outcome and its result share its requested tuple (`last_run_tuple` = `last_run_report.tuple`), with or without a mid-run click (`#275`'s cross-pin) |
 //! | O12 | the `#325` form: a Compare run whose request the `#279` door drops leaves the in-flight run's error undrawn under the cell's tuple |
 //! | W5 | the Lab view reads the outcome only through `LabState`'s `_on_screen` accessors, builds the Run button's state only through `run_state` and draws that state |
+//! | F1 | bug-log `#275` (ADR-0055 D10.9): a run completed under its own tuple tags the chart's markers with the id of the result it stored (`LabRunId`), and the Lab draws them (`Cockpit::chart_markers_on_screen`) |
+//! | F2 | every tuple writer after a completed run (strategy, range, source, pair, Open in Lab, Inspect, a Compare press, a committing Custom keystroke) hides its fills with its result; a Custom draft keystroke and a screen round trip keep both (the `#161` partners); the slot still holds the fills, hidden, not cleared |
+//! | F3 | the run's tuple coming back (a strategy away and back, an Open in Lab of the strategy on screen) redraws none of its fills, as it redraws none of its KPIs |
+//! | F4 | F2's partner in provenance: the live ledger's fills (`ChartMarkersLoaded`, with no run and after a run) and a boot seed carry no run and survive a strategy change |
+//! | F5 | a later run on another tuple, with no fills, draws none of an earlier run's |
+//! | F6 | review round: a later run of the SAME tuple with no fills (a plain re-run, a slow-SMA edit then a re-run, a re-run through a second `LabRunMirror`) draws none of an earlier run's; run 2's result has an id of its own; F1's `#161` partner in the run dimension (0 against 2) |
+//! | F7 | review round: a re-run of the tuple completed off screen after a strategy change leaves `last_run_report` holding it while another tuple is on screen, and nothing is drawn (the gate reads the result on screen, not the last stored one) |
+//! | W6 | only `lab/run_mirror.rs` builds `LabRunMarkersLoaded`; both binaries still dispatch `ChartMarkersLoaded` (the ledger's fetch, the fixtures reseed); no production source under `crates/ui/src` outside `state.rs` and `lab/run_mirror.rs` names the variant or the tag |
+//! | W7 | the Lab view reads the chart's markers only through `chart_markers_on_screen()` and never reads the tag |
 //!
 //! K2-K8 check three things after each message ([`coin_clauses`]): the chart's coin, the Lab's
 //! pair and the run `lab_run_config` builds (venue and symbol), each expected value derived from
@@ -79,10 +89,17 @@
 //! `LabRunRequested` while a run is in flight. O12 sends no chained request: it asserts that the
 //! binary's door would drop it.
 //!
+//! The F-tests (bug-log `#275`) read what the Lab draws of the chart's markers through the
+//! production gate ([`markers_drawn`]: `Cockpit::chart_markers_on_screen`, before the view's coin
+//! filter, which every fill here passes: they are all BTCUSDT and so is the chart), and the slot
+//! itself ([`markers_len`], `chart_markers_run`, against the stored result's id [`last_run`]),
+//! so a "drawn nothing" clause is not vacuous.
+//!
 //! The T-T4 probes (T246-P1..P19, H1..H3) and their measured red sets are recorded in bug-log
 //! `#246`; the `#278` probes (T278-R0, P1-P11, HK1) in bug-log `#278`; the `#274` probes (T274-R0,
-//! P2-P14, TH2) in bug-log `#274`. No cfg on any item: both CI legs list 37
-//! (`scripts/ci_test_target_counts.py`).
+//! P2-P14, TH2) in bug-log `#274`; the `#275` probes (T275-R0, P1-P9, H3, the review round's
+//! Q1-Q5 and the orchestrator's O1, O2) in bug-log `#275`. No cfg on any item: both CI legs
+//! list 46 (`scripts/ci_test_target_counts.py`).
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -98,7 +115,7 @@ use trading_core::{StrategyId, Symbol, Venue};
 use ui::lab::equity_loader::LabTuple;
 use ui::lab::persistence::RestoreOutcome;
 use ui::lab::run_mirror::LabRunMirror;
-use ui::lab::runner::{RunSummary, preload_notice};
+use ui::lab::runner::{LabRunId, RunSummary, preload_notice};
 use ui::lab::state::{DateRange, LabDataSource, LabState, Preset};
 use ui::leaderboard::LeaderboardLookback;
 use ui::screens::lab::run_state;
@@ -109,6 +126,8 @@ use ui::widgets::run_button::RunState;
 const COCKPIT_LIVE_SRC: &str = include_str!("../src/bin/cockpit_live.rs");
 const COCKPIT_SRC: &str = include_str!("../src/bin/cockpit.rs");
 const LAB_VIEW_SRC: &str = include_str!("../src/screens/lab.rs");
+/// The run mirror's source (W6, bug-log `#275`).
+const RUN_MIRROR_SRC: &str = include_str!("../src/lab/run_mirror.rs");
 
 fn t_a() -> LabTuple {
     LabTuple::new(
@@ -158,22 +177,22 @@ fn configured() -> Cockpit {
 }
 
 /// One message in the binary's order (module doc). Returns the fill count of a returned
-/// `ChartMarkersLoaded(Ok(f))`; any other returned message fails.
+/// `LabRunMarkersLoaded` (bug-log `#275`); any other returned message fails.
 fn step(c: &mut Cockpit, m: &mut LabRunMirror, msg: Message) -> Option<usize> {
     let mk = m.observe(&mut c.lab_state, &msg, || OffsetDateTime::UNIX_EPOCH);
     update(c, msg);
     match mk {
         None => None,
-        Some(Message::ChartMarkersLoaded(Ok(fills))) => {
+        Some(Message::LabRunMarkersLoaded { run, fills }) => {
             let n = fills.len();
-            let inner = step(c, m, Message::ChartMarkersLoaded(Ok(fills)));
+            let inner = step(c, m, Message::LabRunMarkersLoaded { run, fills });
             assert_eq!(
                 inner, None,
                 "the returned markers message, fed back, must return nothing"
             );
             Some(n)
         }
-        Some(other) => panic!("observe returned {other:?}; only ChartMarkersLoaded(Ok) is allowed"),
+        Some(other) => panic!("observe returned {other:?}; only LabRunMarkersLoaded is allowed"),
     }
 }
 
@@ -254,6 +273,11 @@ impl Clauses {
         self.red += usize::from(!good);
         self.lines
             .push(format!("[{}] {text}", if good { "ok" } else { "RED" }));
+    }
+    /// Take `other`'s clauses (W6 reads several files).
+    fn absorb(&mut self, other: Clauses) {
+        self.red += other.red;
+        self.lines.extend(other.lines);
     }
     fn assert(self, what: &str) {
         assert!(
@@ -1923,5 +1947,624 @@ fn the_lab_view_reads_the_run_outcome_only_through_its_on_screen_gate() {
         "W5 (bug-log #274): screens::lab must read the run's outcome only through LabState's \
          _on_screen accessors, build the Run button's state only through run_state and draw that \
          state",
+    );
+}
+
+// ── bug-log #275: a Lab run's markers are drawn only with its result (ADR-0055 D10.9) ──
+
+/// The markers the Lab draws, before its coin filter (`Cockpit::chart_markers_on_screen`).
+fn markers_drawn(c: &Cockpit) -> usize {
+    c.chart_markers_on_screen().len()
+}
+
+/// The id of the last stored run result, on screen or not (`LabState::last_run_report`).
+fn last_run(c: &Cockpit) -> Option<LabRunId> {
+    c.lab_state.last_run_report.as_ref().map(|r| r.run_id)
+}
+
+/// T_A's twin on [`custom`]'s committed range (F2's draft and commit rows).
+fn t_custom() -> LabTuple {
+    LabTuple::new(
+        &StrategyId::new("v0.sma"),
+        Venue::Binance,
+        &Symbol::new("BTCUSDT"),
+        DateRange::Custom {
+            start_raw: SmolStr::new("2024-01-01T00:00:00Z"),
+            end_raw: SmolStr::new("2024-02-01T00:00:00Z"),
+        },
+        LabDataSource::Synthetic,
+    )
+}
+
+/// [`configured`] with a committed Custom range, so a keystroke is classified against a Custom
+/// live range (a Preset one classifies every keystroke as `Clear`,
+/// `LabState::classify_custom_edit`).
+fn custom() -> Cockpit {
+    let mut c = configured();
+    update(
+        &mut c,
+        Message::LabSelectRange(DateRange::Custom {
+            start_raw: SmolStr::new("2024-01-01T00:00:00Z"),
+            end_raw: SmolStr::new("2024-02-01T00:00:00Z"),
+        }),
+    );
+    c
+}
+
+/// `c`, then a run requested and completed on screen with 2 fills. HARNESS: the run's 2 fills
+/// reached the chart's slot (D10.4, `#246`'s dispatch; the tag is F1's subject, not asserted
+/// here).
+fn ran_from(mut c: Cockpit) -> (Cockpit, LabRunMirror) {
+    let mut m = LabRunMirror::default();
+    step(&mut c, &mut m, Message::LabRunRequested);
+    let returned = step(&mut c, &mut m, ok(12, 2));
+    assert!(
+        returned == Some(2) && markers_len(&c) == Some(2),
+        "HARNESS: the run returned its 2 fills ({returned:?}) and the slot holds them ({:?})",
+        markers_len(&c)
+    );
+    (c, m)
+}
+
+/// [`ran_from`] on [`configured`]: T_A's run, on screen.
+fn ran() -> (Cockpit, LabRunMirror) {
+    ran_from(configured())
+}
+
+/// F1 — bug-log `#275` (ADR-0055 D10.9), the populated state: a run completed under its own
+/// tuple tags the chart's markers with the id of the result it stored, and the Lab draws them.
+#[test]
+fn a_completed_runs_fills_are_drawn_and_carry_its_run() {
+    let (c, _m) = ran();
+    let mut k = Clauses::default();
+    k.check(
+        c.chart_markers_run.is_some() && c.chart_markers_run == last_run(&c),
+        format!(
+            "chart_markers_run is the stored result's id: tag {:?}, last {:?}",
+            c.chart_markers_run,
+            last_run(&c)
+        ),
+    );
+    k.check(
+        markers_drawn(&c) == 2,
+        format!(
+            "chart_markers_on_screen() holds the run's 2 fills: {}",
+            markers_drawn(&c)
+        ),
+    );
+    k.assert("F1 (bug-log #275): a completed run's fills are drawn and carry its run");
+}
+
+/// F2 — bug-log `#275`, the event-layer pair: every tuple writer after a completed run hides
+/// its fills with its result (want 0), and the two messages that keep the tuple and the result
+/// (a Custom draft keystroke, a screen round trip) keep them drawn (want 2, the `#161` partners).
+/// Each row: the drawn count; the slot still holds the run's 2 fills under its id (the gate
+/// hides, nothing clears); and the fills go exactly when the KPIs go.
+#[test]
+fn a_tuple_writer_after_a_completed_run_hides_its_fills() {
+    let v1 = || StrategyId::new("v1.momentum");
+    let rows: Vec<(&str, bool, Vec<Message>, usize)> = vec![
+        (
+            "strategy",
+            false,
+            vec![Message::LabSelectPrimaryStrategy(v1())],
+            0,
+        ),
+        (
+            "range",
+            false,
+            vec![Message::LabSelectRange(DateRange::Preset(Preset::H2_2024))],
+            0,
+        ),
+        (
+            "source",
+            false,
+            vec![Message::LabSelectDataSource(LabDataSource::YahooCache)],
+            0,
+        ),
+        (
+            "pair",
+            false,
+            vec![Message::LabSelectPair(
+                Venue::Binance,
+                Symbol::new("ETHUSDT"),
+            )],
+            0,
+        ),
+        (
+            "Open in Lab",
+            false,
+            vec![Message::OpenStrategyInLab(v1())],
+            0,
+        ),
+        (
+            "Inspect",
+            false,
+            vec![Message::InspectStrategyFromLeaderboard {
+                strategy: v1(),
+                coin: Symbol::new("BTCUSDT"),
+                lookback: LeaderboardLookback::H2_2024,
+            }],
+            0,
+        ),
+        (
+            "Compare press",
+            false,
+            vec![Message::OpenLabFromCompare {
+                strategy: v1(),
+                pair: Some((Venue::Binance, Symbol::new("BTCUSDT"))),
+                range: DateRange::Preset(Preset::H1_2024),
+            }],
+            0,
+        ),
+        (
+            "Custom commit",
+            true,
+            vec![Message::LabCustomRangeEdited {
+                start_raw: SmolStr::new("2024-01-01T00:00:00Z"),
+                end_raw: SmolStr::new("2024-03-01T00:00:00Z"),
+            }],
+            0,
+        ),
+        (
+            "Custom draft",
+            true,
+            vec![Message::LabCustomRangeEdited {
+                start_raw: SmolStr::new("2024-01-01T00:00:00Z"),
+                end_raw: SmolStr::new("2024-03"),
+            }],
+            2,
+        ),
+        (
+            "screen round trip",
+            false,
+            vec![
+                Message::SwitchScreen(Screen::Live),
+                Message::SwitchScreen(Screen::Lab),
+            ],
+            2,
+        ),
+    ];
+    let mut k = Clauses::default();
+    for (name, on_custom, msgs, want) in rows {
+        let (base_tuple, (mut c, mut m)) = if on_custom {
+            (t_custom(), ran_from(custom()))
+        } else {
+            (t_a(), ran())
+        };
+        let run1 = last_run(&c);
+        for msg in msgs {
+            step(&mut c, &mut m, msg);
+        }
+        if on_custom {
+            let committed =
+                c.lab_state.custom_draft.is_none() && c.lab_state.range != base_tuple.range;
+            assert!(
+                committed == (want == 0),
+                "HARNESS: {name} is a {} keystroke (draft {:?}, range {:?})",
+                if want == 0 { "committing" } else { "draft" },
+                c.lab_state.custom_draft,
+                c.lab_state.range
+            );
+        }
+        k.check(
+            markers_drawn(&c) == want,
+            format!("{name}: drawn {}, want {want}", markers_drawn(&c)),
+        );
+        k.check(
+            markers_len(&c) == Some(2) && run1.is_some() && c.chart_markers_run == run1,
+            format!(
+                "{name}: the slot still holds the run's 2 fills under its id: {:?}, tag {:?}, \
+                 run {run1:?}",
+                markers_len(&c),
+                c.chart_markers_run
+            ),
+        );
+        k.check(
+            (want == 0) == on_screen_trades(&c).is_none(),
+            format!(
+                "{name}: the fills go with the KPIs: last_run_on_screen trades {:?}",
+                on_screen_trades(&c)
+            ),
+        );
+    }
+    k.assert("F2 (bug-log #275): a tuple writer after a completed run hides its fills");
+}
+
+/// F3 — bug-log `#275`: the run's tuple coming back does not redraw its fills, as it does not
+/// redraw its KPIs (the result was dropped): a strategy away and back, and an Open in Lab of
+/// the strategy on screen (the tuple never moves, the result goes). HARNESS: T_A is on screen.
+/// The slot clause keeps the pass from being vacuous (`#187`): the fills are there, hidden.
+#[test]
+fn a_runs_tuple_that_comes_back_does_not_redraw_its_fills() {
+    let rows: Vec<(&str, Vec<Message>)> = vec![
+        (
+            "strategy away and back",
+            vec![
+                Message::LabSelectPrimaryStrategy(StrategyId::new("v1.momentum")),
+                Message::LabSelectPrimaryStrategy(StrategyId::new("v0.sma")),
+            ],
+        ),
+        (
+            "Open in Lab of v0.sma",
+            vec![Message::OpenStrategyInLab(StrategyId::new("v0.sma"))],
+        ),
+    ];
+    let mut k = Clauses::default();
+    for (name, msgs) in rows {
+        let (mut c, mut m) = ran();
+        let run1 = last_run(&c);
+        for msg in msgs {
+            step(&mut c, &mut m, msg);
+        }
+        assert_eq!(
+            c.lab_state.tuple(),
+            Some(t_a()),
+            "HARNESS: {name} leaves T_A on screen"
+        );
+        k.check(
+            markers_drawn(&c) == 0,
+            format!("{name}: drawn {}, want 0", markers_drawn(&c)),
+        );
+        k.check(
+            markers_len(&c) == Some(2) && run1.is_some() && c.chart_markers_run == run1,
+            format!(
+                "{name}: the slot holds the run's 2 fills under its id: {:?}, tag {:?}, run \
+                 {run1:?}",
+                markers_len(&c),
+                c.chart_markers_run
+            ),
+        );
+        k.check(
+            on_screen_trades(&c).is_none(),
+            format!("{name}: no result on screen: {:?}", on_screen_trades(&c)),
+        );
+    }
+    k.assert("F3 (bug-log #275): a run's tuple coming back does not redraw its fills");
+}
+
+/// F4 — bug-log `#275`, F2's `#161` partner in the provenance dimension: the same writer
+/// leaves markers that came from no run drawn. (a) the live ledger's (`ChartMarkersLoaded`)
+/// with no run; (b) the live ledger's after a run (the message clears the tag); (c) a boot
+/// seed written straight into the slot (`bin/cockpit.rs`'s, `test_support`'s).
+#[test]
+fn live_ledger_markers_carry_no_run_and_survive_a_tuple_change() {
+    let ledger = |n| {
+        Message::ChartMarkersLoaded(Ok(ui::fixtures::synthetic_fills_for(
+            Venue::Binance,
+            &Symbol::new("BTCUSDT"),
+            n,
+        )))
+    };
+    let away = || Message::LabSelectPrimaryStrategy(StrategyId::new("v1.momentum"));
+    let mut k = Clauses::default();
+    // (a)
+    let (mut c, mut m) = (configured(), LabRunMirror::default());
+    step(&mut c, &mut m, ledger(3));
+    k.check(
+        c.chart_markers_run.is_none() && markers_drawn(&c) == 3,
+        format!(
+            "(a) ledger, no run: tag {:?}, drawn {}",
+            c.chart_markers_run,
+            markers_drawn(&c)
+        ),
+    );
+    step(&mut c, &mut m, away());
+    k.check(
+        markers_drawn(&c) == 3,
+        format!("(a) after the strategy change: drawn {}", markers_drawn(&c)),
+    );
+    // (b)
+    let (mut c, mut m) = ran();
+    step(&mut c, &mut m, ledger(3));
+    k.check(
+        c.chart_markers_run.is_none() && markers_len(&c) == Some(3),
+        format!(
+            "(b) ledger after a run: tag {:?}, slot {:?}",
+            c.chart_markers_run,
+            markers_len(&c)
+        ),
+    );
+    step(&mut c, &mut m, away());
+    k.check(
+        markers_drawn(&c) == 3,
+        format!("(b) after the strategy change: drawn {}", markers_drawn(&c)),
+    );
+    // (c)
+    let (mut c, mut m) = (configured(), LabRunMirror::default());
+    c.chart_markers = PanelState::Ready(ui::fixtures::synthetic_fills_for(
+        Venue::Binance,
+        &Symbol::new("BTCUSDT"),
+        4,
+    ));
+    step(&mut c, &mut m, away());
+    k.check(
+        c.chart_markers_run.is_none() && markers_drawn(&c) == 4,
+        format!(
+            "(c) a boot seed after the strategy change: tag {:?}, drawn {}",
+            c.chart_markers_run,
+            markers_drawn(&c)
+        ),
+    );
+    k.assert("F4 (bug-log #275): markers from no run survive a tuple change");
+}
+
+/// F5 — bug-log `#275`: a later run on another tuple that has no fills does not draw an
+/// earlier run's (HEAD drew run 1's triangles under run 2's KPIs). The slot still holds run 1's.
+#[test]
+fn a_later_run_on_another_tuple_does_not_draw_an_earlier_runs_fills() {
+    let (mut c, mut m) = ran();
+    let run1 = last_run(&c);
+    step(
+        &mut c,
+        &mut m,
+        Message::LabSelectPrimaryStrategy(StrategyId::new("v1.momentum")),
+    );
+    step(&mut c, &mut m, Message::LabRunRequested);
+    let returned = step(&mut c, &mut m, ok(7, 0));
+    let mut k = Clauses::default();
+    k.check(
+        returned.is_none() && on_screen_trades(&c) == Some(7),
+        format!(
+            "run 2 is on screen with no markers message: returned {returned:?}, trades {:?}",
+            on_screen_trades(&c)
+        ),
+    );
+    k.check(
+        markers_drawn(&c) == 0,
+        format!("drawn {}, want 0", markers_drawn(&c)),
+    );
+    k.check(
+        markers_len(&c) == Some(2) && run1.is_some() && c.chart_markers_run == run1,
+        format!(
+            "the slot still holds run 1's 2 fills under its id: {:?}, tag {:?}, run 1 {run1:?}",
+            markers_len(&c),
+            c.chart_markers_run
+        ),
+    );
+    k.assert("F5 (bug-log #275): a later run does not draw an earlier run's fills");
+}
+
+/// F6 — bug-log `#275`, review round (R1): a later run of the SAME tuple that sends no fills
+/// does not draw an earlier run's. A tag that named the tuple drew run 1's triangles,
+/// "(1 trades)" and volume bars beside run 2's KPIs: a slow-SMA edit (`LabSetSmaSlow`, which no
+/// `LabTuple` field holds) and a re-run with no trades. F1's `#161` partner in the run
+/// dimension: the same tuple and one more completed run, want 0 against F1's 2. Rows: a plain
+/// re-run, the slow-SMA edit then a re-run, and a re-run through a second `LabRunMirror` (an id
+/// is the process's, not a mirror's: `LabRunId`). Each row: run 2 is on screen and is another
+/// result, nothing is drawn, and the slot still holds run 1's 2 fills under run 1's id.
+#[test]
+fn a_same_tuple_rerun_with_no_fills_does_not_draw_an_earlier_runs_fills() {
+    let rows: [(&str, Option<Message>, bool); 3] = [
+        ("a re-run", None, false),
+        (
+            "a slow-SMA edit, then a re-run",
+            Some(Message::LabSetSmaSlow("400".to_owned())),
+            false,
+        ),
+        ("a re-run through a second mirror", None, true),
+    ];
+    let mut k = Clauses::default();
+    for (name, edit, second_mirror) in rows {
+        let (mut c, mut m) = ran();
+        let run1 = last_run(&c);
+        if let Some(msg) = edit {
+            step(&mut c, &mut m, msg);
+        }
+        if second_mirror {
+            m = LabRunMirror::default();
+        }
+        step(&mut c, &mut m, Message::LabRunRequested);
+        let returned = step(&mut c, &mut m, ok(7, 0));
+        assert_eq!(
+            c.lab_state.tuple(),
+            Some(t_a()),
+            "HARNESS: {name} leaves T_A on screen"
+        );
+        k.check(
+            returned.is_none() && on_screen_trades(&c) == Some(7),
+            format!(
+                "{name}: run 2 is on screen with no markers message: returned {returned:?}, \
+                 trades {:?}",
+                on_screen_trades(&c)
+            ),
+        );
+        k.check(
+            run1.is_some() && last_run(&c).is_some() && last_run(&c) != run1,
+            format!(
+                "{name}: run 2's result has an id of its own: {:?}, run 1's {run1:?}",
+                last_run(&c)
+            ),
+        );
+        k.check(
+            markers_drawn(&c) == 0,
+            format!("{name}: drawn {}, want 0", markers_drawn(&c)),
+        );
+        k.check(
+            markers_len(&c) == Some(2) && c.chart_markers_run == run1,
+            format!(
+                "{name}: the slot still holds run 1's 2 fills under its id: {:?}, tag {:?}",
+                markers_len(&c),
+                c.chart_markers_run
+            ),
+        );
+    }
+    k.assert(
+        "F6 (bug-log #275): a same-tuple re-run with no fills does not draw an earlier run's fills",
+    );
+}
+
+/// F7 — bug-log `#275`, review round (the orchestrator's T275-O1 survivor): the gate reads the
+/// result ON SCREEN, not the last stored one. Run A with fills (drawn, tagged), a re-run of A,
+/// a strategy change to B while it runs, and its completion off screen: `last_run_report` then
+/// holds A's second run while B is on screen. HARNESS: B is on screen, `last_run_report` holds
+/// the second run (A's tuple, its 9 trades; run 1 had 12) and no markers message came back.
+/// Nothing is drawn, and the slot still holds run 1's 2 fills under run 1's id.
+#[test]
+fn a_rerun_completed_off_screen_draws_no_fills_under_the_tuple_on_screen() {
+    let (mut c, mut m) = ran();
+    let run1 = last_run(&c);
+    step(&mut c, &mut m, Message::LabRunRequested);
+    step(
+        &mut c,
+        &mut m,
+        Message::LabSelectPrimaryStrategy(StrategyId::new("v1.momentum")),
+    );
+    let returned = step(&mut c, &mut m, ok(9, 0));
+    let last = c.lab_state.last_run_report.as_ref();
+    assert!(
+        c.lab_state.tuple().is_some_and(|t| t != t_a())
+            && last.is_some_and(|r| r.tuple == t_a() && r.kpis.trade_count == 9)
+            && run1.is_some()
+            && returned.is_none(),
+        "HARNESS: B on screen ({:?}), last_run_report the second run of A ({:?}, trades {:?}), \
+         run 1's id {run1:?}, no markers message ({returned:?})",
+        c.lab_state.tuple(),
+        last.map(|r| &r.tuple),
+        last.map(|r| r.kpis.trade_count)
+    );
+    let mut k = Clauses::default();
+    k.check(
+        markers_drawn(&c) == 0,
+        format!("drawn {}, want 0", markers_drawn(&c)),
+    );
+    k.check(
+        markers_len(&c) == Some(2) && c.chart_markers_run == run1,
+        format!(
+            "the slot still holds run 1's 2 fills under its id: {:?}, tag {:?}",
+            markers_len(&c),
+            c.chart_markers_run
+        ),
+    );
+    k.assert("F7 (bug-log #275): a re-run completed off screen draws no fills");
+}
+
+/// W6 — bug-log `#275` (ADR-0055 D10.9, `#190` wiring): a Lab run's fills reach the chart only
+/// through the run mirror, tagged; every other producer stays untagged. `lab/run_mirror.rs`
+/// builds one `LabRunMarkersLoaded` and no `ChartMarkersLoaded`; the live ledger's fetch and
+/// the fixtures reseed still dispatch `ChartMarkersLoaded`; and no production source under
+/// `crates/ui/src` other than `state.rs` (the variant, its arm, the field and the gate) and
+/// `lab/run_mirror.rs` names `LabRunMarkersLoaded` or `chart_markers_run`, the binaries
+/// included (each file cut at its first `mod tests {`).
+#[test]
+fn run_markers_are_tagged_only_by_the_run_mirror() {
+    let mut k = Clauses::default();
+    let (mirror, mirror_lines) = flat(RUN_MIRROR_SRC);
+    assert_eq!(
+        mirror.matches("pubfnobserve(").count(),
+        1,
+        "HARNESS: lab/run_mirror.rs is the run mirror (one `pub fn observe(`)"
+    );
+    k.absorb(needle_report(
+        &mirror,
+        &mirror_lines,
+        &[
+            ("Message::LabRunMarkersLoaded{", 1),
+            ("ChartMarkersLoaded", 0),
+        ],
+    ));
+    let (live, live_lines) = production_flat(COCKPIT_LIVE_SRC, "cockpit_live.rs");
+    k.absorb(needle_report(
+        &live,
+        &live_lines,
+        &[("Message::ChartMarkersLoaded,", 1)],
+    ));
+    let (fixtures, fixtures_lines) = flat(COCKPIT_SRC);
+    k.absorb(needle_report(
+        &fixtures,
+        &fixtures_lines,
+        &[("Message::ChartMarkersLoaded(Ok(fills))", 1)],
+    ));
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    let (mut stack, mut seen, mut offenders) = (vec![root.clone()], Vec::new(), Vec::new());
+    while let Some(dir) = stack.pop() {
+        for entry in std::fs::read_dir(&dir).expect("HARNESS: crates/ui/src is readable") {
+            let path = entry.expect("HARNESS: a directory entry").path();
+            if path.is_dir() {
+                stack.push(path);
+                continue;
+            }
+            if path.extension().and_then(|e| e.to_str()) != Some("rs") {
+                continue;
+            }
+            let rel = path
+                .strip_prefix(&root)
+                .expect("HARNESS: under src")
+                .to_string_lossy()
+                .replace('\\', "/");
+            let src = std::fs::read_to_string(&path).expect("HARNESS: a readable source");
+            let (mut code, lines) = flat(&src);
+            if let Some(cut) = code.find("modtests{") {
+                code.truncate(cut);
+            }
+            if rel == "state.rs" {
+                // The variant and its arm, and the arm is the one writer of a run's tag.
+                k.absorb(needle_report(
+                    &code,
+                    &lines,
+                    &[
+                        ("Message::LabRunMarkersLoaded{run,fills}=>", 1),
+                        ("LabRunMarkersLoaded", 2),
+                        ("chart_markers_run=Some(", 1),
+                    ],
+                ));
+            } else if rel != "lab/run_mirror.rs" {
+                for needle in ["LabRunMarkersLoaded", "chart_markers_run"] {
+                    for (i, _) in code.match_indices(needle) {
+                        offenders.push(format!("src/{rel}:{} `{needle}`", lines[i]));
+                    }
+                }
+            }
+            seen.push(rel);
+        }
+    }
+    let must_see = [
+        "state.rs",
+        "lab/run_mirror.rs",
+        "bin/cockpit_live.rs",
+        "bin/cockpit.rs",
+    ];
+    assert!(
+        must_see.iter().all(|f| seen.iter().any(|s| s == f)),
+        "HARNESS: the walk reads {must_see:?}; it read {} file(s)",
+        seen.len()
+    );
+    k.check(
+        offenders.is_empty(),
+        format!(
+            "{} production source(s) walked; outside state.rs and lab/run_mirror.rs nothing names \
+             LabRunMarkersLoaded or chart_markers_run: {offenders:?}",
+            seen.len()
+        ),
+    );
+    k.assert(
+        "W6 (bug-log #275): only ui::lab::run_mirror::LabRunMirror::observe may tag the chart's \
+         markers with a run",
+    );
+}
+
+/// W7 — bug-log `#275` (ADR-0055 D10.9): the Lab view reads the chart's markers only through
+/// `Cockpit::chart_markers_on_screen` (the call is the one `.chart_markers` match) and never
+/// reads the tag. Declared limit, as W2's: a destructuring read has no dot.
+#[test]
+fn the_lab_view_reads_markers_only_through_chart_markers_on_screen() {
+    let (production, line_of) = production_flat(LAB_VIEW_SRC, "screens/lab.rs");
+    assert_eq!(
+        production.matches("kpi_strip::view_for_lab(").count(),
+        1,
+        "HARNESS: screens/lab.rs is the Lab view (one `kpi_strip::view_for_lab(` call)"
+    );
+    let k = needle_report(
+        &production,
+        &line_of,
+        &[
+            ("model.chart_markers_on_screen()", 1),
+            (".chart_markers", 1),
+            ("chart_markers_run", 0),
+        ],
+    );
+    k.assert(
+        "W7 (bug-log #275): screens::lab::view must read the chart's markers only through \
+         Cockpit::chart_markers_on_screen",
     );
 }

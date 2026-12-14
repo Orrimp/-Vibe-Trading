@@ -38,6 +38,7 @@
 //! queries in `cockpit_live.rs`).
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rust_decimal::Decimal;
 use smol_str::SmolStr;
@@ -55,6 +56,32 @@ use crate::lab::equity_loader::LabTuple;
 
 // ── RunReportMirror (T-D-N10) ─────────────────────────────────────────────────
 
+/// One stored Lab run result's identity (bug-log `#275`, ADR-0055 D10.9): the Lab draws a run's
+/// fills only while the result on screen is the run they came from
+/// (`Cockpit::chart_markers_on_screen`). The tuple cannot tell two runs apart: a re-run of the
+/// same tuple (a slow-SMA edit, which no tuple field holds; a rolling preset; a cache refresh)
+/// is another run under the same tuple.
+///
+/// The counter is process-wide, so an id is unique for the process's life and thus for any
+/// Cockpit's: it is in no `LabState` (whose `Clone` drops the mirrors, the `#215` trap, and
+/// which a session restore builds afresh, `Cockpit::ready`), no `Cockpit`
+/// (`LabRunMirror::observe` sees only the `LabState`) and no `LabRunMirror` (a second instance
+/// would count from zero again). It is not serialized, and it is not `generated_at`, which a
+/// test pins for every run.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct LabRunId(u64);
+
+impl LabRunId {
+    /// An id no earlier call in this process returned. Production mints one per stored result,
+    /// in `lab::run_mirror` (and the fixtures one per fake result); a test mints its own for a
+    /// `RunReportMirror` it builds. Wraps after 2^64 calls.
+    #[must_use]
+    pub fn mint() -> Self {
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Self(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
 /// In-memory mirror of a completed backtest run result.
 ///
 /// Held in `LabState.last_run_report` / `prev_run_report` (T-D-N10 / D3). Stored by
@@ -63,7 +90,9 @@ use crate::lab::equity_loader::LabTuple;
 /// NOT serialized (persistence schema `version: 1` is unchanged).
 #[derive(Debug, Clone)]
 pub struct RunReportMirror {
-    /// The tuple the run was requested for (captured at `LabRunRequested`; identifies the run).
+    /// This result's identity ([`LabRunId`]), minted when it is stored (bug-log `#275`).
+    pub run_id: LabRunId,
+    /// The tuple the run was requested for (captured at `LabRunRequested`).
     pub tuple: LabTuple,
     /// Per-bar equity series ordered oldest-first `(timestamp_millis, equity_usdt)`.
     pub equity_series: Arc<Vec<(i64, Decimal)>>,
@@ -110,7 +139,7 @@ pub enum RunOutcome {
 ///
 /// v2 / Q3=(a) — carries the in-memory equity series + fills + KPIs
 /// so the binary-side wrapper can build a `RunReportMirror` and
-/// dispatch `ChartMarkersLoaded` without re-reading the written
+/// dispatch the run's fills (`LabRunMarkersLoaded`, bug-log `#275`) without re-reading the written
 /// Markdown report from disk.
 #[derive(Debug, Clone)]
 pub struct RunSummary {

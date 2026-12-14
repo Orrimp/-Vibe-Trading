@@ -1280,6 +1280,7 @@ pub fn fake_run_report_mirror_pair() -> (
         })
         .collect();
     let last = RunReportMirror {
+        run_id: crate::lab::runner::LabRunId::mint(),
         tuple: tuple.clone(),
         equity_series: Arc::new(last_series),
         kpis: BacktestKpis {
@@ -1307,6 +1308,7 @@ pub fn fake_run_report_mirror_pair() -> (
         })
         .collect();
     let prev = RunReportMirror {
+        run_id: crate::lab::runner::LabRunId::mint(),
         tuple,
         equity_series: Arc::new(prev_series),
         kpis: BacktestKpis {

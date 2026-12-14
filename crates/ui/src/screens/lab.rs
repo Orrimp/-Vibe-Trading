@@ -16,10 +16,11 @@
 //! 4. **Volume histogram** below the chart at fixed 80-px height
 //!    (R7.2, Q5).
 //!
-//! Compose-time derivation: `VolumeBin`s are built from
-//! `model.chart_markers` aggregated per `Bar.close_ts`; the cumulative
-//! tile numbers come from the same `chart_markers` slice; the open-
-//! position mirror filters `model.positions` to the active symbol.
+//! Compose-time derivation: `VolumeBin`s are built from the markers the
+//! Lab draws (`Cockpit::chart_markers_on_screen`, bug-log `#275`, filtered
+//! to the chart's coin) aggregated per `Bar.close_ts`; the cumulative tile
+//! numbers come from the same slice; the open-position mirror filters
+//! `model.positions` to the active symbol.
 //!
 //! **Zero string literals** — copy via `crate::strings`.
 //! **Zero hex colours** — tokens via `crate::theme`.
@@ -598,10 +599,8 @@ pub fn view(model: &Cockpit, mode: ThemeMode) -> crate::Element<'_> {
     // single-symbol scenarios this filter is a no-op (all bars/fills share
     // one symbol). For cross-sectional this is the operator-visible win.
     let active_symbol_ref = active.as_ref().map(|(_, s)| s.clone());
-    let all_markers: Vec<FillView> = match &model.chart_markers {
-        PanelState::Ready(v) => v.clone(),
-        _ => Vec::new(),
-    };
+    // bug-log #275 (ADR-0055 D10.9): a Lab run's fills are drawn only with its result.
+    let all_markers: Vec<FillView> = model.chart_markers_on_screen().to_vec();
     let active_markers: Vec<FillView> = if let Some(sym) = active_symbol_ref.as_ref() {
         all_markers
             .into_iter()
@@ -1098,8 +1097,9 @@ fn training_panel(model: &Cockpit, mode: ThemeMode) -> crate::Element<'_> {
 
 // ── Tile + mirror widget helpers (T2022, T2024) ─────────────────────────────
 
-/// Cumulative-window-volume summary: derived from the active
-/// `chart_markers` slice at compose time. Pure function for testability.
+/// Cumulative-window-volume summary: derived from the markers the Lab
+/// draws (`Cockpit::chart_markers_on_screen`, coin-filtered) at compose
+/// time. Pure function for testability.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct WindowVolumeTotals {
     pub buys_usdt: Decimal,
@@ -1147,7 +1147,7 @@ pub fn position_for_symbol(model: &Cockpit, symbol: &Symbol) -> Option<PositionV
     }
 }
 
-/// T2023 — aggregate `chart_markers` into one `VolumeBin` per `Bar`. Each
+/// T2023 — aggregate the drawn markers into one `VolumeBin` per `Bar`. Each
 /// bin sums the fills whose `venue_ts` falls inside the bar's
 /// `[open_ts, close_ts]` window. Bars with zero fills become
 /// `VolumeBin::default()` (R7.6 — empty bins still render as a slot so

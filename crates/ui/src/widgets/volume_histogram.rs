@@ -100,8 +100,8 @@ fn histogram_plot_rect(size: Size, align: Alignment) -> Rectangle {
 
 /// One histogram bin — paired buy + sell USDT-notional totals for a bar.
 /// Local to this widget; built at compose time in
-/// [`crate::screens::lab`] from `model.chart_markers` aggregated per
-/// `Bar.close_ts`.
+/// [`crate::screens::lab`] from the markers the Lab draws
+/// (`Cockpit::chart_markers_on_screen`, bug-log `#275`) aggregated per `Bar.close_ts`.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct VolumeBin {
     pub buys_usdt: Decimal,

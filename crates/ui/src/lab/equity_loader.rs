@@ -1975,6 +1975,7 @@ id: sma_crossover
         use std::sync::Arc;
         use trading_core::{Money, Usdt};
         crate::lab::runner::RunReportMirror {
+            run_id: crate::lab::runner::LabRunId::mint(),
             tuple,
             equity_series: Arc::new(samples),
             kpis: BacktestKpis {

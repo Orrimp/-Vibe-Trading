@@ -58,6 +58,7 @@ fn apply_wrapper(cockpit: &mut Cockpit, summary: &RunSummary) {
     };
     if let Some(tuple) = pre_tuple {
         let mirror = RunReportMirror {
+            run_id: ui::lab::runner::LabRunId::mint(),
             tuple,
             equity_series: Arc::new(summary.equity_series.clone()),
             kpis: summary.kpis.clone(),
@@ -133,7 +134,9 @@ async fn e2e_btc_sma_last30d_renders_triangles() {
 
     ui::state::update(&mut cockpit, Message::LabRunCompleted(Ok(summary.clone())));
     apply_wrapper(&mut cockpit, &summary);
-    // Also dispatch ChartMarkersLoaded as cockpit_live does for non-empty fills.
+    // The pre-bug-log-#275 shape, kept with `apply_wrapper` (#264: pins nothing of the binary):
+    // cockpit_live now dispatches LabRunMarkersLoaded from LabRunMirror::observe. The asserts
+    // below read the raw slot only, not what the Lab draws (keying F1, render L23 pin that).
     ui::state::update(
         &mut cockpit,
         Message::ChartMarkersLoaded(Ok(summary.fills.clone())),

@@ -1716,8 +1716,9 @@ impl AppState {
         self.training_activity.observe(&msg);
 
         // bug-log #246: a Lab run's result is stored under the tuple the run was REQUESTED for
-        // (captured at LabRunRequested), not the one on screen when it completes, and its fills
-        // become the chart's markers only while that tuple is on screen (ui::lab::run_mirror).
+        // (captured at LabRunRequested), not the one on screen when it completes, and its fills,
+        // tagged with the id of that stored result, are drawn only while that result is the one
+        // on screen (ui::lab::run_mirror, Cockpit::chart_markers_on_screen; bug-log #275).
         // Here, before `msg` moves into `update`; the markers message is returned below.
         let lab_run_markers = self.lab_run_mirror.observe(
             &mut self.cockpit.lab_state,
@@ -1867,7 +1868,8 @@ impl AppState {
         }
 
         // T-D1.3 / T-D1.5 (lab-end-to-end-v2) / bug-log #246: `lab_run_mirror.observe` above
-        // stored the run's result; its fills reach the chart only while its tuple is on screen.
+        // stored the run's result; its fills reach the chart tagged with that result's id and are
+        // drawn only while that result is the one on screen (bug-log #275).
         if let Some(markers) = lab_run_markers {
             return iced::Task::done(markers);
         }
@@ -2305,6 +2307,7 @@ mod tests {
         // A copy of the pre-bug-log-#246 rotation, which the binary no longer holds (#264).
         if let Some(tuple) = pre_tuple {
             let mirror = RunReportMirror {
+                run_id: ui::lab::runner::LabRunId::mint(),
                 tuple,
                 equity_series: std::sync::Arc::new(summary.equity_series.clone()),
                 kpis: summary.kpis.clone(),
@@ -2366,6 +2369,7 @@ mod tests {
             };
             if let Some(tuple) = pre_tuple {
                 let mirror = RunReportMirror {
+                    run_id: ui::lab::runner::LabRunId::mint(),
                     tuple,
                     equity_series: std::sync::Arc::new(summary.equity_series.clone()),
                     kpis: summary.kpis.clone(),

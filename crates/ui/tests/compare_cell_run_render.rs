@@ -310,8 +310,8 @@ fn step_inner(c: &mut Cockpit, m: &mut LabRunMirror, msg: Message) {
     ui::state::update(c, msg);
     match mk {
         None => {}
-        Some(markers @ Message::ChartMarkersLoaded(Ok(_))) => step(c, m, markers),
-        Some(other) => panic!("observe returned {other:?}; only ChartMarkersLoaded(Ok) is allowed"),
+        Some(markers @ Message::LabRunMarkersLoaded { .. }) => step(c, m, markers),
+        Some(other) => panic!("observe returned {other:?}; only LabRunMarkersLoaded is allowed"),
     }
 }
 

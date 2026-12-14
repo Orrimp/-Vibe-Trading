@@ -632,9 +632,10 @@ impl LabState {
     /// The last completed run's result while the tuple it was REQUESTED for is the one on screen,
     /// else `None` (bug-log `#246`, ADR-0055 D10). The Lab's readers of the result draw from here:
     /// the KPI strip, the Run button's "Re-run", the delta badge's `last`, the chart's bars and
-    /// the position curve (`screens::lab::view`); the equity overlay's hot path reads the field
-    /// and compares its tuple with [`LabState::tuple`], the same definition. A result of another
-    /// tuple stays stored and is not drawn.
+    /// the position curve (`screens::lab::view`), and a run's chart markers
+    /// (`Cockpit::chart_markers_on_screen`, bug-log `#275`); the equity overlay's hot path reads
+    /// the field and compares its tuple with [`LabState::tuple`], the same definition. A result of
+    /// another tuple stays stored and is not drawn.
     #[must_use]
     pub fn last_run_on_screen(&self) -> Option<&crate::lab::runner::RunReportMirror> {
         self.last_run_report

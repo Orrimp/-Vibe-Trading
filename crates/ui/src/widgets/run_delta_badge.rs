@@ -205,6 +205,7 @@ mod tests {
         use crate::lab::equity_loader::LabTuple;
         use crate::lab::state::{DateRange, LabDataSource, Preset};
         RunReportMirror {
+            run_id: crate::lab::runner::LabRunId::mint(),
             tuple: LabTuple {
                 strategy: smol_str::SmolStr::new("v1.momentum"),
                 symbol: smol_str::SmolStr::new("XRPUSDT"),

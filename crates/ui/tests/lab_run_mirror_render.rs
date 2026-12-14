@@ -4,7 +4,9 @@
 //! with no pair draws nothing of a run (L10, with L11 its populated twin); since bug-log `#278`
 //! (ADR-0055 D10.7), the Lab chart draws the Lab's pair after every pair writer (L12-L18); since
 //! bug-log `#274` (ADR-0055 D10.8), a run's outcome (a failed run's red `⚠` line and "Retry", a
-//! no-data notice) draws only under the tuple the run was requested for (L19-L22).
+//! no-data notice) draws only under the tuple the run was requested for (L19-L22); since bug-log
+//! `#275` (ADR-0055 D10.9), a run's fills are drawn only with its result (L23-L25), and since its
+//! review round not beside a same-tuple re-run's (L26).
 //!
 //! ## What this file drives
 //!
@@ -80,6 +82,16 @@
 //! | FB | `lab()` + Requested + `LabSelectPair(ETH)` + Completed(Err(FAILURE)) + `LabSelectPair(BTC)` (the switch back) | = FE |
 //! | NP | `lab()` + `LabSelectPair(ETH)` + Requested + Completed(Err(no-data notice)) | the notice drawn under its own tuple, beside "Run": the detector for NM |
 //! | NM | `lab()` + Requested + `LabSelectPair(ETH)` + Completed(Err(no-data notice)) | = EP |
+//! | ZA | `lab_no_markers()` (`lab()` with an empty `Ready` marker slot) + `pairs_mr_h1` + `v0.sma` (bug-log `#275`) | T_A, no run, no markers |
+//! | Z0 | `lab_no_markers()` + Requested + Completed(Ok(S0)) | S0's result on screen, no markers |
+//! | RZ | `lab_no_markers()` + Requested + Completed(Ok(S)) | S's result and its 2 fills, tagged with its id: = R |
+//! | RS | RZ + `pairs_mr_h1` | the result dropped; the slot keeps S's 2 fills, hidden: = ZS |
+//! | ZS | `lab_no_markers()` + `pairs_mr_h1` | no run, no markers |
+//! | QS | `lab_no_markers()` + `ChartMarkersLoaded(Ok(S's 2 fills))` + `pairs_mr_h1` | the ledger's 2 fills (no run) stay drawn: ≠ ZS |
+//! | RB | RS + `v0.sma` | T_A back with no result: = ZA |
+//! | ZZ | `lab_no_markers()` + Requested + Completed(Ok(S0)) + Requested + Completed(Ok(S0)) (bug-log `#275`, review round) | two runs of T_A, no markers: the two-run reference (the delta badge, all zero, moves the rows below the Run row) |
+//! | RR | `lab_no_markers()` + Requested + Completed(Ok(S)) + Requested + Completed(Ok(S0)) (the review round's scenario: a re-run of the same tuple with no fills) | = ZZ (the slot keeps S's 2 fills, hidden) |
+//! | RF | `lab_no_markers()` + Requested + Completed(Ok(S0)) + Requested + Completed(Ok(S)) | the second run's 2 fills drawn on the two-run layout: ≠ ZZ |
 //!
 //! ## The bands
 //!
@@ -157,11 +169,24 @@
 //! | BODY differing px, HEAD's src / the fix: FM vs EP, FC vs EP | 2412, 2412 (all in RUN: "Retry" and the red line, the bug) / 0, 0 | — |
 //! | BODY differing px, HEAD's src / the fix: NM vs EP | 3402 (all in RUN: the notice, the bug) / 0 | — |
 //! | BODY differing px, FB vs FE and FM vs FP: HEAD's src / the fix | 0 and 0 / 0 and 2412 | — |
+//! | BELOW_RUN / HISTOGRAM differing px, RZ vs Z0 (2026-12-14, bug-log `#275`; HEAD `4075e17a`'s drawing, T275-R0, and the fix alike: a run's 2 fills, which wrap the Buys/Sells card's Net and draw 2 triangles and 2 volume bars) | 125081 / 973 | [`TAGGED_FILLS_FLOOR`] 62540 / [`TAGGED_HIST_FLOOR`] 486 |
+//! | BELOW_RUN / HISTOGRAM differing px, QS vs ZS (the ledger's same 2 fills, after the same strategy change; the same runs) | 111809 / 1004 | [`LEDGER_FILLS_FLOOR`] 55904 / [`LEDGER_HIST_FLOOR`] 502 |
+//! | BODY differing px, HEAD's drawing (T275-R0) / the fix: RS vs ZS, RB vs ZA | 111809, 111809 (the run's fills under `pairs_mr_h1`, and under `v0.sma` with no result: the bug) / 0, 0 | — |
+//! | BELOW_RUN / HISTOGRAM differing px, RF vs ZZ (2026-12-14, bug-log `#275` review round; the final tree and T275-Q1 alike: the second run's 2 fills on the two-run layout) | 124768 / 973 | [`RERUN_FILLS_FLOOR`] 62384 / [`RERUN_HIST_FLOOR`] 486 |
+//! | BODY differing px, the round-1 tag's drawing (T275-Q1, an id that names the tuple) / the fix: RR vs ZZ | 124768 (the first run's 2 triangles, "(1 trades)" and 2 volume bars beside the second run's KPIs: the review round's bug) / 0 | — |
+//! | BODY differing px, ZZ vs Z0 (one run against two: the delta badge's row) | 66332 (RUN 908, BELOW_RUN 65424, HISTOGRAM 0), so RR's reference is ZZ, not Z0 | — |
 //!
 //! CHIPS is rows `[44, 88)` (the pair chips, rows 50..81) and BELOW_RUN rows `[252, 876)`, both
 //! from the sidebar to `W` (bug-log `#278`). Every frame other than OC, LS, RC, SS and MC is
 //! byte-identical (PNG) between HEAD's expression and the fix (PFN came after, in the review
 //! round).
+//!
+//! Bug-log `#275`: every frame other than RS and RB is byte-identical (PNG) between HEAD's drawing
+//! (T275-R0) and the fix; under the fix RS and ZS, RB and ZA, and RZ and R are byte-identical;
+//! under T275-R0 RS and QS are. The 38 frames HEAD's file draws are byte-identical between HEAD
+//! `4075e17a`'s src and the fix. Review round: the 45 frames before ZZ are byte-identical between
+//! the first fix (a tuple tag) and the final one (an id); under T275-Q1 only RR differs from the
+//! final tree, and it is byte-identical to RF; under the final tree RR and ZZ are.
 //!
 //! EN against EA: BODY 8039 px, RUN 5464 and the other 2575 in the pair chips row (KPI, CHART
 //! and POSITION 0), so EN's layout is EA's outside the chips and the Run row. Under the fix the
@@ -193,6 +218,10 @@
 //! | L20 `a_failed_run_after_a_mid_run_tuple_change_draws_no_error_and_no_retry` | bug-log `#274`, the entry's AD-10 pin, HARNESS (each run failed and ended; FC's Lab is on ETHUSDT): BODY(FM) = BODY(EP) and BODY(FC) = BODY(EP), 0 px, and neither Run row holds `DOWN_500` |
 //! | L21 `a_failed_runs_error_comes_back_with_its_pair` | bug-log `#274`, the switch back: FB's Run row holds the red line (≥ [`ERROR_DOWN_FLOOR`]) and BODY(FB) = BODY(FE), 0 px |
 //! | L22 `a_no_data_notice_draws_under_its_own_tuple_only` | bug-log `#274`, HARNESS (NP and NM classified a notice): RUN differing px(NP, EP) ≥ [`NOTICE_RUN_DIFF_FLOOR`] (the notice line) and BODY(NM) = BODY(EP), 0 px |
+//! | L23 `a_completed_runs_fills_are_drawn_under_its_tuple` | bug-log `#275` (ADR-0055 D10.9), the populated state and L24's detector: BELOW_RUN and HISTOGRAM differing px(RZ, Z0) ≥ [`TAGGED_FILLS_FLOOR`] / [`TAGGED_HIST_FLOOR`]; BODY(RZ) = BODY(R); HARNESS: the slots hold 2 and 0, both runs on screen |
+//! | L24 `a_strategy_change_after_a_completed_run_draws_none_of_its_fills` | bug-log `#275`: BODY(RS) = BODY(ZS) and BODY(RB) = BODY(ZA), 0 px; HARNESS: RS's and RB's slots still hold S's 2 fills, ZS's none |
+//! | L25 `markers_from_the_live_ledger_survive_the_same_strategy_change` | bug-log `#275`, L24's negative control and its `#161` partner in provenance: BELOW_RUN and HISTOGRAM differing px(QS, ZS) ≥ [`LEDGER_FILLS_FLOOR`] / [`LEDGER_HIST_FLOOR`]; HARNESS: QS's slot holds the 2 fills |
+//! | L26 `a_same_tuple_rerun_with_no_fills_draws_none_of_the_earlier_runs_fills` | bug-log `#275`, review round, the AD-10 twin: BODY(RR) = BODY(ZZ), 0 px; the detector BELOW_RUN and HISTOGRAM differing px(RF, ZZ) ≥ [`RERUN_FILLS_FLOOR`] / [`RERUN_HIST_FLOOR`]; HARNESS: the slots hold 2, 0 and 2, and each frame holds its second run on screen after a first |
 //! | `measure` (`#[ignore]`) | prints what the bands and floors were read from, and writes the PNGs |
 //!
 //! **Pairs (`#161`).** R/MS and R/MP differ in one message and expect populated against
@@ -219,19 +248,28 @@
 //! `#274`): FP/FM and NP/NM differ only in whether the request comes before or after
 //! `LabSelectPair(ETH)` and expect the outcome drawn against EP-equal; FM/FB differ in one more
 //! click and expect EP-equal against FE-equal; FE/EA and FP/EP differ in the failure alone and
-//! expect the red line and "Retry" against neither.
+//! expect the red line and "Retry" against neither. In the provenance dimension (bug-log `#275`):
+//! RS/QS hold the same 2 fills in the same slot and differ only in the message that put them
+//! there (a run's `LabRunMarkersLoaded` against the ledger's `ChartMarkersLoaded`), and expect
+//! ZS-equal against ZS-different; RZ/Z0 differ only in the summary's fills and expect drawn fills
+//! against none; in the run dimension (the review round), RR/RF differ only in which of two
+//! same-tuple runs has the fills and expect ZZ-equal against ZZ-different. The range and source
+//! writers are pinned at the event layer only
+//! (`lab_run_mirror_keying.rs` F2): each drops the result through the arm family whose drawing
+//! the strategy writer's L24 holds.
 //!
 //! The T-T4 probes (T246-P1..P19, H1..H3) and their measured red sets are recorded in bug-log
 //! `#246`; those of L8 and L9 (T279-P1, P2, P11, H2-H4) in `lab_run_request_guard.rs` and
 //! bug-log `#279`; those of L10 and L11 (T300-P1, P3, P8, P15, H3, H4) in
 //! `lab_run_request_guard.rs` and bug-log `#300`; those of L12-L18 (T278-R0, P1-P12, H1-H5,
 //! and the orchestrator's T278-O1) in bug-log `#278`; those of L19-L22 (T274-R0, P2-P14, TH1,
-//! TH3) in bug-log `#274`.
+//! TH3) in bug-log `#274`; those of L23-L26 (T275-R0, P1, P3-P6, P9, H1, H2, and the review
+//! round's Q1-Q3 and H4) in bug-log `#275`.
 //!
 //! ## macOS gate (ADR-0057 § D2)
 //!
 //! Real-renderer pixel assertions are macOS-canonical. `scripts/ci_test_target_counts.py`
-//! declares this target at 23 on macOS (22 tests + the ignored `measure`, which `--list`
+//! declares this target at 27 on macOS (26 tests + the ignored `measure`, which `--list`
 //! includes) and 0 on Windows.
 //!
 //! PNGs: set `UI_DUMP_PNG` to a directory (else the OS temp dir is used):
@@ -342,6 +380,23 @@ const RETRY_ACCENT_FLOOR: u64 = 113;
 /// L22: NP's Run row differs from EP's by at least this many px (the no-data notice line): 3402
 /// measured, halved.
 const NOTICE_RUN_DIFF_FLOOR: u64 = 1701;
+/// L23 (bug-log `#275`): RZ's BELOW_RUN differs from Z0's by at least this many px (a run's own
+/// fills, tagged with its tuple, are drawn): 125081 measured, halved.
+const TAGGED_FILLS_FLOOR: u64 = 62540;
+/// L23: RZ's HISTOGRAM differs from Z0's by at least this many px (the run's 2 volume bars):
+/// 973 measured, halved.
+const TAGGED_HIST_FLOOR: u64 = 486;
+/// L25 (bug-log `#275`): QS's BELOW_RUN differs from ZS's by at least this many px (the live
+/// ledger's 2 fills survive the strategy change): 111809 measured, halved.
+const LEDGER_FILLS_FLOOR: u64 = 55904;
+/// L25: QS's HISTOGRAM differs from ZS's by at least this many px: 1004 measured, halved.
+const LEDGER_HIST_FLOOR: u64 = 502;
+/// L26 (bug-log `#275`, review round): RF's BELOW_RUN differs from ZZ's by at least this many
+/// px (the second run's own fills are drawn on the two-run layout): 124768 measured, halved.
+const RERUN_FILLS_FLOOR: u64 = 62384;
+/// L26: RF's HISTOGRAM differs from ZZ's by at least this many px (its 2 volume bars): 973
+/// measured, halved.
+const RERUN_HIST_FLOOR: u64 = 486;
 
 /// A frame (module doc).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -384,6 +439,16 @@ enum Frame {
     Fb,
     Np,
     Nm,
+    Za,
+    Z0,
+    Rz,
+    Rs,
+    Zs,
+    Qs,
+    Rb,
+    Zz,
+    Rr,
+    Rf,
 }
 
 impl Frame {
@@ -412,11 +477,18 @@ impl Frame {
             | Frame::Fm
             | Frame::Fc
             | Frame::Np
-            | Frame::Nm => ETH_LAYOUT,
+            | Frame::Nm
+            | Frame::Za
+            | Frame::Z0
+            | Frame::Rs
+            | Frame::Zs
+            | Frame::Rb
+            | Frame::Zz
+            | Frame::Rr => ETH_LAYOUT,
             _ => BTC_LAYOUT,
         }
     }
-    const ALL: [Frame; 38] = [
+    const ALL: [Frame; 48] = [
         Frame::Ea,
         Frame::R,
         Frame::Rd,
@@ -455,6 +527,16 @@ impl Frame {
         Frame::Fb,
         Frame::Np,
         Frame::Nm,
+        Frame::Za,
+        Frame::Z0,
+        Frame::Rz,
+        Frame::Rs,
+        Frame::Zs,
+        Frame::Qs,
+        Frame::Rb,
+        Frame::Zz,
+        Frame::Rr,
+        Frame::Rf,
     ];
     fn name(self) -> &'static str {
         match self {
@@ -496,6 +578,16 @@ impl Frame {
             Frame::Fb => "fb",
             Frame::Np => "np",
             Frame::Nm => "nm",
+            Frame::Za => "za",
+            Frame::Z0 => "z0",
+            Frame::Rz => "rz",
+            Frame::Rs => "rs",
+            Frame::Zs => "zs",
+            Frame::Qs => "qs",
+            Frame::Rb => "rb",
+            Frame::Zz => "zz",
+            Frame::Rr => "rr",
+            Frame::Rf => "rf",
         }
     }
 }
@@ -620,6 +712,14 @@ fn lab() -> Cockpit {
     c
 }
 
+/// [`lab`] with an empty `Ready` marker slot (bug-log `#275`'s frames ZA to RB): a run's or the
+/// ledger message's fills are then the only triangles, so their absence measures 0 px.
+fn lab_no_markers() -> Cockpit {
+    let mut c = lab();
+    c.chart_markers = PanelState::Ready(Vec::new());
+    c
+}
+
 /// [`lab`] with no pair (EN, NR; bug-log `#300`): strategy v0.sma; `selected_symbol` stays
 /// BTCUSDT, so the chart draws BTCUSDT's bars. The Run button is disabled.
 fn lab_without_pair() -> Cockpit {
@@ -660,8 +760,8 @@ fn step_inner(c: &mut Cockpit, m: &mut LabRunMirror, msg: Message) {
     ui::state::update(c, msg);
     match mk {
         None => {}
-        Some(markers @ Message::ChartMarkersLoaded(Ok(_))) => step(c, m, markers),
-        Some(other) => panic!("observe returned {other:?}; only ChartMarkersLoaded(Ok) is allowed"),
+        Some(markers @ Message::LabRunMarkersLoaded { .. }) => step(c, m, markers),
+        Some(other) => panic!("observe returned {other:?}; only LabRunMarkersLoaded is allowed"),
     }
 }
 
@@ -717,6 +817,15 @@ fn run_from_compare(symbol: Symbol) -> Message {
         pair: (Venue::Binance, symbol),
         range: DateRange::Preset(Preset::H1_2024),
     }
+}
+
+/// The live ledger's message with S's 2 fills (bug-log `#275`'s QS): the slot RS holds, untagged.
+fn ledger_fills() -> Message {
+    Message::ChartMarkersLoaded(Ok(synthetic_fills_for(Venue::Binance, &btc(), 2)))
+}
+
+fn to_sma() -> Message {
+    Message::LabSelectPrimaryStrategy(StrategyId::new("v0.sma"))
 }
 
 fn select_symbol(symbol: Symbol) -> Message {
@@ -778,10 +887,30 @@ fn build(frame: Frame) -> Cockpit {
         Frame::Fb => vec![req(), to_eth(), failed(), to_btc()],
         Frame::Np => vec![to_eth(), req(), no_data()],
         Frame::Nm => vec![req(), to_eth(), no_data()],
+        Frame::Za => vec![to_pairs_mr(), to_sma()],
+        Frame::Z0 => vec![req(), done(s(0))],
+        Frame::Rz => vec![req(), done(s(2))],
+        Frame::Rs => vec![req(), done(s(2)), to_pairs_mr()],
+        Frame::Zs => vec![to_pairs_mr()],
+        Frame::Qs => vec![ledger_fills(), to_pairs_mr()],
+        Frame::Rb => vec![req(), done(s(2)), to_pairs_mr(), to_sma()],
+        Frame::Zz => vec![req(), done(s(0)), req(), done(s(0))],
+        Frame::Rr => vec![req(), done(s(2)), req(), done(s(0))],
+        Frame::Rf => vec![req(), done(s(0)), req(), done(s(2))],
     };
     let mut c = match frame {
         Frame::En | Frame::Nr | Frame::Sn | Frame::Snb => lab_without_pair(),
         Frame::Ls => lab_split_eth(),
+        Frame::Za
+        | Frame::Z0
+        | Frame::Rz
+        | Frame::Rs
+        | Frame::Zs
+        | Frame::Qs
+        | Frame::Rb
+        | Frame::Zz
+        | Frame::Rr
+        | Frame::Rf => lab_no_markers(),
         _ => lab(),
     };
     let mut m = LabRunMirror::default();
@@ -890,6 +1019,9 @@ const CHIPS: Band = band(BODY_TOP, 88);
 /// Below the Run row: the Buys/Sells card, the KPI strip, the chart, the position strip and the
 /// histogram, everything the chart's coin moves (bug-log `#278`).
 const BELOW_RUN: Band = band(RUN_BOTTOM, H - BAR_H);
+/// The volume histogram, rows 719..814 on every layout (module doc), so a fills clause there
+/// does not ride on the Buys/Sells card's wrap (bug-log `#275`).
+const HISTOGRAM: Band = band(719, 815);
 /// The chart's price-axis labels on a BTCUSDT frame (module doc).
 const PRICE_AXIS: Band = Band {
     top: PRICE_AXIS_TOP,
@@ -1620,6 +1752,155 @@ fn a_no_data_notice_draws_under_its_own_tuple_only() {
     );
 }
 
+/// `frame`'s slot holds `Ready` with `n` fills.
+fn slot_holds(frame: Frame, n: usize) -> bool {
+    matches!(&build(frame).chart_markers, PanelState::Ready(v) if v.len() == n)
+}
+
+/// L23 — bug-log `#275` (ADR-0055 D10.9), the populated state and L24's detector control: a
+/// run completed under its own tuple draws its fills on a Lab with no other markers. RZ and Z0
+/// differ only in the summary's fills (S against S0) and both hold their run on screen; RZ
+/// draws as R, whose run's fills replaced the seeded 4. HARNESS (`#187`): the slots hold 2 and 0.
+#[test]
+fn a_completed_runs_fills_are_drawn_under_its_tuple() {
+    harness();
+    assert!(
+        slot_holds(Frame::Rz, 2)
+            && slot_holds(Frame::Z0, 0)
+            && [Frame::Rz, Frame::Z0]
+                .iter()
+                .all(|&f| build(f).lab_state.last_run_on_screen().is_some()),
+        "HARNESS: RZ's slot holds S's 2 fills, Z0's none, and both hold their run on screen"
+    );
+    let (rz, z0, r) = (render(Frame::Rz), render(Frame::Z0), render(Frame::R));
+    let (below, hist) = (
+        differing(&rz, &z0, BELOW_RUN),
+        differing(&rz, &z0, HISTOGRAM),
+    );
+    assert_clauses(
+        "L23 (bug-log #275): a completed run's fills must be drawn under its tuple",
+        &[
+            (
+                below >= TAGGED_FILLS_FLOOR,
+                format!("BELOW_RUN differing px(RZ, Z0) = {below} >= {TAGGED_FILLS_FLOOR}"),
+            ),
+            (
+                hist >= TAGGED_HIST_FLOOR,
+                format!(
+                    "HISTOGRAM differing px(RZ, Z0) = {hist} >= {TAGGED_HIST_FLOOR} (the run's 2 \
+                     volume bars)"
+                ),
+            ),
+            body_equal_clause(("RZ", &rz), ("R", &r), BTC_LAYOUT),
+        ],
+    );
+}
+
+/// L24 — bug-log `#275` (ADR-0055 D10.9), the AD-10 pair: a strategy change after a completed
+/// run draws none of its fills (RS = ZS, 0 px), and the run's strategy coming back does not
+/// redraw them, as it does not redraw the KPIs (RB = ZA, 0 px). HARNESS: RS's and RB's slots
+/// still hold S's 2 fills (hidden, not cleared), ZS's none. Before the fix both drew S's 2 fills.
+#[test]
+fn a_strategy_change_after_a_completed_run_draws_none_of_its_fills() {
+    harness();
+    assert!(
+        slot_holds(Frame::Rs, 2) && slot_holds(Frame::Rb, 2) && slot_holds(Frame::Zs, 0),
+        "HARNESS: RS and RB hold S's 2 fills, ZS none"
+    );
+    let (rs, zs, rb, za) = (
+        render(Frame::Rs),
+        render(Frame::Zs),
+        render(Frame::Rb),
+        render(Frame::Za),
+    );
+    assert_clauses(
+        "L24 (bug-log #275): a strategy change after a completed run must draw none of its fills",
+        &[
+            body_equal_clause(("RS", &rs), ("ZS", &zs), ETH_LAYOUT),
+            body_equal_clause(("RB", &rb), ("ZA", &za), ETH_LAYOUT),
+        ],
+    );
+}
+
+/// L25 — bug-log `#275`, L24's negative control and its `#161` partner in the provenance
+/// dimension: the same 2 fills in the same slot, delivered by the live ledger's message
+/// (`ChartMarkersLoaded`, no run) where RS's came as a run's (`LabRunMarkersLoaded`), stay drawn
+/// after the same strategy change. So L24's equality is not "no marker is drawn under
+/// `pairs_mr_h1`". HARNESS: QS's slot holds the 2 fills.
+#[test]
+fn markers_from_the_live_ledger_survive_the_same_strategy_change() {
+    harness();
+    assert!(
+        slot_holds(Frame::Qs, 2),
+        "HARNESS: QS holds the ledger's 2 fills"
+    );
+    let (qs, zs) = (render(Frame::Qs), render(Frame::Zs));
+    let (below, hist) = (
+        differing(&qs, &zs, BELOW_RUN),
+        differing(&qs, &zs, HISTOGRAM),
+    );
+    assert_clauses(
+        "L25 (bug-log #275): the live ledger's markers must survive the strategy change",
+        &[
+            (
+                below >= LEDGER_FILLS_FLOOR,
+                format!("BELOW_RUN differing px(QS, ZS) = {below} >= {LEDGER_FILLS_FLOOR}"),
+            ),
+            (
+                hist >= LEDGER_HIST_FLOOR,
+                format!("HISTOGRAM differing px(QS, ZS) = {hist} >= {LEDGER_HIST_FLOOR}"),
+            ),
+        ],
+    );
+}
+
+/// L26 — bug-log `#275`, review round (R1), the AD-10 twin: a later run of the SAME tuple that
+/// sends no fills draws none of an earlier run's (RR = ZZ, 0 px; ZZ is two runs with no fills).
+/// RR and RF differ only in which of the two runs has the fills (the first against the second)
+/// and expect ZZ-equal against ZZ-different (BELOW_RUN and HISTOGRAM ≥ [`RERUN_FILLS_FLOOR`] /
+/// [`RERUN_HIST_FLOOR`]), so the equality is not drawn on an empty fills layer (`#161`). A tag
+/// that named the tuple drew the first run's triangles, Buys/Sells figures and volume bars
+/// beside the second run's KPIs (T275-Q1). HARNESS (`#187`): the slots hold 2, 0 and 2, and each
+/// frame holds its second run on screen with the first as the previous one.
+#[test]
+fn a_same_tuple_rerun_with_no_fills_draws_none_of_the_earlier_runs_fills() {
+    harness();
+    assert!(
+        slot_holds(Frame::Rr, 2)
+            && slot_holds(Frame::Zz, 0)
+            && slot_holds(Frame::Rf, 2)
+            && [Frame::Rr, Frame::Zz, Frame::Rf].iter().all(|&f| {
+                let c = build(f);
+                c.lab_state.last_run_on_screen().is_some() && c.lab_state.prev_run_report.is_some()
+            }),
+        "HARNESS: RR's slot holds S's 2 fills, ZZ's none, RF's S's 2, and each holds its second \
+         run on screen after a first"
+    );
+    let (rr, zz, rf) = (render(Frame::Rr), render(Frame::Zz), render(Frame::Rf));
+    let (below, hist) = (
+        differing(&rf, &zz, BELOW_RUN),
+        differing(&rf, &zz, HISTOGRAM),
+    );
+    assert_clauses(
+        "L26 (bug-log #275): a same-tuple re-run with no fills must draw none of the earlier \
+         run's fills",
+        &[
+            body_equal_clause(("RR", &rr), ("ZZ", &zz), ETH_LAYOUT),
+            (
+                below >= RERUN_FILLS_FLOOR,
+                format!("BELOW_RUN differing px(RF, ZZ) = {below} >= {RERUN_FILLS_FLOOR}"),
+            ),
+            (
+                hist >= RERUN_HIST_FLOOR,
+                format!(
+                    "HISTOGRAM differing px(RF, ZZ) = {hist} >= {RERUN_HIST_FLOOR} (the second \
+                     run's 2 volume bars)"
+                ),
+            ),
+        ],
+    );
+}
+
 /// Prints what the bands and floors were read from, and writes every frame's PNG.
 #[test]
 #[ignore = "measurement: run by hand to re-derive the bands and floors (ADR-0092)"]
@@ -1678,12 +1959,23 @@ fn measure() {
         (Frame::Np, Frame::Ep),
         (Frame::Nm, Frame::Ep),
         (Frame::Nm, Frame::Np),
+        (Frame::Rz, Frame::Z0),
+        (Frame::Rz, Frame::R),
+        (Frame::Rs, Frame::Zs),
+        (Frame::Rb, Frame::Za),
+        (Frame::Qs, Frame::Zs),
+        (Frame::Z0, Frame::Za),
+        (Frame::Rr, Frame::Zz),
+        (Frame::Rf, Frame::Zz),
+        (Frame::Rr, Frame::Rf),
+        (Frame::Zz, Frame::Z0),
+        (Frame::Rf, Frame::Rz),
     ] {
         let (x, y) = (get(a), get(b));
         let layout = b.layout();
         eprintln!(
             "{} vs {}: BODY {} (RUN {}, KPI {}, CHART {}, POSITION {}, PRICE_AXIS {}, CHIPS {}, \
-             BELOW_RUN {}); toolbar rows {}",
+             BELOW_RUN {}, HISTOGRAM {}); toolbar rows {}",
             a.name(),
             b.name(),
             differing(x, y, BODY),
@@ -1694,6 +1986,7 @@ fn measure() {
             differing(x, y, PRICE_AXIS),
             differing(x, y, CHIPS),
             differing(x, y, BELOW_RUN),
+            differing(x, y, HISTOGRAM),
             differing(x, y, toolbar),
         );
     }

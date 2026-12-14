@@ -307,6 +307,7 @@ fn apply_wrapper(cockpit: &mut Cockpit, summary: &RunSummary) {
     };
     if let Some(tuple) = pre_tuple {
         let mirror = RunReportMirror {
+            run_id: ui::lab::runner::LabRunId::mint(),
             tuple,
             equity_series: Arc::new(summary.equity_series.clone()),
             kpis: summary.kpis.clone(),

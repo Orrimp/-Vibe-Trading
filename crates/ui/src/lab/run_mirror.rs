@@ -10,7 +10,7 @@ use std::sync::Arc;
 use time::OffsetDateTime;
 
 use crate::lab::equity_loader::LabTuple;
-use crate::lab::runner::{RunReportMirror, RunSummary};
+use crate::lab::runner::{LabRunId, RunReportMirror, RunSummary};
 use crate::lab::state::LabState;
 use crate::state::Message;
 
@@ -26,9 +26,11 @@ impl LabRunMirror {
     /// `runner::lab_run_config` builds the run from. `LabRunCompleted(Ok)` stores the run's result
     /// under that tuple, whatever is on screen now: the last result becomes the previous one
     /// (lab-end-to-end-v2 T-AR-1), and the Lab draws the new one only while its tuple is on
-    /// screen ([`LabState::last_run_on_screen`]). It returns `ChartMarkersLoaded(<the fills>)`
-    /// for the caller to dispatch (T-D1.5) when the run has fills and its tuple is on screen:
-    /// the chart's markers are keyed to no tuple. `LabRunCompleted(Err)` stores nothing (R2.3).
+    /// screen ([`LabState::last_run_on_screen`]). It returns `LabRunMarkersLoaded` (the fills
+    /// and the result's [`LabRunId`]) for the caller to dispatch (T-D1.5) when the run has
+    /// fills and its tuple is on screen; the Lab draws those markers only while this result is
+    /// the one on screen (`Cockpit::chart_markers_on_screen`, bug-log `#275`).
+    /// `LabRunCompleted(Err)` stores nothing (R2.3).
     /// Both completions release the tuple; a completion with none stores nothing. Every other
     /// message is ignored. `now` is called only when a result is stored.
     ///
@@ -61,8 +63,9 @@ impl LabRunMirror {
     }
 }
 
-/// Store `summary` under `tuple` (prev ← last, last ← the new mirror); return its fills as
-/// `ChartMarkersLoaded` when it has some and `tuple` is on screen.
+/// Store `summary` under `tuple` with a new [`LabRunId`] (prev ← last, last ← the new mirror);
+/// return its fills with that id as `LabRunMarkersLoaded` when it has some and `tuple` is on
+/// screen (bug-log `#275`).
 fn store_result(
     lab: &mut LabState,
     summary: &RunSummary,
@@ -70,7 +73,9 @@ fn store_result(
     generated_at: OffsetDateTime,
 ) -> Option<Message> {
     let on_screen = lab.tuple().as_ref() == Some(&tuple);
+    let run_id = LabRunId::mint();
     let mirror = RunReportMirror {
+        run_id,
         tuple,
         equity_series: Arc::new(summary.equity_series.clone()),
         kpis: summary.kpis.clone(),
@@ -80,6 +85,8 @@ fn store_result(
         position_curve: Arc::new(summary.position_curve.clone()),
     };
     lab.prev_run_report = lab.last_run_report.replace(mirror);
-    (on_screen && !summary.fills.is_empty())
-        .then(|| Message::ChartMarkersLoaded(Ok(summary.fills.clone())))
+    (on_screen && !summary.fills.is_empty()).then(|| Message::LabRunMarkersLoaded {
+        run: run_id,
+        fills: summary.fills.clone(),
+    })
 }

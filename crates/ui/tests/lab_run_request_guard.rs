@@ -733,7 +733,7 @@ struct Rig {
     spawned: Vec<LabRunConfig>,
     /// The messages the door dropped.
     dropped: usize,
-    /// The fill count of each returned `ChartMarkersLoaded(Ok)`.
+    /// The fill count of each returned `LabRunMarkersLoaded` (bug-log `#275`).
     markers: Vec<usize>,
     /// The run requests the wrapper chained (bug-log `#299`).
     chains: usize,
@@ -812,12 +812,12 @@ impl Rig {
         // `if let Some(markers) = lab_run_markers { return iced::Task::done(markers); }`.
         match mk {
             None => {}
-            Some(Message::ChartMarkersLoaded(Ok(fills))) => {
+            Some(Message::LabRunMarkersLoaded { run, fills }) => {
                 self.markers.push(fills.len());
-                self.step(Message::ChartMarkersLoaded(Ok(fills)));
+                self.step(Message::LabRunMarkersLoaded { run, fills });
             }
             Some(other) => {
-                panic!("observe returned {other:?}; only ChartMarkersLoaded(Ok) is allowed")
+                panic!("observe returned {other:?}; only LabRunMarkersLoaded is allowed")
             }
         }
     }
@@ -853,8 +853,8 @@ fn mirror_then_update(c: &mut Cockpit, m: &mut LabRunMirror, msg: Message) {
     update(c, msg);
     match mk {
         None => {}
-        Some(markers @ Message::ChartMarkersLoaded(Ok(_))) => mirror_then_update(c, m, markers),
-        Some(other) => panic!("observe returned {other:?}; only ChartMarkersLoaded(Ok) is allowed"),
+        Some(markers @ Message::LabRunMarkersLoaded { .. }) => mirror_then_update(c, m, markers),
+        Some(other) => panic!("observe returned {other:?}; only LabRunMarkersLoaded is allowed"),
     }
 }
 

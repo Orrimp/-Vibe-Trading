@@ -711,7 +711,8 @@ the chart's markers for any stored run.
   are not pinned by its tests. *(2026-12-13, bug-log `#300`: `lab_run_mirror_render` L11 now
   tells the in-flight Run row from EA's, and L10 shows that a refused request draws none of it;
   the cold path is still unpinned.)* *(2026-12-14, bug-log `#274`: the first residual is closed by
-  D10.8; the outcome lines are drawn only under their run's tuple.)*
+  D10.8; the outcome lines are drawn only under their run's tuple.)* *(2026-12-14, bug-log `#275`:
+  the second residual is closed by D10.9; a run's chart markers are drawn only with its result.)*
 - **One run at a time is a premise, not a guard.** `LabRunMirror` holds one tuple, and a second
   `LabRunRequested` before a completion overwrites it. The binary builds a run for every
   `LabRunRequested` with no in-flight check (the bake-off has one), and iced applies a whole batch
@@ -916,7 +917,92 @@ not live equally long, though; see the switch-back asymmetry below.
 The probes and their measured red sets are in bug-log `#274`. D1-D9 and D10.1-D10.7 are unchanged,
 apart from D10.5's note. Anchor-neutral, 119/119; no report, engine or session-schema change.
 
+## Amendment 2026-12-14 (bug-log `#275`: a Lab run's chart markers are drawn only with its result)
+
+**What it found.** `Cockpit::chart_markers` was one slot fed by two producers with no provenance:
+the live ledger's fetch (and seeds), and since `#246` a completed run's fills, which
+`LabRunMirror::observe` returned as the same `ChartMarkersLoaded` (D10.4). Every tuple writer drops
+the run's result (D10.3), and none touched the markers. So after a completed run, a strategy, range
+or source change, an Open in Lab, an Inspect or a Compare press kept the run's triangles,
+Buys/Sells figures and volume histogram under the new selection, while its KPIs and curve went.
+The run's tuple coming back redrew the triangles without the KPIs. A writer could not just clear
+the slot, which may hold the ledger's fills.
+
+**D10.9** *(bug-log `#275`)* A Lab run's chart markers are drawn only while that run's result is on
+screen. The tag names the run, not its tuple.
+
+- `LabRunMirror::observe` returns them as `Message::LabRunMarkersLoaded { run, fills }`, where
+  `run` is the `LabRunId` of the result it stored. `store_result` mints the id with the result
+  (`RunReportMirror::run_id`). Its arm sets `chart_markers` to the fills and
+  `Cockpit::chart_markers_run` to the id. The mirror is the variant's only producer, and the arm
+  is the only writer of a tag.
+- `LabRunId::mint` draws from one process-wide counter, so an id is unique for the life of any
+  Cockpit. No `LabState` holds it (its `Clone` drops the mirrors, the `#215` trap, and a session
+  restore builds it afresh), no `Cockpit` (`observe` sees only the `LabState`) and no
+  `LabRunMirror` (a second instance would count from zero). It is not serialized, and it is not
+  `generated_at`, which a test pins for every run.
+- Why not the tuple: a tuple tag failed for a later run of the same tuple that sends no fills
+  (the review round). A slow-SMA edit, which no `LabTuple` field holds (`#276`'s family), a
+  rolling preset's re-run, a cache refresh, or a tuple away and back while the run is in flight
+  leaves the tuple as it was. The re-run's result is then on screen under the same tuple, and the
+  earlier run's triangles, "(1 trades)" and volume bars were drawn beside its KPIs.
+- `ChartMarkersLoaded` (the live ledger's fetch, the fixtures reseed) clears the tag. Those fills
+  belong to no run and are drawn whatever run is on screen, as is a seed written into the slot
+  while the tag is `None` (the boot seed). Fills written into the slot after a run's markers keep
+  that run's tag.
+- `Cockpit::chart_markers_on_screen()` is the one definition the Lab draws from: the `Ready`
+  slot, except a tagged slot whose run is not the result `LabState::last_run_on_screen()`
+  returns (none, or another id), which draws nothing. It reads the result on screen, not
+  `last_run_report`, which holds a re-run completed off screen while another tuple is on screen.
+  `screens::lab::view` reads the markers only through it. The coin filter (D10.7), the Buys/Sells
+  card and the volume histogram follow.
+- So the markers go and come with the KPIs (D10.5). A tuple writer hides them with the result.
+  The tuple coming back brings neither back. A Custom draft keystroke and a screen switch keep
+  both. Hidden markers stay in the slot until the next producer replaces them.
+- The markers follow the result, not the outcome (D10.8). After a tuple change and back, a
+  failed run's error is drawn again (D10.8's switch-back asymmetry), while a completed run's
+  markers are not, as its KPIs are not (`#277`).
+- It is pure state, so both binaries get it through `update`. Neither binary's code changes: the
+  live ledger's fetch and the fixtures reseed still dispatch `ChartMarkersLoaded`. Both new fields
+  are on `Cockpit`, not `LabState`, so the session file is unchanged.
+- Residuals, filed beside bug-log `#275`. One slot holds either a run's fills or the ledger's, so
+  a completion replaces the ledger's, and a ledger fetch that lands after a completion replaces
+  the run's under its own KPIs (`#328`'s race; `#338`). A run with no fills dispatches none, so
+  the slot's untagged markers stay drawn under its KPIs (`#337`); an earlier run's tagged ones do
+  not.
+
+**Enforced by.**
+
+- `cargo test -p ui --test lab_run_mirror_keying` (both legs):
+  - F1-F7: D10.9 at the event layer, in the binary's order: the tag, every tuple writer, the
+    tuple coming back, the ledger's markers and a seed, a later run with no fills on another
+    tuple (F5) and on the same one (F6, through the same and a second mirror), and a re-run
+    completed off screen (F7).
+  - W6: only `state.rs` and `lab/run_mirror.rs` name the variant or the tag, in a walk of
+    `crates/ui/src`; both binaries still dispatch `ChartMarkersLoaded`.
+  - W7: the view's one read.
+- `cargo test -p ui --test lab_run_mirror_render` (macOS, AD-10):
+  - L23: a run's tagged fills are drawn (the detector).
+  - L24: a strategy change draws none of them, nor does the strategy coming back.
+  - L25: the ledger's same fills survive the same change (the negative control).
+  - L26: a same-tuple re-run with no fills draws none of the earlier run's fills, against its
+    twin whose second run has the fills.
+
+The probes and their measured red sets are in bug-log `#275`. D1-D9 and D10.1-D10.8 are unchanged,
+apart from D10.5's note. Anchor-neutral, 119/119; no report, engine or session-schema change.
+
 ## Changelog
+
+- 2026-12-14 (orchestrator, bug-log `#275` fix): **D10.9, a Lab run's chart markers are drawn only
+  with its result.** `LabRunMirror::observe` returns a run's fills as `Message::LabRunMarkersLoaded`
+  with the `LabRunId` of the result it stored, minted from a process-wide counter. Its arm tags
+  `chart_markers` with that id (`Cockpit::chart_markers_run`), and the live ledger's
+  `ChartMarkersLoaded` clears the tag. The Lab reads the markers only through
+  `Cockpit::chart_markers_on_screen`, which hides a run's fills unless that run's result is the
+  one on screen. The review round replaced the first draft's tuple tag, which drew an earlier
+  run's fills beside a same-tuple re-run's KPIs. Pinned by `lab_run_mirror_keying.rs` F1-F7, W6,
+  W7 (37 → 46) and `lab_run_mirror_render.rs` L23-L26 (23 → 27). No other decision changes; no
+  ADR added. Anchor-neutral, 119/119.
 
 - 2026-12-14 (orchestrator, bug-log `#274` fix): **D10.8, a Lab run's outcome is keyed to the tuple it
   was requested for.** `update` captures `LabState::tuple()` at the accepted request as
