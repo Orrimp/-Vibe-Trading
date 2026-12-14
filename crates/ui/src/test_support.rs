@@ -111,8 +111,9 @@ pub fn program_from_cockpit(
 ///
 /// **The clone trap.** [`program_from_cockpit`] boots from `cockpit.clone()`,
 /// and the manual `impl Clone for LabState` resets every run-outcome field —
-/// `last_run_error`, `last_run_notice`, `last_run_cancelled`, `run_progress`
-/// and the `last_run_report` / `prev_run_report` mirrors — to their cold-start
+/// `last_run_error`, `last_run_notice`, `last_run_cancelled`, `run_progress`,
+/// the `last_run_report` / `prev_run_report` mirrors and `last_run_tuple` (the
+/// tuple the outcome is keyed to, bug-log `#274`) — to their cold-start
 /// values. So a Lab run outcome seeded on the cockpit never reaches the
 /// rendered frame through it: the Run row draws as if no run had happened.
 /// Build those states here, from a closure that runs the production

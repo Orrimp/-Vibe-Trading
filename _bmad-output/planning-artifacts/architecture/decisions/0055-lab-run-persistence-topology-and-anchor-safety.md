@@ -5,7 +5,7 @@ status: accepted
 date: 2026-06-12
 supersedes: none
 superseded-by: none
-updated: 2026-12-13
+updated: 2026-12-14
 ---
 
 # ADR-0055: Lab run persistence topology & anchor-safety
@@ -710,7 +710,8 @@ the chart's markers for any stored run.
   not part of its tuple (`#276`). The in-flight frame and the cold path are unchanged by D10 and
   are not pinned by its tests. *(2026-12-13, bug-log `#300`: `lab_run_mirror_render` L11 now
   tells the in-flight Run row from EA's, and L10 shows that a refused request draws none of it;
-  the cold path is still unpinned.)*
+  the cold path is still unpinned.)* *(2026-12-14, bug-log `#274`: the first residual is closed by
+  D10.8; the outcome lines are drawn only under their run's tuple.)*
 - **One run at a time is a premise, not a guard.** `LabRunMirror` holds one tuple, and a second
   `LabRunRequested` before a completion overwrites it. The binary builds a run for every
   `LabRunRequested` with no in-flight check (the bake-off has one), and iced applies a whole batch
@@ -852,7 +853,80 @@ filtered to the coin, and only the pair chip refetches the live markers and sign
 The probes and their measured red sets are in bug-log `#278`. D1-D9 and D10.1-D10.6 unchanged;
 anchor-neutral, 119/119; no report, engine or session-schema change.
 
+## Amendment 2026-12-14 (bug-log `#274`: a Lab run's outcome is keyed to the tuple it was requested for)
+
+**What it found.** `state::update` classified a completion's `Err` into `last_run_error`,
+`last_run_notice` or `last_run_cancelled` under whatever tuple was on screen, and the Lab drew all
+three unkeyed. A run that failed, found no data or was stopped drew its outcome under the new
+selection if that selection changed mid-run, or at any time after the run. The outcome was
+"⚠ <error>" with "Retry", "Note: …" or "Cancelled — Run again", and "Retry" ran the new
+selection. The same held after a Compare run whose request the `#279` door dropped (`#325`).
+
+**D10.8** *(bug-log `#274`)* A Lab run's outcome belongs to the tuple it was requested for. It is
+keyed as its result is (D10.2, D10.3): by the same tuple, captured at the same moment. The two do
+not live equally long, though; see the switch-back asymmetry below.
+
+- `state::update` classifies as before, and keys the outcome by `LabState::last_run_tuple`. Its
+  `LabRunRequested` arm sets that field to `LabState::tuple()` when it accepts the request, after
+  the `#279`/`#300` refusal. That is D10.1's definition at D10.1's moment, so it equals the tuple
+  `LabRunMirror` stores the result under.
+- The field is kept after the completion. A completion with no run in flight clears it; only the
+  fixtures `cockpit`'s extra `Ok` after a refused in-flight request reaches that case, and `Ok`
+  clears the outcome anyway.
+- The Lab draws the outcome only while that tuple is on screen, through
+  `LabState::last_run_error_on_screen`, `last_run_notice_on_screen` and
+  `last_run_cancelled_on_screen`. `ui::screens::lab::run_state` is the Run button's one state, and
+  `view` draws it.
+- An outcome of another tuple stays stored. It is drawn again when its tuple comes back, until the
+  next accepted request clears it.
+- Switch-back asymmetry (accepted; the result's side is bug-log `#277`). Every tuple writer clears
+  the result mirrors (T-D-N10): `LabSelectPair`, `LabSelectPrimaryStrategy`, `LabSelectRange`, a
+  committing `LabCustomRangeEdited`, `LabSelectDataSource`, `open_strategy_in_lab`'s seed and
+  `open_lab_from_compare`. None of them touches `last_run_tuple`. So after a tuple change and back,
+  the outcome is drawn again and the result is not. Take a run that completed, then a re-run of it
+  that failed: before the change the Lab draws the error and "Retry" beside the earlier run's KPIs
+  (`#336`). After the change and back it draws the error and "Retry" over a KPI strip of dashes,
+  and no "Re-run". The outcome is still truthful under its own tuple, and "Retry" re-runs what
+  failed. The lost result is `#277`'s: the KPI strip has no cold path.
+- A writer that clears the run mirrors without changing `LabState::tuple()` must also clear or
+  re-key `last_run_tuple`. In particular, if `#276` makes an SMA-window edit clear the mirrors
+  instead of widening the tuple, it must clear or re-key `last_run_tuple` too. Otherwise an error
+  of the old windows stays drawn under the new ones, with a "Retry" that runs the new windows. If
+  `#276` widens the tuple instead, D10.8 widens with it.
+- Accepted residual: the tuple holds the committed range, not the Custom editor's draft
+  (ADR-0105 D3). So a draft run's error (it names the bound as typed) stays drawn after the draft
+  is resolved to the same committed range, and "Retry" then runs the committed range. That is the
+  `#276` family: run inputs outside the tuple.
+- It is pure state, so both binaries get it through `update` with no binary change. `LabRunMirror`
+  and D10.1-D10.4 are unchanged.
+
+**Enforced by.**
+
+- `cargo test -p ui --test lab_run_mirror_keying` (both legs): D10.8 at the event layer and at the
+  source level.
+  - O1-O12 cover strategy, pair, range and source; the notice and the Stop; the switch back; the
+    release; both refusals; a Compare run the door drops; and the shared capture.
+  - W5: the view reads the outcome only through the accessors and draws `run_state`.
+- `cargo test -p ui --test lab_run_mirror_render` (macOS, AD-10):
+  - L19: a failed run draws its error and "Retry" under its own tuple, on both layouts.
+  - L20: none of it after a mid-run pair change or a dropped Compare run.
+  - L21: all of it again when its pair comes back.
+  - L22: a no-data notice draws under its own tuple only.
+
+The probes and their measured red sets are in bug-log `#274`. D1-D9 and D10.1-D10.7 are unchanged,
+apart from D10.5's note. Anchor-neutral, 119/119; no report, engine or session-schema change.
+
 ## Changelog
+
+- 2026-12-14 (orchestrator, bug-log `#274` fix): **D10.8, a Lab run's outcome is keyed to the tuple it
+  was requested for.** `update` captures `LabState::tuple()` at the accepted request as
+  `last_run_tuple`, and the Lab draws the error, the notice, the Stop and "Retry" only while it is
+  on screen, through `LabState`'s `_on_screen` readers and `screens::lab::run_state`. Pinned by
+  `lab_run_mirror_keying.rs` O1-O12 and W5 (24 → 37) and `lab_run_mirror_render.rs` L19-L22
+  (19 → 23). D10.8 records two more things. A stored outcome outlives the result across a tuple
+  change and back (`#277`). A writer that clears the mirrors without changing the tuple (`#276`)
+  must also clear or re-key `last_run_tuple`. No other decision changes; no ADR added.
+  Anchor-neutral, 119/119.
 
 - 2026-12-13 (orchestrator, bug-log `#278` fix): **D10.7, the Lab chart's coin is the Lab's
   pair.** `screens::lab::chart_pair` (`lab_state.pair`, then `selected_symbol`, then the

@@ -18,8 +18,10 @@
 //! ```
 //!
 //! `Cancelled` is derived by [`RunState::with_cancelled`] from
-//! `LabState::last_run_cancelled` (bug-log `#215`; lab-end-to-end-v2
-//! Q8=(b)). It is held until the next Run, like `Completed` and `Failed`;
+//! `LabState::last_run_cancelled_on_screen` (bug-log `#215`; lab-end-to-end-v2
+//! Q8=(b); keyed to its run's tuple since bug-log `#274`, through
+//! `screens::lab::run_state`). Like `Completed` and `Failed`, it is held until
+//! the next Run while that run's tuple is on screen;
 //! Q8's 2 s flash back to `Idle` is not implemented, by choice (ADR-0050
 //! § Changelog 2026-11-24).
 //!

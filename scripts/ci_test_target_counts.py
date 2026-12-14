@@ -404,10 +404,10 @@ DECLARED: dict[str, dict] = {
                "reads back. U2, its twin on a writable path, clears the mark on the first due "
                "tick. No cfg on any item, so both legs list the same.",
     },
-    # ── bug-log #246 (a Lab run's result is keyed to its requested tuple; ADR-0055 D10) ──
+    # ── bug-log #246 (a Lab run's result is keyed to its requested tuple; ADR-0055 D10); #274 (D10.8) ──
     "lab_run_mirror_keying": {
-        "macos": 24,
-        "windows": 24,
+        "macos": 37,
+        "windows": 37,
         "why": "M1-M11 + W1, W2: the production `ui::lab::run_mirror::LabRunMirror` in the "
                "binary's order on a `Cockpit`; a run is keyed to the tuple it was requested "
                "for and drawn only under it, for each of strategy, pair, range and source "
@@ -417,10 +417,18 @@ DECLARED: dict[str, dict] = {
                "W3 + W4 (bug-log #278): the Lab chart's coin is the Lab's pair through "
                "`screens::lab::chart_pair` after every pair writer and both binaries' boot, the "
                "view reads it once, and neither binary's production code writes the pair "
-               "(13 -> 24). No cfg on any item, so both legs list the same.",
+               "(13 -> 24); O1-O12 + W5 (bug-log #274): a run's outcome (error, notice, Stop) "
+               "and the Run button's Retry or Cancelled are drawn only while the tuple its run "
+               "was requested for is on screen, for each of strategy, pair, range and source "
+               "changed mid-run and a Compare run the door drops, again when it comes back, "
+               "never for a completion with no run in flight, kept by a refused request and "
+               "cleared by an accepted one, keyed to the same tuple as the run's result; the "
+               "view reads the outcome only through its on-screen accessors and draws the one "
+               "Run state `screens::lab::run_state` builds (24 -> 37). No cfg on any item, so "
+               "both legs list the same.",
     },
     "lab_run_mirror_render": {
-        "macos": 19,
+        "macos": 23,
         "windows": 0,
         "why": "L1-L7, the AD-10 pixel proof that a run completed under its own tuple draws "
                "its KPI strip, curve, Re-run and fills, and that the same run after a mid-run "
@@ -431,6 +439,10 @@ DECLARED: dict[str, dict] = {
                "pair redraws the Run row (10 -> 12); L12-L18 (bug-log #278): a Compare "
                "press, an empty-cell Run, a split pair and a run after a press draw the cell's "
                "coin, and SelectSymbol keeps a Lab with a pair on its coin (12 -> 19); "
+               "L19-L22 (bug-log #274): a failed run draws its red line and Retry under its "
+               "own tuple on both layouts, none of it after a mid-run pair change or a Compare "
+               "run the door drops, all of it again when its pair comes back, and a no-data "
+               "notice draws under its own tuple only (19 -> 23); "
                "+ the `#[ignore]` `measure`, which `--list` includes. "
                "`#![cfg(target_os = \"macos\")]` (ADR-0057 D2), so Windows lists 0 by design.",
     },

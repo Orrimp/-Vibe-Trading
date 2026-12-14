@@ -168,6 +168,16 @@ TEMPORARY diagnostic build — revert before shipping.
   moves `selected_symbol` but leaves the pair on another coin draws the pair's chart, so a
   chart assert can pass on the wrong coin's bars. Set the pair the frame means to draw, and
   seed the buffer and markers for that pair.
+- A Lab run's outcome draws only under its run's tuple (bug-log `#274`, ADR-0055 D10.8).
+  The red error line, the no-data notice, "Retry" and "Cancelled — Run again" are drawn only
+  while `LabState::last_run_tuple` (set by `update` when it accepts a `LabRunRequested`) is the
+  tuple on screen. A fixture that wants a failed Lab must send `LabRunRequested`, with a
+  strategy and a pair selected, before its `LabRunCompleted(Err(_))`, and keep the selection.
+  A bare completion or a completion after a selection change draws nothing. A direct write of
+  `last_run_error` draws only when an accepted request on the tuple on screen came first (it
+  set `last_run_tuple` to that tuple); on a fresh Lab, or after a selection change, it draws
+  nothing. Where nothing is drawn, a "draws the error" assert fails while a "draws no error"
+  assert passes vacuously.
 - `text_input` is controlled and has no blur or focus callback (iced_widget 0.14.2's
   builder has `on_input`, `on_submit` and `on_paste` only), so a message per keystroke
   cannot be avoided, and a field shows only what the model holds. Gate the *effects* in

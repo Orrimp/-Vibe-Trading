@@ -2,7 +2,9 @@
 //! for and drawn only under it, at the event layer, through the production
 //! `ui::lab::run_mirror::LabRunMirror` and the production `ui::state::update`; since bug-log
 //! `#278` (ADR-0055 D10.7), also that the Lab chart's coin is the Lab's pair after every pair
-//! writer and both binaries' boot (K1-K9, W3, W4).
+//! writer and both binaries' boot (K1-K9, W3, W4); since bug-log `#274` (ADR-0055 D10.8), also
+//! that a run's outcome (its error, notice or Stop, and the Run button's Retry or Cancelled) is
+//! drawn only under that tuple (O1-O12, W5).
 //!
 //! ## The bug
 //!
@@ -53,6 +55,16 @@
 //! | K9 | the fixtures `cockpit` draws its `selected_symbol` until its Lab has a pair, then each press's coin |
 //! | W3 | the Lab view reads its coin once, through `chart_pair`, whose definition is the Lab's pair first |
 //! | W4 | both binaries' boot sets `selected_symbol` after the boot (the lines K4 and K9 copy), and neither binary's production code writes `lab_state.pair` (reads allowed: `lab_pair_writes`) |
+//! | O1 | bug-log `#274` (ADR-0055 D10.8): a failed run under its own tuple draws its error and "Retry" (the populated state, the detector for O2-O5) |
+//! | O2-O5 | O1's twins with one mid-run click (strategy, pair, range, source): the error is classified and kept, and nothing of it is drawn ("Run", not "Retry") |
+//! | O6 | the switch back: a failed run's error and "Retry" are drawn again when its tuple comes back, whether the click came mid-run or after the completion (the post-completion form) |
+//! | O7 | a no-data notice is drawn under its run's tuple only, and again when that tuple comes back; the expected text is derived from `strings` |
+//! | O8 | a Stop's "Cancelled — Run again" is drawn under its run's tuple only, and again when that tuple comes back |
+//! | O9 | a completion with no run in flight draws no outcome: (a) alone, (b) after a completed run, whose result stays ("Re-run") |
+//! | O10 | an accepted request clears the outcome and keys the next; a refused one (`#300`, no pair) keys nothing and keeps the last |
+//! | O11 | a run's outcome and its result share its requested tuple (`last_run_tuple` = `last_run_report.tuple`), with or without a mid-run click (`#275`'s cross-pin) |
+//! | O12 | the `#325` form: a Compare run whose request the `#279` door drops leaves the in-flight run's error undrawn under the cell's tuple |
+//! | W5 | the Lab view reads the outcome only through `LabState`'s `_on_screen` accessors, builds the Run button's state only through `run_state` and draws that state |
 //!
 //! K2-K8 check three things after each message ([`coin_clauses`]): the chart's coin, the Lab's
 //! pair and the run `lab_run_config` builds (venue and symbol), each expected value derived from
@@ -60,9 +72,17 @@
 //! the Lab's pair on ETHUSDT and `selected_symbol` left on BTCUSDT, the shape a Compare press, a
 //! restore or a kept pair leaves.
 //!
+//! The O-tests (bug-log `#274`) read what the Lab draws through the production readers
+//! ([`drawn`]: `LabState::last_run_error_on_screen`, `last_run_notice_on_screen`,
+//! `last_run_cancelled_on_screen` and `ui::screens::lab::run_state`), each expected value derived
+//! from the fixture, the message or `strings`, never read off the subject. No sequence sends a
+//! `LabRunRequested` while a run is in flight. O12 sends no chained request: it asserts that the
+//! binary's door would drop it.
+//!
 //! The T-T4 probes (T246-P1..P19, H1..H3) and their measured red sets are recorded in bug-log
-//! `#246`; the `#278` probes (T278-R0, P1-P11, HK1) in bug-log `#278`. No cfg on any item: both
-//! CI legs list 24 (`scripts/ci_test_target_counts.py`).
+//! `#246`; the `#278` probes (T278-R0, P1-P11, HK1) in bug-log `#278`; the `#274` probes (T274-R0,
+//! P2-P14, TH2) in bug-log `#274`. No cfg on any item: both CI legs list 37
+//! (`scripts/ci_test_target_counts.py`).
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -78,10 +98,12 @@ use trading_core::{StrategyId, Symbol, Venue};
 use ui::lab::equity_loader::LabTuple;
 use ui::lab::persistence::RestoreOutcome;
 use ui::lab::run_mirror::LabRunMirror;
-use ui::lab::runner::RunSummary;
+use ui::lab::runner::{RunSummary, preload_notice};
 use ui::lab::state::{DateRange, LabDataSource, LabState, Preset};
 use ui::leaderboard::LeaderboardLookback;
+use ui::screens::lab::run_state;
 use ui::state::{Cockpit, Message, PanelState, Screen, update};
+use ui::widgets::run_button::RunState;
 
 /// The binaries' sources and the Lab view's, read at compile time (a build input of this target).
 const COCKPIT_LIVE_SRC: &str = include_str!("../src/bin/cockpit_live.rs");
@@ -1410,5 +1432,496 @@ fn the_binaries_boot_writes_selected_symbol_and_never_the_lab_pair() {
     k.assert(
         "W4 (bug-log #278): both binaries' boot must write selected_symbol after the boot and \
          never the Lab's pair",
+    );
+}
+
+// ── bug-log #274: a Lab run's outcome is keyed to its requested tuple (ADR-0055 D10.8) ──
+
+/// A failed run's message: untagged, so `preload_notice::classify` routes it to `last_run_error`.
+const ENGINE_ERROR: &str = "engine error";
+
+fn failed() -> Message {
+    Message::LabRunCompleted(Err(SmolStr::new(ENGINE_ERROR)))
+}
+
+/// A no-data run's completion (`preload_notice::no_data_message`), routed to `last_run_notice`.
+fn no_data() -> Message {
+    Message::LabRunCompleted(Err(preload_notice::no_data_message(
+        "BTC-USD",
+        "2024-01-01",
+        "2024-06-30",
+    )))
+}
+
+/// What the Lab must draw for [`no_data`]: the copy with the fixture's ticker and window, the
+/// tag stripped (derived from `strings`, never read off the subject).
+fn no_data_body() -> SmolStr {
+    SmolStr::new(
+        ui::strings::LAB_YAHOO_NO_DATA_NOTICE
+            .replace("{ticker}", "BTC-USD")
+            .replace("{window}", "2024-01-01..2024-06-30"),
+    )
+}
+
+/// A stopped run's completion (`preload_notice::cancelled_message`), routed to
+/// `last_run_cancelled`.
+fn stopped() -> Message {
+    Message::LabRunCompleted(Err(preload_notice::cancelled_message("stopped")))
+}
+
+fn to_eth() -> Message {
+    Message::LabSelectPair(Venue::Binance, Symbol::new("ETHUSDT"))
+}
+
+fn to_btc() -> Message {
+    Message::LabSelectPair(Venue::Binance, Symbol::new("BTCUSDT"))
+}
+
+/// What the Lab draws of the last run's outcome, through the production readers.
+#[derive(Debug, PartialEq)]
+struct Drawn {
+    error: Option<SmolStr>,
+    notice: Option<SmolStr>,
+    cancelled: bool,
+    button: RunState,
+}
+
+fn drawn(c: &Cockpit) -> Drawn {
+    let lab = &c.lab_state;
+    Drawn {
+        error: lab.last_run_error_on_screen().cloned(),
+        notice: lab.last_run_notice_on_screen().cloned(),
+        cancelled: lab.last_run_cancelled_on_screen(),
+        button: run_state(c),
+    }
+}
+
+/// No outcome drawn: no line, no Stop, and "Run".
+fn nothing_drawn() -> Drawn {
+    Drawn {
+        error: None,
+        notice: None,
+        cancelled: false,
+        button: RunState::Idle,
+    }
+}
+
+/// The failed run drawn: its error and "Retry" (`RunState::Failed`).
+fn error_drawn() -> Drawn {
+    Drawn {
+        error: Some(SmolStr::new(ENGINE_ERROR)),
+        button: RunState::Failed,
+        ..nothing_drawn()
+    }
+}
+
+/// One clause: what the Lab draws after `when`, against `want`.
+fn drawn_clause(k: &mut Clauses, c: &Cockpit, want: &Drawn, when: &str) {
+    let got = drawn(c);
+    k.check(
+        &got == want,
+        format!("{when}: the Lab draws {got:?}, want {want:?}"),
+    );
+}
+
+/// One clause: the run's error was classified and kept in the field (`#187`: the refusing path
+/// is observable, so a "drawn nothing" clause is not vacuous).
+fn error_kept_clause(k: &mut Clauses, c: &Cockpit, when: &str) {
+    k.check(
+        c.lab_state.last_run_error.as_deref() == Some(ENGINE_ERROR),
+        format!(
+            "{when}: last_run_error is {:?}, want Some({ENGINE_ERROR:?}) (classified and kept)",
+            c.lab_state.last_run_error
+        ),
+    );
+}
+
+/// O1 — bug-log `#274` (ADR-0055 D10.8), the populated state and the detector for O2-O5: a run
+/// that failed under its own tuple draws its error and "Retry".
+#[test]
+fn a_failed_run_under_its_own_tuple_draws_its_error_and_retry() {
+    let mut c = configured();
+    let mut m = LabRunMirror::default();
+    step(&mut c, &mut m, Message::LabRunRequested);
+    step(&mut c, &mut m, failed());
+    let mut k = Clauses::default();
+    drawn_clause(&mut k, &c, &error_drawn(), "Requested, failed");
+    k.assert("O1 (bug-log #274): a failed run under its own tuple draws its error and Retry");
+}
+
+/// O2-O5's shared body: Requested, `click`, then the failure.
+fn a_mid_run_click_leaves_the_failed_runs_error_undrawn(click: Message, name: &str) {
+    let mut c = configured();
+    let mut m = LabRunMirror::default();
+    step(&mut c, &mut m, Message::LabRunRequested);
+    step(&mut c, &mut m, click);
+    step(&mut c, &mut m, failed());
+    let mut k = Clauses::default();
+    error_kept_clause(&mut k, &c, "Requested, the click, failed");
+    drawn_clause(&mut k, &c, &nothing_drawn(), "Requested, the click, failed");
+    k.assert(&format!(
+        "{name} (bug-log #274): a run that failed after a mid-run click draws nothing of its \
+         outcome under the new selection"
+    ));
+}
+
+/// O2 — O1's twin: one mid-run strategy click.
+#[test]
+fn a_strategy_changed_mid_run_leaves_the_failed_runs_error_undrawn() {
+    a_mid_run_click_leaves_the_failed_runs_error_undrawn(
+        Message::LabSelectPrimaryStrategy(StrategyId::new("v1.momentum")),
+        "O2",
+    );
+}
+
+/// O3 — the bug-log's scenario: one mid-run pair click.
+#[test]
+fn a_pair_changed_mid_run_leaves_the_failed_runs_error_undrawn() {
+    a_mid_run_click_leaves_the_failed_runs_error_undrawn(to_eth(), "O3");
+}
+
+/// O4 — one mid-run range click.
+#[test]
+fn a_range_changed_mid_run_leaves_the_failed_runs_error_undrawn() {
+    a_mid_run_click_leaves_the_failed_runs_error_undrawn(
+        Message::LabSelectRange(DateRange::Preset(Preset::H2_2024)),
+        "O4",
+    );
+}
+
+/// O5 — one mid-run source click (its arm probes the crate-relative `data/yahoo`, as M5's).
+#[test]
+fn a_source_changed_mid_run_leaves_the_failed_runs_error_undrawn() {
+    a_mid_run_click_leaves_the_failed_runs_error_undrawn(
+        Message::LabSelectDataSource(LabDataSource::YahooCache),
+        "O5",
+    );
+}
+
+/// O6 — the switch back (ADR-0055 D10.8, open decision 1): (a) O3's twin with one more click,
+/// the pair back after the completion, draws the error and "Retry" again; (b) the
+/// post-completion form: a run that failed under its own tuple draws nothing of it after a pair
+/// change, and all of it again when the pair comes back.
+#[test]
+fn a_failed_runs_error_comes_back_with_its_tuple() {
+    let mut k = Clauses::default();
+    // (a)
+    let mut c = configured();
+    let mut m = LabRunMirror::default();
+    for msg in [Message::LabRunRequested, to_eth(), failed(), to_btc()] {
+        step(&mut c, &mut m, msg);
+    }
+    drawn_clause(
+        &mut k,
+        &c,
+        &error_drawn(),
+        "(a) Requested, ETH, failed, BTC",
+    );
+    // (b)
+    let mut c = configured();
+    let mut m = LabRunMirror::default();
+    for msg in [Message::LabRunRequested, failed(), to_eth()] {
+        step(&mut c, &mut m, msg);
+    }
+    drawn_clause(&mut k, &c, &nothing_drawn(), "(b) Requested, failed, ETH");
+    step(&mut c, &mut m, to_btc());
+    drawn_clause(&mut k, &c, &error_drawn(), "(b) then BTC");
+    k.assert("O6 (bug-log #274): a failed run's error comes back with its tuple");
+}
+
+/// O7 — a no-data notice is keyed to its run's tuple: (a) drawn under it, with "Run" (a notice is
+/// a clean end, R3); (b) a mid-run pair change keeps it in the field and draws nothing; (c) the
+/// pair back draws it again.
+#[test]
+fn a_no_data_notice_is_keyed_to_its_runs_tuple() {
+    let notice_drawn = Drawn {
+        notice: Some(no_data_body()),
+        ..nothing_drawn()
+    };
+    let mut k = Clauses::default();
+    // (a)
+    let mut c = configured();
+    let mut m = LabRunMirror::default();
+    step(&mut c, &mut m, Message::LabRunRequested);
+    step(&mut c, &mut m, no_data());
+    drawn_clause(&mut k, &c, &notice_drawn, "(a) Requested, no data");
+    // (b)
+    let mut c = configured();
+    let mut m = LabRunMirror::default();
+    for msg in [Message::LabRunRequested, to_eth(), no_data()] {
+        step(&mut c, &mut m, msg);
+    }
+    k.check(
+        c.lab_state.last_run_notice == Some(no_data_body()),
+        format!(
+            "(b) Requested, ETH, no data: last_run_notice is {:?}, want the derived copy \
+             (classified and kept)",
+            c.lab_state.last_run_notice
+        ),
+    );
+    drawn_clause(&mut k, &c, &nothing_drawn(), "(b) Requested, ETH, no data");
+    // (c)
+    step(&mut c, &mut m, to_btc());
+    drawn_clause(&mut k, &c, &notice_drawn, "(c) then BTC");
+    k.assert("O7 (bug-log #274): a no-data notice is drawn under its run's tuple only");
+}
+
+/// O8 — a Stop is keyed to its run's tuple: (a) "Cancelled — Run again" under it; (b) a mid-run
+/// pair change keeps the flag and draws "Run"; (c) the pair back draws the Stop again.
+#[test]
+fn a_stopped_run_is_keyed_to_its_runs_tuple() {
+    let stop_drawn = Drawn {
+        cancelled: true,
+        button: RunState::Cancelled,
+        ..nothing_drawn()
+    };
+    let mut k = Clauses::default();
+    // (a)
+    let mut c = configured();
+    let mut m = LabRunMirror::default();
+    for msg in [
+        Message::LabRunRequested,
+        Message::LabRunStopRequested,
+        stopped(),
+    ] {
+        step(&mut c, &mut m, msg);
+    }
+    drawn_clause(&mut k, &c, &stop_drawn, "(a) Requested, Stop, stopped");
+    // (b)
+    let mut c = configured();
+    let mut m = LabRunMirror::default();
+    for msg in [
+        Message::LabRunRequested,
+        Message::LabRunStopRequested,
+        to_eth(),
+        stopped(),
+    ] {
+        step(&mut c, &mut m, msg);
+    }
+    k.check(
+        c.lab_state.last_run_cancelled,
+        "(b) Requested, Stop, ETH, stopped: last_run_cancelled is set (classified and kept)"
+            .to_string(),
+    );
+    drawn_clause(
+        &mut k,
+        &c,
+        &nothing_drawn(),
+        "(b) Requested, Stop, ETH, stopped",
+    );
+    // (c)
+    step(&mut c, &mut m, to_btc());
+    drawn_clause(&mut k, &c, &stop_drawn, "(c) then BTC");
+    k.assert("O8 (bug-log #274): a stopped run is drawn as cancelled under its run's tuple only");
+}
+
+/// O9 — a completion with no run in flight answers no accepted request, so its outcome is keyed
+/// to no tuple and draws nothing (D10.2's "a completion with no captured tuple stores
+/// nothing"): (a) a failure alone; (b) a failure after a completed run, whose result stays drawn
+/// ("Re-run").
+#[test]
+fn a_completion_with_no_run_in_flight_draws_no_outcome() {
+    let mut k = Clauses::default();
+    // (a)
+    let mut c = configured();
+    let mut m = LabRunMirror::default();
+    step(&mut c, &mut m, failed());
+    error_kept_clause(&mut k, &c, "(a) failed alone");
+    drawn_clause(&mut k, &c, &nothing_drawn(), "(a) failed alone");
+    // (b)
+    let mut c = configured();
+    let mut m = LabRunMirror::default();
+    for msg in [Message::LabRunRequested, ok(12, 2), failed()] {
+        step(&mut c, &mut m, msg);
+    }
+    error_kept_clause(&mut k, &c, "(b) Requested, Ok, failed");
+    drawn_clause(
+        &mut k,
+        &c,
+        &Drawn {
+            button: RunState::Completed,
+            ..nothing_drawn()
+        },
+        "(b) Requested, Ok, failed",
+    );
+    k.check(
+        on_screen_trades(&c) == Some(12),
+        format!(
+            "(b) the completed run stays on screen: trade_count {:?}, want Some(12)",
+            on_screen_trades(&c)
+        ),
+    );
+    k.assert("O9 (bug-log #274): a completion with no run in flight draws no outcome");
+}
+
+/// O10 — an accepted request clears the outcome and keys the next run's; a refused one keys
+/// nothing. (a) A request with no pair (`#300`; the pair cleared by a direct write, as
+/// `lab_run_request_guard.rs` D3 does: no message clears a selection) is refused and keeps the
+/// failed run's error keyed to T_A, drawn again when T_A is back. (b) A second accepted request
+/// clears the error ("Running…"), and its own failure after a mid-run pair change is drawn only
+/// under T_A.
+#[test]
+fn an_accepted_request_clears_the_outcome_and_a_refused_one_keys_nothing() {
+    let mut k = Clauses::default();
+    // (a)
+    let mut c = configured();
+    let mut m = LabRunMirror::default();
+    step(&mut c, &mut m, Message::LabRunRequested);
+    step(&mut c, &mut m, failed());
+    c.lab_state.pair = None;
+    step(&mut c, &mut m, Message::LabRunRequested);
+    assert!(
+        !c.lab_run_inflight,
+        "HARNESS: (a) the request with no pair is refused (no run in flight)"
+    );
+    step(&mut c, &mut m, to_btc());
+    drawn_clause(
+        &mut k,
+        &c,
+        &error_drawn(),
+        "(a) Requested, failed, no pair, Requested (refused), BTC",
+    );
+    // (b)
+    let mut c = configured();
+    let mut m = LabRunMirror::default();
+    for msg in [Message::LabRunRequested, failed(), Message::LabRunRequested] {
+        step(&mut c, &mut m, msg);
+    }
+    k.check(
+        c.lab_state.last_run_error.is_none(),
+        format!(
+            "(b) Requested, failed, Requested: last_run_error is {:?}, want None (cleared)",
+            c.lab_state.last_run_error
+        ),
+    );
+    drawn_clause(
+        &mut k,
+        &c,
+        &Drawn {
+            button: RunState::Running,
+            ..nothing_drawn()
+        },
+        "(b) Requested, failed, Requested",
+    );
+    step(&mut c, &mut m, to_eth());
+    step(&mut c, &mut m, failed());
+    drawn_clause(&mut k, &c, &nothing_drawn(), "(b) then ETH, failed");
+    step(&mut c, &mut m, to_btc());
+    drawn_clause(&mut k, &c, &error_drawn(), "(b) then BTC");
+    k.assert(
+        "O10 (bug-log #274): an accepted request clears the outcome and keys the next; a refused \
+         one keys nothing",
+    );
+}
+
+/// O11 — a run's outcome and its result share its requested tuple (D10.1's one capture; bug-log
+/// `#275`'s cross-pin): after a completed run, with or without a mid-run pair click,
+/// `last_run_tuple` and `last_run_report.tuple` are both T_A.
+#[test]
+fn a_runs_outcome_and_result_share_its_requested_tuple() {
+    let mut k = Clauses::default();
+    for (name, clicks) in [
+        ("no click", Vec::new()),
+        ("a mid-run ETH click", vec![to_eth()]),
+    ] {
+        let mut c = configured();
+        let mut m = LabRunMirror::default();
+        step(&mut c, &mut m, Message::LabRunRequested);
+        for click in clicks {
+            step(&mut c, &mut m, click);
+        }
+        step(&mut c, &mut m, ok(12, 2));
+        k.check(
+            c.lab_state.last_run_tuple == Some(t_a()) && last_tuple(&c) == Some(t_a()),
+            format!(
+                "{name}: last_run_tuple {:?} and last_run_report.tuple {:?}, want T_A both",
+                c.lab_state.last_run_tuple,
+                last_tuple(&c)
+            ),
+        );
+    }
+    k.assert("O11 (bug-log #274): a run's outcome and result must share its requested tuple");
+}
+
+/// O12 — the `#325` form, through the real `open_lab_from_compare`: a Lab run in flight, then an
+/// empty Compare cell's "Run" on ETHUSDT. Its arm moves the Lab to the cell's tuple, and the
+/// binary chains a `LabRunRequested` that the `#279` door drops (HARNESS: both asserted, so the
+/// test does not send it). The in-flight run's failure is kept and drawn nothing of under the
+/// cell's tuple.
+#[test]
+fn a_compare_run_whose_request_the_door_drops_leaves_the_failed_runs_error_undrawn() {
+    let mut c = configured();
+    let mut m = LabRunMirror::default();
+    step(&mut c, &mut m, Message::LabRunRequested);
+    let press = Message::RunInLabFromCompare {
+        strategy: StrategyId::new("v0.sma"),
+        pair: binance("ETHUSDT"),
+        range: DateRange::Preset(Preset::H1_2024),
+    };
+    assert!(
+        matches!(
+            ui::lab::runner::lab_run_chained_by(&press),
+            Some(Message::LabRunRequested)
+        ),
+        "HARNESS: the empty cell's press chains a LabRunRequested"
+    );
+    step(&mut c, &mut m, press);
+    assert!(
+        ui::lab::runner::is_lab_run_request_while_in_flight(&c, &Message::LabRunRequested),
+        "HARNESS: the binary's door drops the chained request (a run is in flight)"
+    );
+    assert_eq!(
+        c.lab_state.tuple(),
+        Some(t_b()),
+        "HARNESS: the press moved the Lab to the cell's tuple, T_B"
+    );
+    step(&mut c, &mut m, failed());
+    let mut k = Clauses::default();
+    error_kept_clause(&mut k, &c, "Requested, the cell's Run (dropped), failed");
+    drawn_clause(
+        &mut k,
+        &c,
+        &nothing_drawn(),
+        "Requested, the cell's Run (dropped), failed",
+    );
+    k.assert(
+        "O12 (bug-log #274): a Compare run whose request the door drops must leave the in-flight \
+         run's error undrawn under the cell's tuple",
+    );
+}
+
+/// W5 — bug-log `#274`: the Lab view reads the last run's outcome only through its on-screen
+/// gate. Every mention of `last_run_error`, `last_run_notice` and `last_run_cancelled` in
+/// production `screens/lab.rs` is a call of its `_on_screen()` accessor (an alias such as
+/// `lab.last_run_error`, or a destructure naming the field, is a mention and fails); the Run
+/// button's state is built once, by `run_state`, and the button `view` draws is that state.
+/// Declared limit: a read through a helper in another module is not seen.
+#[test]
+fn the_lab_view_reads_the_run_outcome_only_through_its_on_screen_gate() {
+    let (production, line_of) = production_flat(LAB_VIEW_SRC, "screens/lab.rs");
+    assert_eq!(
+        production.matches("kpi_strip::view_for_lab(").count(),
+        1,
+        "HARNESS: screens/lab.rs is the Lab view (one `kpi_strip::view_for_lab(` call)"
+    );
+    let k = needle_report(
+        &production,
+        &line_of,
+        &[
+            ("last_run_error", 2),
+            ("last_run_error_on_screen()", 2),
+            ("last_run_notice", 1),
+            ("last_run_notice_on_screen()", 1),
+            ("last_run_cancelled", 1),
+            ("last_run_cancelled_on_screen()", 1),
+            ("RunState::from_cockpit_with_selection(", 1),
+            ("run_state(model)", 1),
+            ("run_button::view(&run_state,", 1),
+        ],
+    );
+    k.assert(
+        "W5 (bug-log #274): screens::lab must read the run's outcome only through LabState's \
+         _on_screen accessors, build the Run button's state only through run_state and draw that \
+         state",
     );
 }

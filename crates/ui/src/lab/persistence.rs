@@ -1422,6 +1422,11 @@ mod tests {
                 |s| s.last_run_cancelled,
             ),
             (
+                "last_run_tuple",
+                |s| s.last_run_tuple = Some(crate::fixtures::fake_run_report_mirror_pair().0.tuple),
+                |s| s.last_run_tuple.is_some(),
+            ),
+            (
                 "training_last_outcome",
                 |s| s.training_launch_failed("spawn failed: sv1"),
                 |s| s.training_status() != TrainingStatus::Idle,

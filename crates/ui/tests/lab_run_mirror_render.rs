@@ -2,7 +2,9 @@
 //! requested for, at the rendered-PIXEL layer (AD-10); since bug-log `#279`, also after a second
 //! run request batched while the run is in flight (L8, L9); since bug-log `#300`, a run request
 //! with no pair draws nothing of a run (L10, with L11 its populated twin); since bug-log `#278`
-//! (ADR-0055 D10.7), the Lab chart draws the Lab's pair after every pair writer (L12-L18).
+//! (ADR-0055 D10.7), the Lab chart draws the Lab's pair after every pair writer (L12-L18); since
+//! bug-log `#274` (ADR-0055 D10.8), a run's outcome (a failed run's red `⚠` line and "Retry", a
+//! no-data notice) draws only under the tuple the run was requested for (L19-L22).
 //!
 //! ## What this file drives
 //!
@@ -15,12 +17,12 @@
 //! binary's `Task::done` through `AppState::update`). Since bug-log `#279` the binary first
 //! drops a `LabRunRequested` while a Lab run is in flight, through the production
 //! `ui::lab::runner::is_lab_run_request_while_in_flight` as its `update`'s first statement, and
-//! `step` does too; only DP and DB send such a request. NR sends one with no pair, which
+//! `step` does too; only DP and DB send such a request, and FC's press chains one. NR sends one with no pair, which
 //! `step`'s door admits and `update` refuses (bug-log `#300`). Since bug-log `#299` the binary's
 //! iced `update` is a wrapper that reads `ui::lab::runner::lab_run_chained_by` first, hands the
 //! message to `update_inner` (the door, `observe`, `update` above) and then runs the chained
 //! request; [`step`] replays it (the chain, then [`step_inner`], then the request through
-//! `step`), and only RC sends a press that chains one. The test calls no clock:
+//! `step`), and only RC and FC send a press that chains one. The test calls no clock:
 //! `observe`'s clock is `OffsetDateTime::UNIX_EPOCH`, and no frame draws `generated_at`.
 //!
 //! [`lab`]: `test_support::charts_screen_cockpit()`, `Screen::Lab`, strategy `v0.sma`, pair
@@ -71,6 +73,13 @@
 //! | PF | EP + Requested + Completed(Ok(S_eth_run)) | the chip's reference with a run of its own: S_eth_run is S_eth_last with ETHUSDT bars from SOLUSDT's seed and 2 ETHUSDT fills |
 //! | PFN | EP + Requested + Completed(Ok(S_eth_run without its fills)) (bug-log `#278`, review round) | ≠ PF (the fills alone) and ≠ P1 (the bars alone) |
 //! | MC | OC + Requested + Completed(Ok(S_eth_run)) | = PF |
+//! | FE | `lab()` + Requested + Completed(Err(FAILURE)) (bug-log `#274`) | the populated state: "Retry" and the red `⚠` line under the run's own tuple |
+//! | FP | `lab()` + `LabSelectPair(ETH)` + Requested + Completed(Err(FAILURE)) | FE on the ETHUSDT layout: the detector for FM and FC |
+//! | FM | `lab()` + Requested + `LabSelectPair(ETH)` + Completed(Err(FAILURE)) (the entry's scenario) | = EP |
+//! | FC | `lab()` + Requested + `RunInLabFromCompare(v0.sma, Binance ETHUSDT, H1_2024)` + Completed(Err(FAILURE)) (the `#325` form: `step` chains the cell's request and the door drops it) | = EP |
+//! | FB | `lab()` + Requested + `LabSelectPair(ETH)` + Completed(Err(FAILURE)) + `LabSelectPair(BTC)` (the switch back) | = FE |
+//! | NP | `lab()` + `LabSelectPair(ETH)` + Requested + Completed(Err(no-data notice)) | the notice drawn under its own tuple, beside "Run": the detector for NM |
+//! | NM | `lab()` + Requested + `LabSelectPair(ETH)` + Completed(Err(no-data notice)) | = EP |
 //!
 //! ## The bands
 //!
@@ -142,6 +151,12 @@
 //! | BELOW_RUN differing px, PF vs P1 (the run's bars and fills together; L18's detector until the review round) | 124978 | — |
 //! | BELOW_RUN differing px, PF vs PFN (the run's fills alone: the Buys/Sells card, which wraps PF's Net and moves the KPI strip and chart down, the 2 triangles and the 2 volume bars; review round, 2026-12-13) | 124802 (KPI 57500, CHART 56722) | [`RUN_FILLS_FLOOR`] 62401 |
 //! | BELOW_RUN differing px, PFN vs P1 (the run's bars alone, all in CHART; the same run) | 6729 | [`RUN_BARS_FLOOR`] 3364 |
+//! | RUN `DOWN_500`, FE / FP (2026-12-14, bug-log `#274`; HEAD `09434395`'s src and the fix alike) / EA / EP | 135 / 135 / 0 / 0 | [`ERROR_DOWN_FLOOR`] 67 |
+//! | RUN `ACCENT`, FE / FP ("Retry") against EA / EP ("Run"), the same run | 1757 / 1757 against 1531 / 1531 (226 more) | [`RETRY_ACCENT_FLOOR`] 113 |
+//! | RUN differing px, NP vs EP (the notice line; the same run) | 3402 | [`NOTICE_RUN_DIFF_FLOOR`] 1701 |
+//! | BODY differing px, HEAD's src / the fix: FM vs EP, FC vs EP | 2412, 2412 (all in RUN: "Retry" and the red line, the bug) / 0, 0 | — |
+//! | BODY differing px, HEAD's src / the fix: NM vs EP | 3402 (all in RUN: the notice, the bug) / 0 | — |
+//! | BODY differing px, FB vs FE and FM vs FP: HEAD's src / the fix | 0 and 0 / 0 and 2412 | — |
 //!
 //! CHIPS is rows `[44, 88)` (the pair chips, rows 50..81) and BELOW_RUN rows `[252, 876)`, both
 //! from the sidebar to `W` (bug-log `#278`). Every frame other than OC, LS, RC, SS and MC is
@@ -174,6 +189,10 @@
 //! | L16 `select_symbol_leaves_the_lab_chart_on_the_lab_pair` | bug-log `#278`: BODY(SS) = BODY(SB), 0 px; the negative control BELOW_RUN(SN, SNB) ≥ [`SELECT_SYMBOL_COIN_FLOOR`] |
 //! | L17 `the_body_tells_the_labs_coin_apart_below_the_run_row` | bug-log `#278`, the detector control for L12, L14, L15: EP against EA, BELOW_RUN ≥ [`COIN_FLOOR`] and CHIPS ≥ [`CHIP_FLOOR`] |
 //! | L18 `a_run_after_a_compare_cell_press_draws_its_fills_on_the_cells_coin` | bug-log `#278`, HARNESS (S_eth_run has ETHUSDT fills and bars, PFN's run none of its fills; MC, PF and PFN hold their run on screen): BODY(MC) = BODY(PF), 0 px; the detectors BELOW_RUN(PF, PFN) ≥ [`RUN_FILLS_FLOOR`] (the fills are drawn) and BELOW_RUN(PFN, P1) ≥ [`RUN_BARS_FLOOR`] (the bars are drawn) |
+//! | L19 `a_failed_run_draws_its_error_and_retry_under_its_own_tuple` | bug-log `#274` (ADR-0055 D10.8), the populated state and the detector for L20 and L21: for (FE, EA) and (FP, EP), the Run row's `DOWN_500` ≥ [`ERROR_DOWN_FLOOR`] (the red line) against the reference's 0, and its `ACCENT` at least [`RETRY_ACCENT_FLOOR`] above the reference's ("Retry" against "Run") |
+//! | L20 `a_failed_run_after_a_mid_run_tuple_change_draws_no_error_and_no_retry` | bug-log `#274`, the entry's AD-10 pin, HARNESS (each run failed and ended; FC's Lab is on ETHUSDT): BODY(FM) = BODY(EP) and BODY(FC) = BODY(EP), 0 px, and neither Run row holds `DOWN_500` |
+//! | L21 `a_failed_runs_error_comes_back_with_its_pair` | bug-log `#274`, the switch back: FB's Run row holds the red line (≥ [`ERROR_DOWN_FLOOR`]) and BODY(FB) = BODY(FE), 0 px |
+//! | L22 `a_no_data_notice_draws_under_its_own_tuple_only` | bug-log `#274`, HARNESS (NP and NM classified a notice): RUN differing px(NP, EP) ≥ [`NOTICE_RUN_DIFF_FLOOR`] (the notice line) and BODY(NM) = BODY(EP), 0 px |
 //! | `measure` (`#[ignore]`) | prints what the bands and floors were read from, and writes the PNGs |
 //!
 //! **Pairs (`#161`).** R/MS and R/MP differ in one message and expect populated against
@@ -196,18 +215,23 @@
 //! differ in whether the Lab has a pair and expect SB-equal against SNB-different; EP/EA differ
 //! in the chip's coin and L17 holds the bands L12, L14 and L15 read apart; PF/PFN differ in the
 //! run's fills alone and PFN/P1 in its bars alone, and each pair differs below the Run row, so
-//! L18's MC = PF is not drawn on an empty fills or bars layer.
+//! L18's MC = PF is not drawn on an empty fills or bars layer. In the outcome dimension (bug-log
+//! `#274`): FP/FM and NP/NM differ only in whether the request comes before or after
+//! `LabSelectPair(ETH)` and expect the outcome drawn against EP-equal; FM/FB differ in one more
+//! click and expect EP-equal against FE-equal; FE/EA and FP/EP differ in the failure alone and
+//! expect the red line and "Retry" against neither.
 //!
 //! The T-T4 probes (T246-P1..P19, H1..H3) and their measured red sets are recorded in bug-log
 //! `#246`; those of L8 and L9 (T279-P1, P2, P11, H2-H4) in `lab_run_request_guard.rs` and
 //! bug-log `#279`; those of L10 and L11 (T300-P1, P3, P8, P15, H3, H4) in
 //! `lab_run_request_guard.rs` and bug-log `#300`; those of L12-L18 (T278-R0, P1-P12, H1-H5,
-//! and the orchestrator's T278-O1) in bug-log `#278`.
+//! and the orchestrator's T278-O1) in bug-log `#278`; those of L19-L22 (T274-R0, P2-P14, TH1,
+//! TH3) in bug-log `#274`.
 //!
 //! ## macOS gate (ADR-0057 § D2)
 //!
 //! Real-renderer pixel assertions are macOS-canonical. `scripts/ci_test_target_counts.py`
-//! declares this target at 19 on macOS (18 tests + the ignored `measure`, which `--list`
+//! declares this target at 23 on macOS (22 tests + the ignored `measure`, which `--list`
 //! includes) and 0 on Windows.
 //!
 //! PNGs: set `UI_DUMP_PNG` to a directory (else the OS temp dir is used):
@@ -227,7 +251,7 @@ use time::OffsetDateTime;
 use trading_core::{StrategyId, Symbol, Venue};
 use ui::fixtures::{fake_run_report_mirror_pair, seed_for, synthetic_candles, synthetic_fills_for};
 use ui::lab::run_mirror::LabRunMirror;
-use ui::lab::runner::RunSummary;
+use ui::lab::runner::{RunSummary, preload_notice};
 use ui::lab::state::{DateRange, Preset};
 use ui::state::{Cockpit, Message, PanelState, Screen};
 use ui::test_support::program_from_build;
@@ -309,6 +333,15 @@ const RUN_FILLS_FLOOR: u64 = 62401;
 /// L18: PFN's BELOW_RUN differs from P1's, whose summary has no bars, by at least this many px
 /// (the run's bars are drawn): 6729 measured, halved.
 const RUN_BARS_FLOOR: u64 = 3364;
+/// L19, L21 (bug-log `#274`): the red `⚠` line's `DOWN_500` in the Run row of a failed run drawn
+/// under its own tuple: min(FE, FP) = 135 measured, halved.
+const ERROR_DOWN_FLOOR: u64 = 67;
+/// L19: how much more Run-row `ACCENT` "Retry" draws than "Run": min(FE − EA, FP − EP) = 226
+/// measured, halved.
+const RETRY_ACCENT_FLOOR: u64 = 113;
+/// L22: NP's Run row differs from EP's by at least this many px (the no-data notice line): 3402
+/// measured, halved.
+const NOTICE_RUN_DIFF_FLOOR: u64 = 1701;
 
 /// A frame (module doc).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -344,6 +377,13 @@ enum Frame {
     Pf,
     Pfn,
     Mc,
+    Fe,
+    Fp,
+    Fm,
+    Fc,
+    Fb,
+    Np,
+    Nm,
 }
 
 impl Frame {
@@ -367,11 +407,16 @@ impl Frame {
             | Frame::Snb
             | Frame::Pf
             | Frame::Pfn
-            | Frame::Mc => ETH_LAYOUT,
+            | Frame::Mc
+            | Frame::Fp
+            | Frame::Fm
+            | Frame::Fc
+            | Frame::Np
+            | Frame::Nm => ETH_LAYOUT,
             _ => BTC_LAYOUT,
         }
     }
-    const ALL: [Frame; 31] = [
+    const ALL: [Frame; 38] = [
         Frame::Ea,
         Frame::R,
         Frame::Rd,
@@ -403,6 +448,13 @@ impl Frame {
         Frame::Pf,
         Frame::Pfn,
         Frame::Mc,
+        Frame::Fe,
+        Frame::Fp,
+        Frame::Fm,
+        Frame::Fc,
+        Frame::Fb,
+        Frame::Np,
+        Frame::Nm,
     ];
     fn name(self) -> &'static str {
         match self {
@@ -437,6 +489,13 @@ impl Frame {
             Frame::Pf => "pf",
             Frame::Pfn => "pfn",
             Frame::Mc => "mc",
+            Frame::Fe => "fe",
+            Frame::Fp => "fp",
+            Frame::Fm => "fm",
+            Frame::Fc => "fc",
+            Frame::Fb => "fb",
+            Frame::Np => "np",
+            Frame::Nm => "nm",
         }
     }
 }
@@ -580,8 +639,8 @@ fn lab_split_eth() -> Cockpit {
 
 /// One message through the binary's iced `update`, the wrapper (bug-log `#299`): the chain read
 /// first (`ui::lab::runner::lab_run_chained_by`), then [`step_inner`], then the chained request
-/// through `step` again (the batch's `Task::done(run_request)`). Only RC sends a press that
-/// chains one.
+/// through `step` again (the batch's `Task::done(run_request)`). Only RC and FC send a press
+/// that chains one (FC's, in flight, is dropped at the door).
 fn step(c: &mut Cockpit, m: &mut LabRunMirror, msg: Message) {
     let chained = ui::lab::runner::lab_run_chained_by(&msg);
     step_inner(c, m, msg);
@@ -612,6 +671,20 @@ fn req() -> Message {
 
 fn done(summary: RunSummary) -> Message {
     Message::LabRunCompleted(Ok(summary))
+}
+
+/// The failed run's message (L19-L21, bug-log `#274`): `lab_stop_render.rs`'s `FAILURE`,
+/// untagged, so `preload_notice::classify` routes it to `last_run_error`.
+const FAILURE: &str = "network error: connection refused";
+
+fn failed() -> Message {
+    Message::LabRunCompleted(Err(SmolStr::new(FAILURE)))
+}
+
+/// A no-data run's completion (L22, bug-log `#274`), routed to `last_run_notice`.
+fn no_data() -> Message {
+    let notice = preload_notice::no_data_message("BTC-USD", "2024-01-01", "2024-06-30");
+    Message::LabRunCompleted(Err(notice))
 }
 
 fn to_eth() -> Message {
@@ -698,6 +771,13 @@ fn build(frame: Frame) -> Cockpit {
         Frame::Pf => vec![to_eth(), req(), done(s_eth_run())],
         Frame::Pfn => vec![to_eth(), req(), done(s_eth_run_without_fills())],
         Frame::Mc => vec![from_compare(eth()), req(), done(s_eth_run())],
+        Frame::Fe => vec![req(), failed()],
+        Frame::Fp => vec![to_eth(), req(), failed()],
+        Frame::Fm => vec![req(), to_eth(), failed()],
+        Frame::Fc => vec![req(), run_from_compare(eth()), failed()],
+        Frame::Fb => vec![req(), to_eth(), failed(), to_btc()],
+        Frame::Np => vec![to_eth(), req(), no_data()],
+        Frame::Nm => vec![req(), to_eth(), no_data()],
     };
     let mut c = match frame {
         Frame::En | Frame::Nr | Frame::Sn | Frame::Snb => lab_without_pair(),
@@ -1416,6 +1496,130 @@ fn a_run_after_a_compare_cell_press_draws_its_fills_on_the_cells_coin() {
     );
 }
 
+/// L19 — bug-log `#274` (ADR-0055 D10.8), the populated state and the detector for L20 and L21:
+/// a failed run draws its red `⚠` line and "Retry" under its own tuple, on both layouts (FE
+/// against EA, FP against EP). Each pair is two-sided (`#161`): the reference draws no
+/// `DOWN_500` in the Run row, and "Retry" draws more `ACCENT` than "Run" (`lab_stop_render.rs`
+/// R1's label form), so the label clause sees "Retry" apart from the red line (T274-P13).
+#[test]
+fn a_failed_run_draws_its_error_and_retry_under_its_own_tuple() {
+    harness();
+    let (fe, ea) = (render(Frame::Fe), render(Frame::Ea));
+    let (fp, ep) = (render(Frame::Fp), render(Frame::Ep));
+    let mut clauses = Vec::new();
+    for ((name, frame), (ref_name, reference)) in
+        [(("FE", &fe), ("EA", &ea)), (("FP", &fp), ("EP", &ep))]
+    {
+        let (red, ref_red) = (down(frame, RUN), down(reference, RUN));
+        let (label, ref_label) = (accent(frame, RUN), accent(reference, RUN));
+        clauses.push((
+            red >= ERROR_DOWN_FLOOR,
+            format!("RUN DOWN_500({name}) = {red} >= {ERROR_DOWN_FLOOR} (the red line)"),
+        ));
+        clauses.push((
+            ref_red == 0,
+            format!("RUN DOWN_500({ref_name}) = {ref_red}, want 0 (no red without a failure)"),
+        ));
+        clauses.push((
+            label.saturating_sub(ref_label) >= RETRY_ACCENT_FLOOR,
+            format!(
+                "RUN ACCENT({name}) = {label}, {ref_name}'s {ref_label}: {name} draws at least \
+                 {RETRY_ACCENT_FLOOR} more (\"Retry\" against \"Run\")"
+            ),
+        ));
+    }
+    assert_clauses(
+        "L19 (bug-log #274): a failed run must draw its error and Retry under its own tuple",
+        &clauses,
+    );
+}
+
+/// L20 — bug-log `#274`, the entry's AD-10 pin and the fix's claim: a failed run whose pair
+/// changed mid-run (FM), or whose Lab a Compare run the door drops moved to another coin (FC, the
+/// `#325` form), draws no red line and no "Retry" under the new pair: each is BODY-equal to EP.
+/// FM is L19's FP with one message order swapped (`#161`). HARNESS (`#187`): each run failed and
+/// ended, so the refusing path is observable.
+#[test]
+fn a_failed_run_after_a_mid_run_tuple_change_draws_no_error_and_no_retry() {
+    harness();
+    for (name, frame) in [("FM", Frame::Fm), ("FC", Frame::Fc)] {
+        let c = build(frame);
+        assert!(
+            c.lab_state.last_run_error.as_deref() == Some(FAILURE) && !c.lab_run_inflight,
+            "HARNESS: {name}'s run failed and ended ({:?}, in flight {})",
+            c.lab_state.last_run_error,
+            c.lab_run_inflight
+        );
+    }
+    assert!(
+        build(Frame::Fc).lab_state.pair == Some((Venue::Binance, eth())),
+        "HARNESS: FC's press moved the Lab to Binance ETHUSDT"
+    );
+    let (fm, fc, ep) = (render(Frame::Fm), render(Frame::Fc), render(Frame::Ep));
+    let (red_fm, red_fc) = (down(&fm, RUN), down(&fc, RUN));
+    assert_clauses(
+        "L20 (bug-log #274): a failed run whose tuple changed mid-run must draw no error and no \
+         Retry under the new tuple",
+        &[
+            body_equal_clause(("FM", &fm), ("EP", &ep), ETH_LAYOUT),
+            (red_fm == 0, format!("RUN DOWN_500(FM) = {red_fm}, want 0")),
+            body_equal_clause(("FC", &fc), ("EP", &ep), ETH_LAYOUT),
+            (red_fc == 0, format!("RUN DOWN_500(FC) = {red_fc}, want 0")),
+        ],
+    );
+}
+
+/// L21 — bug-log `#274`, the switch back (ADR-0055 D10.8, open decision 1): L20's FM with one
+/// more click, the pair back to BTCUSDT after the completion, draws the failed run's error and
+/// "Retry" again: BODY(FB) = BODY(FE), with the red line drawn (so the equality is not between
+/// two empty Run rows).
+#[test]
+fn a_failed_runs_error_comes_back_with_its_pair() {
+    harness();
+    let (fb, fe) = (render(Frame::Fb), render(Frame::Fe));
+    let red = down(&fb, RUN);
+    assert_clauses(
+        "L21 (bug-log #274): a failed run's error and Retry must come back with its pair",
+        &[
+            (
+                red >= ERROR_DOWN_FLOOR,
+                format!("RUN DOWN_500(FB) = {red} >= {ERROR_DOWN_FLOOR} (the red line)"),
+            ),
+            body_equal_clause(("FB", &fb), ("FE", &fe), BTC_LAYOUT),
+        ],
+    );
+}
+
+/// L22 — bug-log `#274`: a no-data notice draws under its own tuple only. NP (the run on ETHUSDT)
+/// draws the muted line beside "Run", so its Run row differs from EP's; NM (the same run
+/// requested on BTCUSDT, the pair changed mid-run) is BODY-equal to EP. NM is NP with one message
+/// order swapped (`#161`). HARNESS: both completions were classified as notices (T274-TH3).
+#[test]
+fn a_no_data_notice_draws_under_its_own_tuple_only() {
+    harness();
+    for (name, frame) in [("NP", Frame::Np), ("NM", Frame::Nm)] {
+        assert!(
+            build(frame).lab_state.last_run_notice.is_some(),
+            "HARNESS: {name}'s completion is classified as a no-data notice"
+        );
+    }
+    let (np, nm, ep) = (render(Frame::Np), render(Frame::Nm), render(Frame::Ep));
+    let notice = differing(&np, &ep, RUN);
+    assert_clauses(
+        "L22 (bug-log #274): a no-data notice must draw under its own tuple only",
+        &[
+            (
+                notice >= NOTICE_RUN_DIFF_FLOOR,
+                format!(
+                    "RUN differing px(NP, EP) = {notice} >= {NOTICE_RUN_DIFF_FLOOR} (the notice \
+                     line)"
+                ),
+            ),
+            body_equal_clause(("NM", &nm), ("EP", &ep), ETH_LAYOUT),
+        ],
+    );
+}
+
 /// Prints what the bands and floors were read from, and writes every frame's PNG.
 #[test]
 #[ignore = "measurement: run by hand to re-derive the bands and floors (ADR-0092)"]
@@ -1465,6 +1669,15 @@ fn measure() {
         (Frame::Pf, Frame::P1),
         (Frame::Pf, Frame::Pfn),
         (Frame::Pfn, Frame::P1),
+        (Frame::Fe, Frame::Ea),
+        (Frame::Fp, Frame::Ep),
+        (Frame::Fm, Frame::Ep),
+        (Frame::Fc, Frame::Ep),
+        (Frame::Fb, Frame::Fe),
+        (Frame::Fm, Frame::Fp),
+        (Frame::Np, Frame::Ep),
+        (Frame::Nm, Frame::Ep),
+        (Frame::Nm, Frame::Np),
     ] {
         let (x, y) = (get(a), get(b));
         let layout = b.layout();
@@ -1487,13 +1700,14 @@ fn measure() {
     for (f, rgba) in &frames {
         let layout = f.layout();
         eprintln!(
-            "{}: KPI down={} fg={}; RUN accent={} fg={}; CHART accent={} rightmost-accent={:?}; \
-             BODY fg={}",
+            "{}: KPI down={} fg={}; RUN accent={} fg={} down={}; CHART accent={} \
+             rightmost-accent={:?}; BODY fg={}",
             f.name(),
             down(rgba, layout.kpi),
             foreground(rgba, layout.kpi),
             accent(rgba, RUN),
             foreground(rgba, RUN),
+            down(rgba, RUN),
             accent(rgba, layout.chart),
             rightmost_accent_column(rgba, layout.chart),
             foreground(rgba, BODY),

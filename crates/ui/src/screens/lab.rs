@@ -185,6 +185,33 @@ pub fn chart_pair(model: &Cockpit) -> Option<(trading_core::Venue, Symbol)> {
         .or_else(|| model.universe.first().cloned())
 }
 
+/// The Run button's state (bug-log `#274`, ADR-0055 D10.8): `Running` while a run is in
+/// flight, `Disabled` without a strategy or a pair, else the last run's outcome while the tuple
+/// it was requested for is on screen ("Retry" for its error, the Stop's label for its Stop,
+/// "Re-run" for its result, `LabState::last_run_on_screen`), else "Run". [`view`] draws the
+/// button from it.
+#[must_use]
+pub fn run_state(model: &Cockpit) -> RunState {
+    let lab = &model.lab_state;
+    // Bug #54 — Failed for an error, Completed for a run on screen (bug-log `#246`); both keyed
+    // to the tuple the last run was requested for (bug-log `#274`).
+    let last_run_ok = if lab.last_run_error_on_screen().is_some() {
+        Some(false)
+    } else if lab.last_run_on_screen().is_some() {
+        Some(true)
+    } else {
+        None
+    };
+    // bug-log #215 — a Stop draws "Cancelled — Run again", not "Retry".
+    RunState::from_cockpit_with_selection(
+        model.lab_run_inflight,
+        last_run_ok,
+        lab.strategy.is_some(),
+        lab.pair.is_some(),
+    )
+    .with_cancelled(lab.last_run_cancelled_on_screen())
+}
+
 /// Render the Lab screen body.
 #[allow(
     clippy::cast_possible_truncation,
@@ -446,8 +473,6 @@ pub fn view(model: &Cockpit, mode: ThemeMode) -> crate::Element<'_> {
     // ── Phase A top-bar row 4: Run button (T-D-14b) + delta badge (T-D-N13) ─
     // F10 (lab-end-to-end-v2 Wave D-1.1): use the selection-gated variant so
     // the button is Disabled until BOTH pair AND strategy are selected.
-    let strategy_selected = model.lab_state.strategy.is_some();
-    let pair_selected = model.lab_state.pair.is_some();
     tracing::trace!(
         target: "lab.view",
         strategy = ?model.lab_state.strategy,
@@ -455,28 +480,9 @@ pub fn view(model: &Cockpit, mode: ThemeMode) -> crate::Element<'_> {
         last_run_on_screen = model.lab_state.last_run_on_screen().is_some(),
         "lab::view selection gate"
     );
-    // Bug #54 — derive last_run_ok from `last_run_error` (Err) or
-    // a last run on screen (bug-log `#246`) (Ok). Previously hardcoded to None, so
-    // the Run button never showed Failed and engine errors disappeared
-    // silently into the SmolStr message. Now Run → Running → Failed
-    // (with error message rendered below) → Idle (after re-Run).
-    let last_run_ok: Option<bool> = if model.lab_state.last_run_error.is_some() {
-        Some(false)
-    } else if model.lab_state.last_run_on_screen().is_some() {
-        Some(true)
-    } else {
-        None
-    };
-    // bug-log #215 — a Stop draws "Cancelled — Run again", not "Retry": the
-    // Stop sets neither `last_run_error` nor `last_run_notice`, so no red ⚠
-    // line is drawn below either.
-    let run_state = RunState::from_cockpit_with_selection(
-        model.lab_run_inflight,
-        last_run_ok,
-        strategy_selected,
-        pair_selected,
-    )
-    .with_cancelled(model.lab_state.last_run_cancelled);
+    // F10's selection gate, Bug #54's Failed / Completed and bug-log #215's Cancelled, each keyed
+    // to the tuple the last run was requested for (bug-log #274): one definition, `run_state`.
+    let run_state = run_state(model);
     // T-D-N13: show delta badge when both last + prev reports are present
     // and share the same tuple (same (strategy, pair, range) selection),
     // and the last is the run on screen (bug-log `#246`).
@@ -564,7 +570,7 @@ pub fn view(model: &Cockpit, mode: ThemeMode) -> crate::Element<'_> {
     // when the last run failed. Without this, errors like "load momentum
     // config" or "YahooCache cache miss" disappear silently and the
     // operator sees "nothing happens" after clicking Run.
-    if let Some(err) = model.lab_state.last_run_error.as_ref() {
+    if let Some(err) = model.lab_state.last_run_error_on_screen() {
         let error_text = Text::new(format!("⚠ {err}"))
             .size(text::SMALL)
             .color(color::DOWN_500.current(mode));
@@ -574,9 +580,9 @@ pub fn view(model: &Cockpit, mode: ThemeMode) -> crate::Element<'_> {
     // No-data NOTICE rendered in a neutral/muted style. Sibling to the red
     // error branch above (R-NR.2 — the error branch is BYTE-IDENTICAL).
     // Uses FG_2 (muted neutral, existing Lumen token — R-NR.4 / M-DEV.20).
-    // `last_run_ok` derivation (line 384) treats this as a clean terminal
+    // `run_state`'s `last_run_ok` treats this as a clean terminal
     // (notice ⇒ last_run_error.is_none() ⇒ Run button NOT Failed, R3).
-    if let Some(notice) = model.lab_state.last_run_notice.as_ref() {
+    if let Some(notice) = model.lab_state.last_run_notice_on_screen() {
         let notice_text = Text::new(format!("Note: {notice}"))
             .size(text::SMALL)
             .color(color::FG_2.current(mode));

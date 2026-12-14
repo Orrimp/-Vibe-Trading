@@ -321,6 +321,7 @@ pub struct LabState {
     ///
     /// NOT cloned (`LabState::clone` sets to None) and NOT serialized.
     /// Cleared by an accepted `LabRunRequested` and on `LabRunCompleted(Ok)`.
+    /// Drawn only while [`LabState::last_run_tuple`] is on screen (bug-log `#274`).
     pub last_run_error: Option<smol_str::SmolStr>,
 
     /// Operator-facing NOTICE from the most-recent run — a non-error, expected
@@ -330,6 +331,7 @@ pub struct LabState {
     /// other). Same carve-out as `last_run_error`: NOT cloned (`LabState::clone`
     /// sets `None`) and NOT serialized (schema stays `version: 1`). Cleared by
     /// an accepted `LabRunRequested`.
+    /// Drawn only while [`LabState::last_run_tuple`] is on screen (bug-log `#274`).
     ///
     /// lab-yahoo-empty-range-ux v0.1.0 — D-ER-3 (Q3=(a) / M-DEV.8).
     pub last_run_notice: Option<smol_str::SmolStr>,
@@ -342,7 +344,20 @@ pub struct LabState {
     /// completion. Same carve-out as `last_run_error`: NOT cloned
     /// (`LabState::clone` sets `false`) and NOT serialized (schema stays
     /// `version: 1`).
+    /// Drawn only while [`LabState::last_run_tuple`] is on screen (bug-log `#274`).
     pub last_run_cancelled: bool,
+
+    /// The tuple of the run `update` last accepted a `LabRunRequested` for (bug-log `#274`,
+    /// ADR-0055 D10.8): [`LabState::tuple`] at that request, the definition and the moment
+    /// `lab::run_mirror::LabRunMirror` captures the run's result under (D10.1).
+    /// `last_run_error`, `last_run_notice` and `last_run_cancelled` are that run's outcome, and
+    /// the Lab draws them only while this tuple is on screen
+    /// ([`LabState::last_run_error_on_screen`] and its two siblings). Kept after the completion,
+    /// so an outcome of another tuple is drawn again when its tuple comes back, until the next
+    /// accepted request; `None` on cold start and after a completion with no run in flight.
+    /// NOT cloned (`None` in `LabState::clone`, like the outcome it keys) and NOT serialized
+    /// (schema stays `version: 1`).
+    pub last_run_tuple: Option<crate::lab::equity_loader::LabTuple>,
 
     // lab-polish-round-2 R2 — SMA param overrides ────────────────────────
     /// Optional override for the fast SMA window length (`None` → 20 default).
@@ -437,6 +452,7 @@ impl Clone for LabState {
             last_run_notice: None,
             // bug-log #215: NOT cloned, like the error and the notice.
             last_run_cancelled: false,
+            last_run_tuple: None,
             sma_fast_len: None,
             sma_slow_len: None,
             sma_fast_input: String::new(),
@@ -505,6 +521,7 @@ impl Default for LabState {
             last_run_error: None,
             last_run_notice: None,
             last_run_cancelled: false,
+            last_run_tuple: None,
             sma_fast_len: None,
             sma_slow_len: None,
             sma_fast_input: String::new(),
@@ -549,6 +566,7 @@ impl LabState {
             last_run_error: None,
             last_run_notice: None,
             last_run_cancelled: false,
+            last_run_tuple: None,
             sma_fast_len: None,
             sma_slow_len: None,
             sma_fast_input: String::new(),
@@ -596,7 +614,9 @@ impl LabState {
     /// committed `range` (never the Custom editor's draft, ADR-0105 D3) and `data_source`. `None`
     /// until a strategy and a pair are selected. The one definition a Lab run's result is keyed to
     /// (`lab::run_mirror::LabRunMirror` captures it at `LabRunRequested`) and drawn under
-    /// ([`LabState::last_run_on_screen`], and the equity overlay's hot path).
+    /// ([`LabState::last_run_on_screen`], and the equity overlay's hot path); and the one its
+    /// outcome is keyed to (`last_run_tuple`, captured by `update` at the accepted request,
+    /// bug-log `#274`).
     #[must_use]
     pub fn tuple(&self) -> Option<crate::lab::equity_loader::LabTuple> {
         let (strategy, (venue, symbol)) = (self.strategy.as_ref()?, self.pair.as_ref()?);
@@ -620,6 +640,38 @@ impl LabState {
         self.last_run_report
             .as_ref()
             .filter(|last| self.tuple().as_ref() == Some(&last.tuple))
+    }
+
+    /// Whether the last accepted run's outcome belongs to the tuple on screen (bug-log `#274`,
+    /// ADR-0055 D10.8): [`LabState::last_run_tuple`] equals [`LabState::tuple`], the definition
+    /// [`LabState::last_run_on_screen`] gates the result by.
+    fn run_outcome_on_screen(&self) -> bool {
+        self.last_run_tuple
+            .as_ref()
+            .is_some_and(|run| self.tuple().as_ref() == Some(run))
+    }
+
+    /// The last run's error while the tuple it was requested for is on screen, else `None`
+    /// (bug-log `#274`). The Run button's "Retry" and the red `⚠` line read it here.
+    #[must_use]
+    pub fn last_run_error_on_screen(&self) -> Option<&smol_str::SmolStr> {
+        self.last_run_error
+            .as_ref()
+            .filter(|_| self.run_outcome_on_screen())
+    }
+
+    /// The last run's no-data notice while its tuple is on screen, else `None` (bug-log `#274`).
+    #[must_use]
+    pub fn last_run_notice_on_screen(&self) -> Option<&smol_str::SmolStr> {
+        self.last_run_notice
+            .as_ref()
+            .filter(|_| self.run_outcome_on_screen())
+    }
+
+    /// Whether the last run ended on a Stop and its tuple is on screen (bug-log `#274`).
+    #[must_use]
+    pub fn last_run_cancelled_on_screen(&self) -> bool {
+        self.last_run_cancelled && self.run_outcome_on_screen()
     }
 
     /// What the Train panel's status strip says (bug-log `#285`): [`training_status`] of
@@ -798,6 +850,7 @@ pub(crate) fn lab_state_fields() -> Vec<(&'static str, FieldClass)> {
         last_run_error,
         last_run_notice,
         last_run_cancelled,
+        last_run_tuple,
         sma_fast_len,
         sma_slow_len,
         sma_fast_input,
@@ -828,6 +881,7 @@ pub(crate) fn lab_state_fields() -> Vec<(&'static str, FieldClass)> {
         c("last_run_error", Unsaved, &last_run_error),
         c("last_run_notice", Unsaved, &last_run_notice),
         c("last_run_cancelled", Unsaved, &last_run_cancelled),
+        c("last_run_tuple", Unsaved, &last_run_tuple),
         c("sma_fast_len", Unsaved, &sma_fast_len),
         c("sma_slow_len", Unsaved, &sma_slow_len),
         c("sma_fast_input", Unsaved, &sma_fast_input),

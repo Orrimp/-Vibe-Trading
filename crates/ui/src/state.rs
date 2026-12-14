@@ -2364,7 +2364,8 @@ pub enum Message {
     /// `run_inflight` stays `true` until `LabRunCompleted(Err(e))` arrives,
     /// with `e` tagged by `preload_notice::cancelled_message` (bug-log `#215`):
     /// that completion sets `lab_state.last_run_cancelled`, and the Run button
-    /// shows `RunState::Cancelled`, not Failed.
+    /// shows `RunState::Cancelled`, not Failed, while the run's tuple is on screen
+    /// (bug-log `#274`, ADR-0055 D10.8).
     ///
     /// lab-end-to-end-v2 T-D3.4 / R6.3 (Q8=(b)).
     LabRunStopRequested,
@@ -3724,6 +3725,11 @@ fn update_state_machine(model: &mut Cockpit, msg: Message) {
             model.lab_state.last_run_notice = None;
             // bug-log #215: clear a stale Stop, so Cancelled → Running cleanly.
             model.lab_state.last_run_cancelled = false;
+            // bug-log #274 (ADR-0055 D10.8): the outcome this run's completion classifies below
+            // belongs to the tuple the run was requested for, `LabState::tuple()` here, D10.1's
+            // definition at D10.1's moment, and the Lab draws it only while that tuple is on
+            // screen. `Some` here: `lab_run_config` built a run, so a strategy and a pair are set.
+            model.lab_state.last_run_tuple = model.lab_state.tuple();
         }
         Message::LabRunCompleted(outcome) => {
             // 6-11 AC1 — the outcome, paired with the `RunStarted` above.
@@ -3738,6 +3744,12 @@ fn update_state_machine(model: &mut Cockpit, msg: Message) {
                         .to_string()
                 }),
             });
+            // bug-log #274 (ADR-0055 D10.8): a completion with no run in flight answers no
+            // accepted request, so its outcome is keyed to no tuple and is not drawn (D10.2's
+            // "a completion with no captured tuple stores nothing").
+            if !model.lab_run_inflight {
+                model.lab_state.last_run_tuple = None;
+            }
             model.lab_run_inflight = false;
             // R9.3 — clear progress on run completion.
             model.lab_state.run_progress = None;

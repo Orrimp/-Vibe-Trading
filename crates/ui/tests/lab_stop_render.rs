@@ -128,7 +128,7 @@
 //! | T215-P3 | `runner.rs`: the arm's `cancelled_message(..)` return → `SmolStr::new(..)` | R1 at run-row `DOWN_500` (148) and the label clause (1757 < 2 × 1531) |
 //! | T215-P4 | `runner.rs` `classify`: the `CANCELLED_TAG` branch never matches | R1 at run-row `DOWN_500` (234: the tag bytes draw too) and the label clause (1757) |
 //! | T215-P6 | `state.rs`: `last_run_cancelled = true;` → `= false;` | R1 at the label clause alone (1531, Idle "Run") |
-//! | T215-P7 | `screens/lab.rs`: `.with_cancelled(model.lab_state.last_run_cancelled)` removed | R1 at the label clause alone (1531): render-only wiring, which is why this file exists |
+//! | T215-P7 | `screens/lab.rs`: `.with_cancelled(model.lab_state.last_run_cancelled)` removed (since bug-log `#274` the call is `.with_cancelled(lab.last_run_cancelled_on_screen())` in `run_state`) | R1 at the label clause alone (1531): render-only wiring, which is why this file exists |
 //! | T215-P8 | `run_button.rs` `with_cancelled`: `if last_run_cancelled` → `if false` | R1 at the label clause alone (1531) |
 //! | T215-P11 | `runner.rs`: the arm's classified-error `Err(e)` → `Err(preload_notice::cancelled_message(&e))` | R2 alone ("run-row DOWN_500 = 0, floor 67"); R1 stays green (its reference is the Idle frame, which no run outcome touches) |
 //! | T215-P14 | `run_button.rs` `view`: `RunState::Cancelled => LAB_RUN_BUTTON_CANCELLED,` → `RunState::Cancelled => LAB_RUN_BUTTON_COMPLETED,` ("Re-run") | R1 at the label clause alone (2009 < 3062). GREEN under R1's first form (vs the Fail frame's 1757): the review's finding |
