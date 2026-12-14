@@ -2295,6 +2295,7 @@ mod tests {
                     symbol,
                     ls.range.clone(),
                     ls.data_source,
+                    ls.sma_windows(),
                 )),
                 _ => None,
             }
@@ -2364,6 +2365,7 @@ mod tests {
                     symbol,
                     ls.range.clone(),
                     ls.data_source,
+                    ls.sma_windows(),
                 )),
                 _ => None,
             };

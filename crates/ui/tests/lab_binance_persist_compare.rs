@@ -64,7 +64,7 @@ use smol_str::SmolStr;
 use trading_core::{StrategyId, Symbol, Venue};
 use ui::compare::cache::scan_spec_tree;
 use ui::lab::defaults::LAB_DEFAULT_SEED;
-use ui::lab::equity_loader::{EquityCache, LabTuple};
+use ui::lab::equity_loader::{EquityCache, LabTuple, SmaWindows};
 use ui::lab::runner::{DefaultLabBinanceBarSource, LabBarSource, LabRunConfig};
 use ui::lab::state::{DateRange, LabDataSource, Preset};
 
@@ -253,6 +253,7 @@ fn persist_body(root: &std::path::Path) {
         symbol: SmolStr::new("BTCUSDT"),
         range: DateRange::Preset(Preset::H1_2024),
         source: LabDataSource::BinanceCache,
+        sma: Some(SmaWindows { fast: 20, slow: 50 }),
     };
     let mut cache = EquityCache::new();
     let cached = cache

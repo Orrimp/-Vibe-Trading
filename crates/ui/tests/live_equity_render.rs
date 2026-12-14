@@ -1322,7 +1322,7 @@ fn flat_and_single_point_curves_render_without_panic() {
 
 use std::io::Write;
 
-use ui::lab::equity_loader::{LabTuple, load_equity};
+use ui::lab::equity_loader::{LabTuple, SmaWindows, load_equity};
 use ui::lab::state::{DateRange as LabDateRange, LabDataSource, Preset};
 use ui::test_support::{chart_overlay_program, lab_runs_report_at};
 
@@ -1529,12 +1529,14 @@ fn load_two_run_scene(
         symbol: smol_str::SmolStr::new("XRPUSDT"),
         range: LabDateRange::Preset(Preset::H1_2024),
         source: LabDataSource::Synthetic,
+        sma: None,
     };
     let tuple_b = LabTuple {
         strategy: smol_str::SmolStr::new("v0.sma"),
         symbol: smol_str::SmolStr::new("BTCUSDT"),
         range: LabDateRange::Preset(Preset::Last90d),
         source: LabDataSource::Synthetic,
+        sma: Some(SmaWindows { fast: 20, slow: 50 }),
     };
     let a = load_equity(&tuple_a, lab_runs).expect("run A loads");
     let b = load_equity(&tuple_b, lab_runs).expect("run B loads");
@@ -1584,6 +1586,7 @@ fn lab_curve_hydrated_from_lab_runs_report_renders() {
         symbol: smol_str::SmolStr::new("XRPUSDT"),
         range: LabDateRange::Preset(Preset::H1_2024),
         source: LabDataSource::Synthetic,
+        sma: None,
     };
     let series = load_equity(&tuple, &lab_runs).expect("series loads from lab-runs report");
     assert!(
@@ -1670,6 +1673,7 @@ fn single_run_overlay_draws_no_accent2() {
         symbol: smol_str::SmolStr::new("XRPUSDT"),
         range: LabDateRange::Preset(Preset::H1_2024),
         source: LabDataSource::Synthetic,
+        sma: None,
     };
     let series = load_equity(&tuple, &lab_runs).expect("series loads");
 
@@ -1698,6 +1702,7 @@ fn momentum_tuple() -> LabTuple {
         symbol: smol_str::SmolStr::new("XRPUSDT"),
         range: LabDateRange::Preset(Preset::H1_2024),
         source: LabDataSource::Synthetic,
+        sma: None,
     }
 }
 

@@ -1,9 +1,11 @@
 //! Run delta badge — ui-rethink-phase-b-lab-run T-D-N13.
 //!
-//! Shows the **delta between two consecutive backtest runs** on the same
-//! (strategy, pair, range) tuple. Appears to the right of the Run button
-//! in `screens/lab.rs::run_button_row` when the last run is on screen
-//! (`LabState::last_run_on_screen`) and the previous one shares its tuple.
+//! Shows the **delta between two consecutive backtest runs** of the same
+//! selection (strategy, pair, range, source), whatever SMA windows each ran
+//! (`LabTuple::same_selection`, bug-log `#276`, so an SMA A/B is a pair).
+//! Appears to the right of the Run button in `screens/lab.rs::run_button_row`
+//! when the last run is on screen (`LabState::last_run_on_screen`) and the
+//! previous one is of its selection.
 //!
 //! ## Layout (Design § D5)
 //!
@@ -211,6 +213,7 @@ mod tests {
                 symbol: smol_str::SmolStr::new("XRPUSDT"),
                 range: DateRange::Preset(Preset::H1_2024),
                 source: LabDataSource::Synthetic,
+                sma: None,
             },
             equity_series: Arc::new(equity_series),
             kpis: BacktestKpis {

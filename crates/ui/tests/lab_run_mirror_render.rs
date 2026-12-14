@@ -6,7 +6,10 @@
 //! bug-log `#274` (ADR-0055 D10.8), a run's outcome (a failed run's red `⚠` line and "Retry", a
 //! no-data notice) draws only under the tuple the run was requested for (L19-L22); since bug-log
 //! `#275` (ADR-0055 D10.9), a run's fills are drawn only with its result (L23-L25), and since its
-//! review round not beside a same-tuple re-run's (L26).
+//! review round not beside a same-tuple re-run's (L26); since bug-log `#276` (ADR-0055 D10.10),
+//! a run, its fills and a cold report are drawn only under the SMA windows they ran, the delta
+//! badge pairs an SMA A/B, and the SMA editor is drawn for every strategy that reads the windows
+//! (L27-L33).
 //!
 //! ## What this file drives
 //!
@@ -30,7 +33,10 @@
 //! [`lab`]: `test_support::charts_screen_cockpit()`, `Screen::Lab`, strategy `v0.sma`, pair
 //! Binance `BTCUSDT` (`selected_symbol` the same), `set_range(Preset(H1_2024))`, the source the
 //! default Synthetic, and `lab_report_roots = Vec::new()`, so no report walk touches the box and
-//! the equity overlay's cold path always misses.
+//! the equity overlay's cold path always misses. The cold frames alone (CR, CD, CT, CW; bug-log
+//! `#276`) read a root: a fresh directory under `CARGO_TARGET_TMPDIR` holding their
+//! [`COLD_REPORTS`] (each with its `signal:` line, `test_support::lab_report_with_sma_signal`),
+//! held until the screenshot returns and then deleted.
 //!
 //! **Summaries.** S, a BTCUSDT run: `bars` are `synthetic_candles` of BTCUSDT from SOLUSDT's
 //! seed (a stale bar draw is visible; the fixed fixture epoch), `equity_series`
@@ -40,7 +46,9 @@
 //! (bars[40].close_ts, 0)]`. S0 is S with no fills (the mirror holds no fills, so S and S0
 //! store the same mirror). S_eth_last / S_eth_prev, ETHUSDT runs: no bars (the chart draws the
 //! buffer's ETH bars), `equity_series` over the close times of the buffer's own ETH candles,
-//! `kpis` the fixture pair's `.0` / `.1`, no fills, no position curve.
+//! `kpis` the fixture pair's `.0` / `.1`, no fills, no position curve. S′ (bug-log `#276`'s A/B
+//! frames) is S with the fixture pair's `.1` KPIs and an equity rise of 120 per bar, so the
+//! badge's deltas are not 0.
 //!
 //! **Frames.**
 //!
@@ -92,6 +100,28 @@
 //! | ZZ | `lab_no_markers()` + Requested + Completed(Ok(S0)) + Requested + Completed(Ok(S0)) (bug-log `#275`, review round) | two runs of T_A, no markers: the two-run reference (the delta badge, all zero, moves the rows below the Run row) |
 //! | RR | `lab_no_markers()` + Requested + Completed(Ok(S)) + Requested + Completed(Ok(S0)) (the review round's scenario: a re-run of the same tuple with no fills) | = ZZ (the slot keeps S's 2 fills, hidden) |
 //! | RF | `lab_no_markers()` + Requested + Completed(Ok(S0)) + Requested + Completed(Ok(S)) | the second run's 2 fills drawn on the two-run layout: ≠ ZZ |
+//! | WE | `lab_no_markers()` + `LabSetSmaFast("10")` (bug-log `#276`) | idle under 10/50: the reference for RW, MW and CW |
+//! | RW | `lab_no_markers()` + Requested + Completed(Ok(S)) + `fast "10"` (the entry's scenario) | = WE |
+//! | WK | `lab_no_markers()` + `fast "20"` + Requested + Completed(Ok(S)) | a run drawn with `20` typed: RK's reference |
+//! | RK | `lab_no_markers()` + Requested + Completed(Ok(S)) + `fast "20"` (the windows kept) | = WK |
+//! | WB | RW + `fast ""` (the windows back) | = RZ |
+//! | WZ | `lab_no_markers()` + `fast "10"` + Requested + Completed(Ok(S)) + `fast ""` (`""` resets) | = ZA |
+//! | WJ | `lab_no_markers()` + `fast "1"` + Requested + Completed(Ok(S)) | a 20/50 run, editor `1`: WD's reference |
+//! | WD | `lab_no_markers()` + `fast "10"` + Requested + Completed(Ok(S)) + `fast "1"` (a draft keeps 10/50) | = WJ |
+//! | MW | `lab_no_markers()` + Requested + `fast "10"` + Completed(Ok(S)) (a mid-run edit) | = WE |
+//! | MB | `lab_no_markers()` + Requested + `fast "10"` + `fast ""` + Completed(Ok(S)) | = RZ |
+//! | MR | `lab_no_markers()` + Requested + `fast "10"` + Completed(Ok(S)) + `fast ""` | = RZ (the run's own fills, dispatched at the completion and hidden until the windows came back) |
+//! | WW | `lab_no_markers()` + `fast "10"` + Requested + Completed(Ok(S′)) + Requested + Completed(Ok(S)) | two runs at one window: the badge's reference |
+//! | AB | `lab_no_markers()` + Requested + Completed(Ok(S′)) + `fast "10"` + Requested + Completed(Ok(S)) (an SMA A/B) | = WW |
+//! | AO | `lab_no_markers()` + Requested + `fast "10"` + Completed(Ok(S′)) + Requested + Completed(Ok(S)) | = WW (the run stored off screen pairs) |
+//! | WR | `lab_no_markers()` + `fast "10"` + Requested + Completed(Ok(S)) | AB's second run alone: no badge |
+//! | CR | `lab_no_markers()`, a root holding the older 20/50 report (rising) | the cold curve |
+//! | CD | `lab_no_markers()`, a root holding it and the newer 10/50 report (falling; the entry's restart scenario) | = CR |
+//! | CT | CD + `fast "10"` | the falling curve: ≠ CD |
+//! | CW | CR + `fast "10"` (no report answers 10/50) | = WE |
+//! | XC | `lab_no_markers()` + `OpenLabFromCompare(sma_crossover, Some(Binance BTCUSDT), H1_2024)` (an alias of the SMA arm) | XT's reference: the editor drawn empty |
+//! | XT | `lab_no_markers()` + `fast "10"` + XC's press | the editor reads `10`: ≠ XC |
+//! | XQ | `lab_no_markers()` + `fast "10"` + `pairs_mr_h1` (reads no windows) | = ZS |
 //!
 //! ## The bands
 //!
@@ -175,6 +205,14 @@
 //! | BELOW_RUN / HISTOGRAM differing px, RF vs ZZ (2026-12-14, bug-log `#275` review round; the final tree and T275-Q1 alike: the second run's 2 fills on the two-run layout) | 124768 / 973 | [`RERUN_FILLS_FLOOR`] 62384 / [`RERUN_HIST_FLOOR`] 486 |
 //! | BODY differing px, the round-1 tag's drawing (T275-Q1, an id that names the tuple) / the fix: RR vs ZZ | 124768 (the first run's 2 triangles, "(1 trades)" and 2 volume bars beside the second run's KPIs: the review round's bug) / 0 | — |
 //! | BODY differing px, ZZ vs Z0 (one run against two: the delta badge's row) | 66332 (RUN 908, BELOW_RUN 65424, HISTOGRAM 0), so RR's reference is ZZ, not Z0 | — |
+//! | BODY differing px, HEAD's key / the fix (2026-12-14, bug-log `#276`; HEAD `bb34e917`'s src and the fix, measured at red-first and after): RW vs WE, MW vs WE, WZ vs ZA | 130673 each (RUN 2088, KPI 53130, CHART 61791, POSITION 2908, rest 10756: the run drawn under windows it did not run, the bug) / 0 | — |
+//! | RUN / BELOW_RUN differing px, RK vs RW (the fix; HEAD's BODY is 111, the editor's text alone) | 2088 / 128585 | [`SMA_KEPT_RUN_FLOOR`] 1044 / [`SMA_KEPT_FILLS_FLOOR`] 64292 |
+//! | RUN differing px, AB vs WR (HEAD and the fix alike: the delta badge; BELOW_RUN 67135, the badge shifts every row below the Run row) | 1231 | [`SMA_BADGE_FLOOR`] 615 |
+//! | BELOW_RUN differing px, CR vs ZA (HEAD and the fix alike: the cold curve) | 17477 | [`COLD_CURVE_FLOOR`] 8738 |
+//! | BELOW_RUN differing px, CT vs CD: HEAD / the fix | 0 (HEAD's CD draws the newer tuned report: CD vs CR 5330, the entry's restart bug) / 5330 | [`COLD_SWAP_FLOOR`] 2665 |
+//! | BODY differing px, CW vs WE: HEAD / the fix | 17477 (the 20/50 report's curve under 10/50: the bug) / 0 | — |
+//! | BODY differing px, XT vs XC: HEAD / the fix | 0 (no editor under `sma_crossover`: the bug) / 518 (the editor reads `10`) | [`SMA_EDITOR_FLOOR`] 259 |
+//! | BODY differing px, WE vs ZA (HEAD and the fix alike) | 518, RUN 0 and BELOW_RUN 0: the editor's text lies above the Run row | — |
 //!
 //! CHIPS is rows `[44, 88)` (the pair chips, rows 50..81) and BELOW_RUN rows `[252, 876)`, both
 //! from the sidebar to `W` (bug-log `#278`). Every frame other than OC, LS, RC, SS and MC is
@@ -187,6 +225,11 @@
 //! `4075e17a`'s src and the fix. Review round: the 45 frames before ZZ are byte-identical between
 //! the first fix (a tuple tag) and the final one (an id); under T275-Q1 only RR differs from the
 //! final tree, and it is byte-identical to RF; under the final tree RR and ZZ are.
+//!
+//! Bug-log `#276`: the 48 frames before WE are byte-identical (PNG) between HEAD `bb34e917`'s src
+//! and the fix, and so are 15 of the 22 new ones; RW, MW, WZ, CD, CW, XC and XT differ. Under the
+//! fix RW, MW, CW and XT are byte-identical to WE, WZ and XC to ZA, CD to CR, MB, MR and WB to
+//! RZ; under HEAD's src RW and MW draw WR, WZ draws RZ, and XT draws XC.
 //!
 //! EN against EA: BODY 8039 px, RUN 5464 and the other 2575 in the pair chips row (KPI, CHART
 //! and POSITION 0), so EN's layout is EA's outside the chips and the Run row. Under the fix the
@@ -222,6 +265,13 @@
 //! | L24 `a_strategy_change_after_a_completed_run_draws_none_of_its_fills` | bug-log `#275`: BODY(RS) = BODY(ZS) and BODY(RB) = BODY(ZA), 0 px; HARNESS: RS's and RB's slots still hold S's 2 fills, ZS's none |
 //! | L25 `markers_from_the_live_ledger_survive_the_same_strategy_change` | bug-log `#275`, L24's negative control and its `#161` partner in provenance: BELOW_RUN and HISTOGRAM differing px(QS, ZS) ≥ [`LEDGER_FILLS_FLOOR`] / [`LEDGER_HIST_FLOOR`]; HARNESS: QS's slot holds the 2 fills |
 //! | L26 `a_same_tuple_rerun_with_no_fills_draws_none_of_the_earlier_runs_fills` | bug-log `#275`, review round, the AD-10 twin: BODY(RR) = BODY(ZZ), 0 px; the detector BELOW_RUN and HISTOGRAM differing px(RF, ZZ) ≥ [`RERUN_FILLS_FLOOR`] / [`RERUN_HIST_FLOOR`]; HARNESS: the slots hold 2, 0 and 2, and each frame holds its second run on screen after a first |
+//! | L27 `an_sma_edit_after_a_completed_run_draws_none_of_it_unless_it_keeps_the_windows` | bug-log `#276` (ADR-0055 D10.10), the entry's AD-10 pin: BODY(RW) = BODY(WE) and BODY(RK) = BODY(WK), 0 px; the detector RUN and BELOW_RUN differing px(RK, RW) ≥ [`SMA_KEPT_RUN_FLOOR`] / [`SMA_KEPT_FILLS_FLOOR`]; HARNESS: the typed text, the slots, and WE = ZA over RUN and BELOW_RUN |
+//! | L28 `the_windows_coming_back_redraw_the_run` | L27's `#161` partner: BODY(WB) = BODY(RZ) |
+//! | L29 `a_mid_run_sma_edit_draws_the_run_only_under_the_windows_it_ran` | BODY(MW) = BODY(WE), BODY(MB) = BODY(RZ), BODY(MR) = BODY(RZ) (the run's own fills); the MW and MR slots hold its 2 fills under its id |
+//! | L30 `the_delta_badge_pairs_two_runs_of_one_selection_across_windows` | BODY(AB) = BODY(WW) and BODY(AO) = BODY(WW); the detector RUN differing px(AB, WR) ≥ [`SMA_BADGE_FLOOR`] |
+//! | L31 `a_cold_report_is_drawn_only_under_the_sma_windows_it_ran` | D9 criterion 5: BELOW_RUN px(CR, ZA) ≥ [`COLD_CURVE_FLOOR`], BODY(CD) = BODY(CR), BELOW_RUN px(CT, CD) ≥ [`COLD_SWAP_FLOOR`], BODY(CW) = BODY(WE); the overlay's report per frame |
+//! | L32 `the_sma_editor_is_drawn_for_every_strategy_that_reads_the_windows` | BODY px(XT, XC) ≥ [`SMA_EDITOR_FLOOR`]; BODY(XQ) = BODY(ZS) |
+//! | L33 `an_unparseable_window_keeps_the_committed_one_and_only_an_empty_field_resets` | BODY(WD) = BODY(WJ) and BODY(WZ) = BODY(ZA), 0 px |
 //! | `measure` (`#[ignore]`) | prints what the bands and floors were read from, and writes the PNGs |
 //!
 //! **Pairs (`#161`).** R/MS and R/MP differ in one message and expect populated against
@@ -256,7 +306,12 @@
 //! same-tuple runs has the fills and expect ZZ-equal against ZZ-different. The range and source
 //! writers are pinned at the event layer only
 //! (`lab_run_mirror_keying.rs` F2): each drops the result through the arm family whose drawing
-//! the strategy writer's L24 holds.
+//! the strategy writer's L24 holds. In the windows dimension (bug-log `#276`): RW/RK differ only
+//! in the typed value and expect WE-equal against WK-equal; WD/WZ differ only in the last
+//! keystroke and expect WJ-equal against ZA-equal; MW/MB differ in the reverting keystroke and
+//! MB/MR in its order against the completion; CD/CT differ in the typed window and CR/CD in the
+//! root's newer tuned report; XT/XQ differ in the strategy, which reads the windows or not.
+//! Every bug-log `#276` frame states its windows ([`windows_clauses`]), each declared.
 //!
 //! The T-T4 probes (T246-P1..P19, H1..H3) and their measured red sets are recorded in bug-log
 //! `#246`; those of L8 and L9 (T279-P1, P2, P11, H2-H4) in `lab_run_request_guard.rs` and
@@ -264,12 +319,13 @@
 //! `lab_run_request_guard.rs` and bug-log `#300`; those of L12-L18 (T278-R0, P1-P12, H1-H5,
 //! and the orchestrator's T278-O1) in bug-log `#278`; those of L19-L22 (T274-R0, P2-P14, TH1,
 //! TH3) in bug-log `#274`; those of L23-L26 (T275-R0, P1, P3-P6, P9, H1, H2, and the review
-//! round's Q1-Q3 and H4) in bug-log `#275`.
+//! round's Q1-Q3 and H4) in bug-log `#275`; those of L27-L33 (T276-R0, P1-P19, H1) in bug-log
+//! `#276`.
 //!
 //! ## macOS gate (ADR-0057 § D2)
 //!
 //! Real-renderer pixel assertions are macOS-canonical. `scripts/ci_test_target_counts.py`
-//! declares this target at 27 on macOS (26 tests + the ignored `measure`, which `--list`
+//! declares this target at 34 on macOS (33 tests + the ignored `measure`, which `--list`
 //! includes) and 0 on Windows.
 //!
 //! PNGs: set `UI_DUMP_PNG` to a directory (else the OS temp dir is used):
@@ -292,7 +348,7 @@ use ui::lab::run_mirror::LabRunMirror;
 use ui::lab::runner::{RunSummary, preload_notice};
 use ui::lab::state::{DateRange, Preset};
 use ui::state::{Cockpit, Message, PanelState, Screen};
-use ui::test_support::program_from_build;
+use ui::test_support::{LabReportFixture, lab_report_with_sma_signal, program_from_build};
 
 const W: u32 = 1600;
 const H: u32 = 900;
@@ -398,6 +454,25 @@ const RERUN_FILLS_FLOOR: u64 = 62384;
 /// measured, halved.
 const RERUN_HIST_FLOOR: u64 = 486;
 
+/// L27 (bug-log `#276`): RK's Run row differs from RW's by at least this many px ("Re-run"):
+/// 2088 measured, halved.
+const SMA_KEPT_RUN_FLOOR: u64 = 1044;
+/// L27: RK's BELOW_RUN differs from RW's by at least this many px (the run drawn): 128585
+/// measured, halved.
+const SMA_KEPT_FILLS_FLOOR: u64 = 64292;
+/// L30 (bug-log `#276`): AB's Run row differs from WR's by at least this many px (the delta
+/// badge): 1231 measured, halved.
+const SMA_BADGE_FLOOR: u64 = 615;
+/// L31 (bug-log `#276`): CR's BELOW_RUN differs from ZA's by at least this many px (the cold
+/// curve): 17477 measured, halved.
+const COLD_CURVE_FLOOR: u64 = 8738;
+/// L31: CT's BELOW_RUN differs from CD's by at least this many px (the tuned curve): 5330
+/// measured, halved.
+const COLD_SWAP_FLOOR: u64 = 2665;
+/// L32 (bug-log `#276`): XT's BODY differs from XC's by at least this many px (the SMA editor
+/// reads `10`): 518 measured, halved.
+const SMA_EDITOR_FLOOR: u64 = 259;
+
 /// A frame (module doc).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Frame {
@@ -449,6 +524,28 @@ enum Frame {
     Zz,
     Rr,
     Rf,
+    We,
+    Rw,
+    Wk,
+    Rk,
+    Wb,
+    Wz,
+    Wj,
+    Wd,
+    Mw,
+    Mb,
+    Mr,
+    Ww,
+    Ab,
+    Ao,
+    Wr,
+    Cr,
+    Cd,
+    Ct,
+    Cw,
+    Xc,
+    Xt,
+    Xq,
 }
 
 impl Frame {
@@ -484,11 +581,22 @@ impl Frame {
             | Frame::Zs
             | Frame::Rb
             | Frame::Zz
-            | Frame::Rr => ETH_LAYOUT,
+            | Frame::Rr
+            | Frame::We
+            | Frame::Rw
+            | Frame::Wz
+            | Frame::Mw
+            | Frame::Cr
+            | Frame::Cd
+            | Frame::Ct
+            | Frame::Cw
+            | Frame::Xc
+            | Frame::Xt
+            | Frame::Xq => ETH_LAYOUT,
             _ => BTC_LAYOUT,
         }
     }
-    const ALL: [Frame; 48] = [
+    const ALL: [Frame; 70] = [
         Frame::Ea,
         Frame::R,
         Frame::Rd,
@@ -537,6 +645,28 @@ impl Frame {
         Frame::Zz,
         Frame::Rr,
         Frame::Rf,
+        Frame::We,
+        Frame::Rw,
+        Frame::Wk,
+        Frame::Rk,
+        Frame::Wb,
+        Frame::Wz,
+        Frame::Wj,
+        Frame::Wd,
+        Frame::Mw,
+        Frame::Mb,
+        Frame::Mr,
+        Frame::Ww,
+        Frame::Ab,
+        Frame::Ao,
+        Frame::Wr,
+        Frame::Cr,
+        Frame::Cd,
+        Frame::Ct,
+        Frame::Cw,
+        Frame::Xc,
+        Frame::Xt,
+        Frame::Xq,
     ];
     fn name(self) -> &'static str {
         match self {
@@ -588,6 +718,37 @@ impl Frame {
             Frame::Zz => "zz",
             Frame::Rr => "rr",
             Frame::Rf => "rf",
+            Frame::We => "we",
+            Frame::Rw => "rw",
+            Frame::Wk => "wk",
+            Frame::Rk => "rk",
+            Frame::Wb => "wb",
+            Frame::Wz => "wz",
+            Frame::Wj => "wj",
+            Frame::Wd => "wd",
+            Frame::Mw => "mw",
+            Frame::Mb => "mb",
+            Frame::Mr => "mr",
+            Frame::Ww => "ww",
+            Frame::Ab => "ab",
+            Frame::Ao => "ao",
+            Frame::Wr => "wr",
+            Frame::Cr => "cr",
+            Frame::Cd => "cd",
+            Frame::Ct => "ct",
+            Frame::Cw => "cw",
+            Frame::Xc => "xc",
+            Frame::Xt => "xt",
+            Frame::Xq => "xq",
+        }
+    }
+    /// The [`COLD_REPORTS`] a cold frame's root holds (bug-log `#276`); empty for every other
+    /// frame, which reads no root.
+    fn cold_reports(self) -> &'static [usize] {
+        match self {
+            Frame::Cr | Frame::Cw => &[0],
+            Frame::Cd | Frame::Ct => &[0, 1],
+            _ => &[],
         }
     }
 }
@@ -832,8 +993,19 @@ fn select_symbol(symbol: Symbol) -> Message {
     Message::SelectSymbol(Venue::Binance, symbol)
 }
 
-/// The frame's cockpit, built through [`step`] from [`lab`].
+/// The frame's cockpit, built through [`step`] from [`lab`]; a cold frame (bug-log `#276`) goes
+/// through [`build_cold`] or [`render`], which hold its root.
 fn build(frame: Frame) -> Cockpit {
+    assert!(
+        frame.cold_reports().is_empty(),
+        "HARNESS: {} reads a root; build it with build_cold",
+        frame.name()
+    );
+    build_in(frame, Vec::new())
+}
+
+/// [`build`]'s body with the report roots `roots` (bug-log `#276`'s cold frames).
+fn build_in(frame: Frame, roots: Vec<PathBuf>) -> Cockpit {
     let msgs: Vec<Message> = match frame {
         Frame::Ea => vec![],
         Frame::R => vec![req(), done(s(2))],
@@ -897,6 +1069,28 @@ fn build(frame: Frame) -> Cockpit {
         Frame::Zz => vec![req(), done(s(0)), req(), done(s(0))],
         Frame::Rr => vec![req(), done(s(2)), req(), done(s(0))],
         Frame::Rf => vec![req(), done(s(0)), req(), done(s(2))],
+        Frame::We => vec![fast("10")],
+        Frame::Rw => vec![req(), done(s(2)), fast("10")],
+        Frame::Wk => vec![fast("20"), req(), done(s(2))],
+        Frame::Rk => vec![req(), done(s(2)), fast("20")],
+        Frame::Wb => vec![req(), done(s(2)), fast("10"), fast("")],
+        Frame::Wz => vec![fast("10"), req(), done(s(2)), fast("")],
+        Frame::Wj => vec![fast("1"), req(), done(s(2))],
+        Frame::Wd => vec![fast("10"), req(), done(s(2)), fast("1")],
+        Frame::Mw => vec![req(), fast("10"), done(s(2))],
+        Frame::Mb => vec![req(), fast("10"), fast(""), done(s(2))],
+        Frame::Mr => vec![req(), fast("10"), done(s(2)), fast("")],
+        Frame::Ww => vec![fast("10"), req(), done(s_prime()), req(), done(s(2))],
+        Frame::Ab => vec![req(), done(s_prime()), fast("10"), req(), done(s(2))],
+        Frame::Ao => vec![req(), fast("10"), done(s_prime()), req(), done(s(2))],
+        Frame::Wr => vec![fast("10"), req(), done(s(2))],
+        Frame::Cr => vec![],
+        Frame::Cd => vec![],
+        Frame::Ct => vec![fast("10")],
+        Frame::Cw => vec![fast("10")],
+        Frame::Xc => vec![from_compare_sma_crossover()],
+        Frame::Xt => vec![fast("10"), from_compare_sma_crossover()],
+        Frame::Xq => vec![fast("10"), to_pairs_mr()],
     };
     let mut c = match frame {
         Frame::En | Frame::Nr | Frame::Sn | Frame::Snb => lab_without_pair(),
@@ -910,9 +1104,32 @@ fn build(frame: Frame) -> Cockpit {
         | Frame::Rb
         | Frame::Zz
         | Frame::Rr
-        | Frame::Rf => lab_no_markers(),
+        | Frame::Rf
+        | Frame::We
+        | Frame::Rw
+        | Frame::Wk
+        | Frame::Rk
+        | Frame::Wb
+        | Frame::Wz
+        | Frame::Wj
+        | Frame::Wd
+        | Frame::Mw
+        | Frame::Mb
+        | Frame::Mr
+        | Frame::Ww
+        | Frame::Ab
+        | Frame::Ao
+        | Frame::Wr
+        | Frame::Cr
+        | Frame::Cd
+        | Frame::Ct
+        | Frame::Cw
+        | Frame::Xc
+        | Frame::Xt
+        | Frame::Xq => lab_no_markers(),
         _ => lab(),
     };
+    c.lab_report_roots = roots;
     let mut m = LabRunMirror::default();
     for msg in msgs {
         step(&mut c, &mut m, msg);
@@ -957,7 +1174,10 @@ fn harness() {
 /// Render `frame`, built inside `boot` (a fresh screenshot per call).
 fn render(frame: Frame) -> Vec<u8> {
     ui::force_chart_utc_for_tests();
-    let program = program_from_build(move || build(frame));
+    // bug-log #276: a cold frame's root lives until the screenshot returns.
+    let cold = (!frame.cold_reports().is_empty()).then(|| cold_root(frame));
+    let roots: Vec<PathBuf> = cold.iter().map(|d| d.path().join("lab-runs")).collect();
+    let program = program_from_build(move || build_in(frame, roots.clone()));
     let shot = iced_test::screenshot(&program, &iced::Theme::Dark, (W, H), 1.0, Duration::ZERO);
     assert!(
         shot.size.width == W && shot.size.height == H,
@@ -1901,6 +2121,585 @@ fn a_same_tuple_rerun_with_no_fills_draws_none_of_the_earlier_runs_fills() {
     );
 }
 
+// ── bug-log #276: a Lab run's SMA windows are part of its tuple (ADR-0055 D10.10) ──
+
+/// The SMA fast field's keystroke (bug-log `#276`).
+fn fast(text: &str) -> Message {
+    Message::LabSetSmaFast(text.to_owned())
+}
+
+/// A cached Compare cell's press on `sma_crossover` × Binance BTCUSDT × `H1_2024` (bug-log
+/// `#276`, L32): Compare's rows come from `strategies_config`, whose SMA row is `sma_crossover`
+/// (`config/agent.toml`), an alias of the engine's SMA arm.
+fn from_compare_sma_crossover() -> Message {
+    Message::OpenLabFromCompare {
+        strategy: StrategyId::new("sma_crossover"),
+        pair: Some((Venue::Binance, btc())),
+        range: DateRange::Preset(Preset::H1_2024),
+    }
+}
+
+/// S′ (bug-log `#276`'s A/B frames): S with the fixture pair's `.1` KPIs and an equity rise of
+/// 120 per bar, so the first run of an A/B draws other KPIs and the badge's deltas are not 0.
+fn s_prime() -> RunSummary {
+    let s = s(2);
+    let equity_series = s
+        .equity_series
+        .iter()
+        .zip(0i64..)
+        .map(|(&(t, _), i)| (t, Decimal::from(100_000 + 120 * i)))
+        .collect();
+    RunSummary {
+        equity_series,
+        kpis: fake_run_report_mirror_pair().1.kpis,
+        ..s
+    }
+}
+
+/// The cold frames' reports (bug-log `#276`, L31), each a `sma_crossover` × BTCUSDT × `H1_2024`
+/// synthetic run as the engine writes it under `v0.sma`'s directory: (file name, `generated:`,
+/// falling, fast, slow). Index 0, `rising`, is the older 20/50 run; index 1, `falling`, the
+/// newer 10/50 run: the entry's restart scenario (the newest report of the four fields is a
+/// tuned one).
+const COLD_REPORTS: [(&str, &str, bool, usize, usize); 2] = [
+    (
+        "backtest-20260601-120000000-btcusdt-2024-h1-sma-cross-synthetic.md",
+        "2026-06-01T12:00:00Z",
+        false,
+        20,
+        50,
+    ),
+    (
+        "backtest-20260602-120000000-btcusdt-2024-h1-sma-cross-synthetic.md",
+        "2026-06-02T12:00:00Z",
+        true,
+        10,
+        50,
+    ),
+];
+
+/// A cold frame's report root (bug-log `#276`): a fresh directory under `CARGO_TARGET_TMPDIR`
+/// (one `target/tmp` shared by every test target, so the name is unique per call), deleted when
+/// dropped. It holds the frame's [`COLD_REPORTS`] under `lab-runs/<v0.sma's dir>/reports/`.
+fn cold_root(frame: Frame) -> tempfile::TempDir {
+    let base = std::path::Path::new(env!("CARGO_TARGET_TMPDIR"));
+    std::fs::create_dir_all(base).expect("create CARGO_TARGET_TMPDIR");
+    let dir = tempfile::Builder::new()
+        .prefix("lab_run_mirror_276_")
+        .tempdir_in(base)
+        .expect("a fresh cold root");
+    let reports = dir
+        .path()
+        .join("lab-runs")
+        .join(backtest::engine::strategy_dir_slug("v0.sma"))
+        .join("reports");
+    std::fs::create_dir_all(&reports).expect("create the reports dir");
+    for &i in frame.cold_reports() {
+        let (name, generated, falling, fast, slow) = COLD_REPORTS[i];
+        let fixture = LabReportFixture {
+            strategy_id: Some("sma_crossover"),
+            scenario: "btcusdt-2024-h1-sma-cross-synthetic",
+            symbol_row: Some("BTCUSDT"),
+            universe: &[],
+            generated,
+            data_source: "synthetic",
+            level: 100_000,
+            falling,
+        };
+        std::fs::write(
+            reports.join(name),
+            lab_report_with_sma_signal(&fixture, fast, slow),
+        )
+        .expect("write the report");
+    }
+    dir
+}
+
+/// A cold frame's cockpit and the root it reads, which the caller holds while it reads both.
+fn build_cold(frame: Frame) -> (Cockpit, tempfile::TempDir) {
+    let dir = cold_root(frame);
+    let c = build_in(frame, vec![dir.path().join("lab-runs")]);
+    (c, dir)
+}
+
+/// The equity overlay the Lab draws for `c`: `screens::lab::view`'s call, on a fresh cache.
+fn overlay(c: &Cockpit) -> Option<ui::lab::equity_loader::LabEquitySeries> {
+    let tuple = c.lab_state.tuple()?;
+    ui::lab::equity_loader::route_equity_overlay(
+        &c.lab_state,
+        &mut ui::lab::equity_loader::EquityCache::new(),
+        &tuple,
+        &c.lab_report_roots,
+    )
+}
+
+/// The `HARNESS:` facts of bug-log `#276`'s frames that hold whatever the fix does (`#187`):
+/// the text each frame typed last, with the committed window where that text is a window or
+/// empty; the slot of every frame whose last completion had its request's windows on screen
+/// (2 fills: stored, never cleared); and a cold frame's root (its reports, each with its
+/// `signal:` line, and CR's and CD's overlay drawn). Asserted for `frames` only, so a test
+/// stops here only for the frames it renders.
+fn harness_276(frames: &[Frame]) {
+    for &f in frames {
+        let typed: Option<(&str, Option<Option<usize>>)> = match f {
+            Frame::We
+            | Frame::Rw
+            | Frame::Mw
+            | Frame::Ww
+            | Frame::Ab
+            | Frame::Ao
+            | Frame::Wr
+            | Frame::Ct
+            | Frame::Cw
+            | Frame::Xt
+            | Frame::Xq => Some(("10", Some(Some(10)))),
+            Frame::Wk | Frame::Rk => Some(("20", Some(Some(20)))),
+            Frame::Wb | Frame::Wz | Frame::Mb | Frame::Mr => Some(("", Some(None))),
+            Frame::Wj | Frame::Wd => Some(("1", None)),
+            _ => None,
+        };
+        let c = if f.cold_reports().is_empty() {
+            build(f)
+        } else {
+            build_cold(f).0
+        };
+        if let Some((text, len)) = typed {
+            assert!(
+                c.lab_state.sma_fast_input == text
+                    && len.is_none_or(|l| c.lab_state.sma_fast_len == l),
+                "HARNESS: {} typed {text:?} (committed {len:?}): input {:?}, committed {:?}",
+                f.name(),
+                c.lab_state.sma_fast_input,
+                c.lab_state.sma_fast_len
+            );
+        }
+        if matches!(
+            f,
+            Frame::Rw
+                | Frame::Rk
+                | Frame::Wk
+                | Frame::Wb
+                | Frame::Wz
+                | Frame::Wd
+                | Frame::Wj
+                | Frame::Mb
+                | Frame::Ww
+                | Frame::Ab
+                | Frame::Ao
+                | Frame::Wr
+        ) {
+            assert!(
+                slot_holds(f, 2),
+                "HARNESS: {}'s slot holds its run's 2 fills",
+                f.name()
+            );
+        }
+        if !f.cold_reports().is_empty() {
+            let (c, dir) = build_cold(f);
+            let reports = dir
+                .path()
+                .join("lab-runs")
+                .join(backtest::engine::strategy_dir_slug("v0.sma"))
+                .join("reports");
+            let mut found: Vec<String> = std::fs::read_dir(&reports)
+                .expect("read the cold root")
+                .map(|e| {
+                    e.expect("a dir entry")
+                        .file_name()
+                        .into_string()
+                        .expect("utf-8")
+                })
+                .filter(|n| n.ends_with(".md"))
+                .collect();
+            found.sort();
+            let want: Vec<String> = f
+                .cold_reports()
+                .iter()
+                .map(|&i| COLD_REPORTS[i].0.to_owned())
+                .collect();
+            assert_eq!(
+                found,
+                want,
+                "HARNESS: {}'s root holds its reports",
+                f.name()
+            );
+            for &i in f.cold_reports() {
+                let (name, _, _, fast, slow) = COLD_REPORTS[i];
+                let text = std::fs::read_to_string(reports.join(name)).expect("read the report");
+                assert_eq!(
+                    text.matches(&format!(
+                        "\nsignal: sma_crossover(fast={fast}, slow={slow})\n"
+                    ))
+                    .count(),
+                    1,
+                    "HARNESS: {name} states its windows {fast}/{slow} once"
+                );
+            }
+            if matches!(f, Frame::Cr | Frame::Cd) {
+                assert!(
+                    overlay(&c).is_some(),
+                    "HARNESS: {} draws a curve from its root",
+                    f.name()
+                );
+            }
+        }
+    }
+}
+
+/// One clause per frame: its last run is on screen (`want`) or not (bug-log `#276`).
+fn on_screen_clauses(frames: &[(Frame, bool)]) -> Vec<(bool, String)> {
+    frames
+        .iter()
+        .map(|&(f, want)| {
+            let got = build(f).lab_state.last_run_on_screen().is_some();
+            (
+                got == want,
+                format!(
+                    "{}: last_run_on_screen() is {}, want {}",
+                    f.name(),
+                    if got { "Some" } else { "None" },
+                    if want { "Some" } else { "None" }
+                ),
+            )
+        })
+        .collect()
+}
+
+/// One clause per frame: the SMA windows of the tuple on screen (`LabState::tuple`) are the
+/// declared ones (bug-log `#276`): `Some((fast, slow))`, or `None` for a strategy that reads none.
+fn windows_clauses(frames: &[(Frame, Option<(usize, usize)>)]) -> Vec<(bool, String)> {
+    frames
+        .iter()
+        .map(|&(f, want)| {
+            let c = if f.cold_reports().is_empty() {
+                build(f)
+            } else {
+                build_cold(f).0
+            };
+            let got = c.lab_state.tuple().and_then(|t| t.sma);
+            let want = want.map(|(fast, slow)| ui::lab::SmaWindows { fast, slow });
+            (
+                got == want,
+                format!("{}: the windows on screen {got:?}, want {want:?}", f.name()),
+            )
+        })
+        .collect()
+}
+
+/// L27 — bug-log `#276` (ADR-0055 D10.10), the entry's AD-10 pin: an SMA edit after a completed
+/// run that changes the windows draws none of the run (RW = WE, 0 px), and one that keeps them
+/// draws it (RK = WK, 0 px). RW and RK differ only in the typed value (`10` against `20`) and
+/// differ in the Run row ("Re-run" against "Run") and below it (the run's card, KPIs, curve,
+/// bars, position and fills), each by at least a floor. HARNESS: the typed text and the slots,
+/// and the editor sits outside RUN and BELOW_RUN (WE against ZA, 0 px each), so the typed text
+/// never reaches the bands the clauses read.
+#[test]
+fn an_sma_edit_after_a_completed_run_draws_none_of_it_unless_it_keeps_the_windows() {
+    harness();
+    harness_276(&[Frame::We, Frame::Rw, Frame::Wk, Frame::Rk]);
+    let (we, rw, wk, rk, za) = (
+        render(Frame::We),
+        render(Frame::Rw),
+        render(Frame::Wk),
+        render(Frame::Rk),
+        render(Frame::Za),
+    );
+    assert!(
+        differing(&we, &za, RUN) == 0 && differing(&we, &za, BELOW_RUN) == 0,
+        "HARNESS: the editor's text is drawn outside RUN and BELOW_RUN (WE vs ZA: RUN {}, \
+         BELOW_RUN {})",
+        differing(&we, &za, RUN),
+        differing(&we, &za, BELOW_RUN)
+    );
+    let (run, below) = (differing(&rk, &rw, RUN), differing(&rk, &rw, BELOW_RUN));
+    let mut clauses = vec![
+        body_equal_clause(("RW", &rw), ("WE", &we), ETH_LAYOUT),
+        body_equal_clause(("RK", &rk), ("WK", &wk), BTC_LAYOUT),
+        (
+            run >= SMA_KEPT_RUN_FLOOR,
+            format!("RUN differing px(RK, RW) = {run} >= {SMA_KEPT_RUN_FLOOR} (\"Re-run\")"),
+        ),
+        (
+            below >= SMA_KEPT_FILLS_FLOOR,
+            format!(
+                "BELOW_RUN differing px(RK, RW) = {below} >= {SMA_KEPT_FILLS_FLOOR} (the run's \
+                 card, KPIs, curve, bars, position and fills)"
+            ),
+        ),
+    ];
+    clauses.extend(on_screen_clauses(&[
+        (Frame::We, false),
+        (Frame::Rw, false),
+        (Frame::Wk, true),
+        (Frame::Rk, true),
+    ]));
+    clauses.extend(windows_clauses(&[
+        (Frame::We, Some((10, 50))),
+        (Frame::Rw, Some((10, 50))),
+        (Frame::Wk, Some((20, 50))),
+        (Frame::Rk, Some((20, 50))),
+    ]));
+    assert_clauses(
+        "L27 (bug-log #276): an SMA edit after a completed run must draw none of it unless it \
+         keeps the windows",
+        &clauses,
+    );
+}
+
+/// L28 — bug-log `#276`, L27's `#161` partner (RW with one keystroke more): the windows coming
+/// back redraw the run, its KPIs, curve and fills (WB = RZ, 0 px).
+#[test]
+fn the_windows_coming_back_redraw_the_run() {
+    harness();
+    harness_276(&[Frame::Wb]);
+    let (wb, rz) = (render(Frame::Wb), render(Frame::Rz));
+    let mut clauses = vec![body_equal_clause(("WB", &wb), ("RZ", &rz), BTC_LAYOUT)];
+    clauses.extend(on_screen_clauses(&[(Frame::Wb, true)]));
+    clauses.extend(windows_clauses(&[(Frame::Wb, Some((20, 50)))]));
+    assert_clauses(
+        "L28 (bug-log #276): the windows coming back must redraw the run",
+        &clauses,
+    );
+}
+
+/// L29 — bug-log `#276`: a mid-run SMA edit draws the run only under the windows it ran. MW
+/// (the edit kept) draws none of it (= WE); MB (the edit reverted before the completion) draws
+/// it (= RZ); MR (reverted after) draws it with its own fills (= RZ: the review's C2, the fills
+/// dispatched to the slot under the run's id and hidden until the windows came back). MW and MB
+/// differ only in the reverting keystroke, MB and MR in its order against the completion.
+#[test]
+fn a_mid_run_sma_edit_draws_the_run_only_under_the_windows_it_ran() {
+    harness();
+    harness_276(&[Frame::We, Frame::Mw, Frame::Mb, Frame::Mr]);
+    let (mw, we, mb, mr, rz) = (
+        render(Frame::Mw),
+        render(Frame::We),
+        render(Frame::Mb),
+        render(Frame::Mr),
+        render(Frame::Rz),
+    );
+    let mut clauses = vec![
+        body_equal_clause(("MW", &mw), ("WE", &we), ETH_LAYOUT),
+        body_equal_clause(("MB", &mb), ("RZ", &rz), BTC_LAYOUT),
+        body_equal_clause(("MR", &mr), ("RZ", &rz), BTC_LAYOUT),
+    ];
+    for f in [Frame::Mw, Frame::Mr] {
+        let c = build(f);
+        let run = c.lab_state.last_run_report.as_ref().map(|r| r.run_id);
+        clauses.push((
+            slot_holds(f, 2) && run.is_some() && c.chart_markers_run == run,
+            format!(
+                "{}: the slot holds the run's 2 fills under its id (tag {:?}, run {run:?})",
+                f.name(),
+                c.chart_markers_run
+            ),
+        ));
+    }
+    clauses.extend(on_screen_clauses(&[
+        (Frame::Mw, false),
+        (Frame::Mb, true),
+        (Frame::Mr, true),
+    ]));
+    clauses.extend(windows_clauses(&[
+        (Frame::Mw, Some((10, 50))),
+        (Frame::Mb, Some((20, 50))),
+        (Frame::Mr, Some((20, 50))),
+    ]));
+    assert_clauses(
+        "L29 (bug-log #276): a mid-run SMA edit must draw the run only under the windows it ran",
+        &clauses,
+    );
+}
+
+/// L30 — bug-log `#276`: the delta badge pairs two runs of one selection across their windows.
+/// AB (an A/B: S′ at 20/50, then S at 10/50) and AO (S′ completed while 10 was typed mid-run,
+/// so stored under 20/50 off screen; then S at 10/50: the review's C8) both draw WW (the same two
+/// runs at one window, which pair under any rule), 0 px. The badge's row is taller, so the
+/// detector is the Run row alone: RUN differing px(AB, WR) ≥ the floor, WR being AB's second
+/// run alone (the review's C1: below the Run row the badge shifts every row).
+#[test]
+fn the_delta_badge_pairs_two_runs_of_one_selection_across_windows() {
+    harness();
+    harness_276(&[Frame::Ab, Frame::Ao, Frame::Ww, Frame::Wr]);
+    let (ab, ao, ww, wr) = (
+        render(Frame::Ab),
+        render(Frame::Ao),
+        render(Frame::Ww),
+        render(Frame::Wr),
+    );
+    let run = differing(&ab, &wr, RUN);
+    let mut clauses = vec![
+        body_equal_clause(("AB", &ab), ("WW", &ww), BTC_LAYOUT),
+        body_equal_clause(("AO", &ao), ("WW", &ww), BTC_LAYOUT),
+        (
+            run >= SMA_BADGE_FLOOR,
+            format!("RUN differing px(AB, WR) = {run} >= {SMA_BADGE_FLOOR} (the delta badge)"),
+        ),
+    ];
+    for (f, want) in [
+        (Frame::Ab, true),
+        (Frame::Ao, true),
+        (Frame::Ww, true),
+        (Frame::Wr, false),
+    ] {
+        let got = build(f).lab_state.prev_run_report.is_some();
+        clauses.push((
+            got == want,
+            format!("{}: prev_run_report is_some {got}, want {want}", f.name()),
+        ));
+    }
+    clauses.extend(on_screen_clauses(&[
+        (Frame::Ab, true),
+        (Frame::Ao, true),
+        (Frame::Ww, true),
+        (Frame::Wr, true),
+    ]));
+    clauses.extend(windows_clauses(&[
+        (Frame::Ab, Some((10, 50))),
+        (Frame::Ao, Some((10, 50))),
+        (Frame::Ww, Some((10, 50))),
+        (Frame::Wr, Some((10, 50))),
+    ]));
+    assert_clauses(
+        "L30 (bug-log #276): the delta badge must pair two runs of one selection across windows",
+        &clauses,
+    );
+}
+
+/// L31 — bug-log `#276` (ADR-0055 D9 criterion 5): a cold report is drawn only under the SMA
+/// windows it ran. CR (`rising`, 20/50, alone) draws its curve (the detector, against ZA); CD
+/// (`rising` and the newer `falling`, 10/50: the entry's restart scenario) draws CR, 0 px,
+/// because the default windows skip the newer tuned report; CT (the same root, 10 typed) draws
+/// `falling` (the detector against CD); CW (`rising` alone, 10 typed) draws no curve (= WE):
+/// no report answers 10/50.
+#[test]
+fn a_cold_report_is_drawn_only_under_the_sma_windows_it_ran() {
+    harness();
+    harness_276(&[Frame::We, Frame::Cr, Frame::Cd, Frame::Ct, Frame::Cw]);
+    let (cr, cd, ct, cw, we, za) = (
+        render(Frame::Cr),
+        render(Frame::Cd),
+        render(Frame::Ct),
+        render(Frame::Cw),
+        render(Frame::We),
+        render(Frame::Za),
+    );
+    let (curve, swap) = (
+        differing(&cr, &za, BELOW_RUN),
+        differing(&ct, &cd, BELOW_RUN),
+    );
+    let mut clauses = vec![
+        (
+            curve >= COLD_CURVE_FLOOR,
+            format!("BELOW_RUN differing px(CR, ZA) = {curve} >= {COLD_CURVE_FLOOR} (the curve)"),
+        ),
+        body_equal_clause(("CD", &cd), ("CR", &cr), ETH_LAYOUT),
+        (
+            swap >= COLD_SWAP_FLOOR,
+            format!(
+                "BELOW_RUN differing px(CT, CD) = {swap} >= {COLD_SWAP_FLOOR} (the tuned curve)"
+            ),
+        ),
+        body_equal_clause(("CW", &cw), ("WE", &we), ETH_LAYOUT),
+    ];
+    for (f, want) in [
+        (Frame::Cd, Some(COLD_REPORTS[0].0)),
+        (Frame::Ct, Some(COLD_REPORTS[1].0)),
+        (Frame::Cw, None),
+    ] {
+        let (c, _dir) = build_cold(f);
+        let got = overlay(&c).map(|s| s.source_report);
+        clauses.push((
+            got.as_deref() == want,
+            format!(
+                "{}: the overlay's report is {got:?}, want {want:?}",
+                f.name()
+            ),
+        ));
+    }
+    clauses.extend(windows_clauses(&[
+        (Frame::Cr, Some((20, 50))),
+        (Frame::Cd, Some((20, 50))),
+        (Frame::Ct, Some((10, 50))),
+        (Frame::Cw, Some((10, 50))),
+    ]));
+    assert_clauses(
+        "L31 (bug-log #276): a cold report must be drawn only under the SMA windows it ran",
+        &clauses,
+    );
+}
+
+/// L32 — bug-log `#276` (the review's C4): the SMA editor is drawn for every strategy whose run
+/// reads the windows. XT (10 typed on `v0.sma`, then a Compare press on `sma_crossover`) draws
+/// the editor with `10`, so it differs from XC (the press alone) in BODY by at least the floor.
+/// Partner (`#161`, the strategy): XQ (10 typed, then `pairs_mr_h1`, which reads none) draws ZS.
+#[test]
+fn the_sma_editor_is_drawn_for_every_strategy_that_reads_the_windows() {
+    harness();
+    harness_276(&[Frame::Xt, Frame::Xq]);
+    let (xt, xc, xq, zs) = (
+        render(Frame::Xt),
+        render(Frame::Xc),
+        render(Frame::Xq),
+        render(Frame::Zs),
+    );
+    let editor = differing(&xt, &xc, BODY);
+    let mut clauses = vec![
+        (
+            editor >= SMA_EDITOR_FLOOR,
+            format!(
+                "BODY differing px(XT, XC) = {editor} >= {SMA_EDITOR_FLOOR} (the editor reads 10)"
+            ),
+        ),
+        body_equal_clause(("XQ", &xq), ("ZS", &zs), ETH_LAYOUT),
+    ];
+    clauses.extend(windows_clauses(&[
+        (Frame::Xt, Some((10, 50))),
+        (Frame::Xc, Some((20, 50))),
+        (Frame::Xq, None),
+    ]));
+    assert_clauses(
+        "L32 (bug-log #276): the SMA editor must be drawn for every strategy that reads the \
+         windows",
+        &clauses,
+    );
+}
+
+/// L33 — bug-log `#276` (the review's C6, ADR-0105 D3's draft rule): an unparseable window keeps
+/// the committed one, and only an empty field resets. WD (a 10/50 run, then `1`) draws WJ (a
+/// run with `1` typed before it), 0 px: the run stays drawn under its 10. WZ (a 10/50 run, then
+/// `""`) draws ZA, 0 px: the default windows hide it. WD and WZ differ only in the last keystroke.
+#[test]
+fn an_unparseable_window_keeps_the_committed_one_and_only_an_empty_field_resets() {
+    harness();
+    harness_276(&[Frame::Wd, Frame::Wj, Frame::Wz]);
+    let (wd, wj, wz, za) = (
+        render(Frame::Wd),
+        render(Frame::Wj),
+        render(Frame::Wz),
+        render(Frame::Za),
+    );
+    let mut clauses = vec![
+        body_equal_clause(("WD", &wd), ("WJ", &wj), BTC_LAYOUT),
+        body_equal_clause(("WZ", &wz), ("ZA", &za), ETH_LAYOUT),
+    ];
+    clauses.extend(on_screen_clauses(&[
+        (Frame::Wd, true),
+        (Frame::Wj, true),
+        (Frame::Wz, false),
+    ]));
+    clauses.extend(windows_clauses(&[
+        (Frame::Wd, Some((10, 50))),
+        (Frame::Wj, Some((20, 50))),
+        (Frame::Wz, Some((20, 50))),
+    ]));
+    assert_clauses(
+        "L33 (bug-log #276): an unparseable window must keep the committed one, and only an \
+         empty field resets",
+        &clauses,
+    );
+}
+
 /// Prints what the bands and floors were read from, and writes every frame's PNG.
 #[test]
 #[ignore = "measurement: run by hand to re-derive the bands and floors (ADR-0092)"]
@@ -1970,6 +2769,25 @@ fn measure() {
         (Frame::Rr, Frame::Rf),
         (Frame::Zz, Frame::Z0),
         (Frame::Rf, Frame::Rz),
+        (Frame::Rw, Frame::We),
+        (Frame::Rk, Frame::Wk),
+        (Frame::Rk, Frame::Rw),
+        (Frame::Wb, Frame::Rz),
+        (Frame::Wz, Frame::Za),
+        (Frame::Wd, Frame::Wj),
+        (Frame::Mw, Frame::We),
+        (Frame::Mb, Frame::Rz),
+        (Frame::Mr, Frame::Rz),
+        (Frame::Ab, Frame::Ww),
+        (Frame::Ao, Frame::Ww),
+        (Frame::Ab, Frame::Wr),
+        (Frame::Cd, Frame::Cr),
+        (Frame::Ct, Frame::Cd),
+        (Frame::Cr, Frame::Za),
+        (Frame::Cw, Frame::We),
+        (Frame::We, Frame::Za),
+        (Frame::Xt, Frame::Xc),
+        (Frame::Xq, Frame::Zs),
     ] {
         let (x, y) = (get(a), get(b));
         let layout = b.layout();

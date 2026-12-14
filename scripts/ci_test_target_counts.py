@@ -207,13 +207,14 @@ DECLARED: dict[str, dict] = {
                "(macOS listed 0).",
     },
     "lab_run_engine": {
-        "macos": 2,
-        "windows": 2,
+        "macos": 3,
+        "windows": 3,
         "why": "`inner::h3_in_memory_equals_cached_disk` + (bug-log #212, 1 -> 2) "
-               "`inner::every_lab_chip_run_is_read_back_from_its_write_root`, both "
-               "under `#[cfg(feature = \"live\")] mod inner`, no OS cfg. Wave E3 "
+               "`inner::every_lab_chip_run_is_read_back_from_its_write_root` + (bug-log "
+               "#276, 2 -> 3) `inner::a_tuned_sma_run_is_read_back_only_under_its_windows`, "
+               "all under `#[cfg(feature = \"live\")] mod inner`, no OS cfg. Wave E3 "
                "deleted the always-passing `#[cfg(not(feature = \"live\"))]` stub, "
-               "so a build without `live` lists 0, not 2.",
+               "so a build without `live` lists 0, not 3.",
     },
     # ── Wave F (the Yahoo preload arm, called off-runtime) ───────────────────
     "spawn_lab_run_yahoo_harness": {
@@ -406,8 +407,8 @@ DECLARED: dict[str, dict] = {
     },
     # ── bug-log #246 (a Lab run's result is keyed to its requested tuple; ADR-0055 D10); #274 (D10.8) ──
     "lab_run_mirror_keying": {
-        "macos": 46,
-        "windows": 46,
+        "macos": 57,
+        "windows": 57,
         "why": "M1-M11 + W1, W2: the production `ui::lab::run_mirror::LabRunMirror` in the "
                "binary's order on a `Cockpit`; a run is keyed to the tuple it was requested "
                "for and drawn only under it, for each of strategy, pair, range and source "
@@ -429,11 +430,18 @@ DECLARED: dict[str, dict] = {
                "only while that result is on screen, through `Cockpit::chart_markers_on_screen`, "
                "so neither a later run of another tuple nor a same-tuple re-run with no fills "
                "(the review round's F6, F7) draws them; the live ledger's and a seed's carry "
-               "none; only the run mirror tags, and the view reads through the gate (37 -> 46). "
+               "none; only the run mirror tags, and the view reads through the gate (37 -> 46); "
+               "S1-S8 + W8-W10 (bug-log #276): a run's SMA windows are part of its tuple, so an "
+               "edit that changes them hides its result, outcome and fills, one back brings them "
+               "back, a bad keystroke keeps the committed window, a mid-run edit stores the run "
+               "under the windows it ran and keeps its fills for their return, a strategy that "
+               "reads none is not keyed by them, Run runs the windows the key holds, the badge "
+               "pairs an SMA A/B, the engine arm that reads them is the one keyed, and the key, "
+               "the run, the view and the arms read one definition (46 -> 57). "
                "No cfg on any item, so both legs list the same.",
     },
     "lab_run_mirror_render": {
-        "macos": 27,
+        "macos": 34,
         "windows": 0,
         "why": "L1-L7, the AD-10 pixel proof that a run completed under its own tuple draws "
                "its KPI strip, curve, Re-run and fills, and that the same run after a mid-run "
@@ -451,7 +459,11 @@ DECLARED: dict[str, dict] = {
                "strategy change after a completed run draws none of its fills, its strategy "
                "coming back none either, the live ledger's same fills survive, and a same-tuple "
                "re-run with no fills draws none of the earlier run's (the review round's L26) "
-               "(23 -> 27); "
+               "(23 -> 27); L27-L33 (bug-log #276): an SMA edit after a run draws none of it "
+               "unless it keeps the windows, their return redraws it, a mid-run edit draws the "
+               "run only under its windows and with its fills, the badge pairs an SMA A/B, a "
+               "cold report draws only under its windows, the editor shows for every strategy "
+               "that reads them, and only an empty field resets a window (27 -> 34); "
                "+ the `#[ignore]` `measure`, which `--list` includes. "
                "`#![cfg(target_os = \"macos\")]` (ADR-0057 D2), so Windows lists 0 by design.",
     },

@@ -52,6 +52,7 @@ fn apply_wrapper(cockpit: &mut Cockpit, summary: &RunSummary) {
                 symbol,
                 ls.range.clone(),
                 ls.data_source,
+                ls.sma_windows(),
             )),
             _ => None,
         }

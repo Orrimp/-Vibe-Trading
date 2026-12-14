@@ -5,7 +5,9 @@
 //! writer and both binaries' boot (K1-K9, W3, W4); since bug-log `#274` (ADR-0055 D10.8), also
 //! that a run's outcome (its error, notice or Stop, and the Run button's Retry or Cancelled) is
 //! drawn only under that tuple (O1-O12, W5); since bug-log `#275` (ADR-0055 D10.9), also that a
-//! run's fills are drawn only while its result is (F1-F7, W6, W7).
+//! run's fills are drawn only while its result is (F1-F7, W6, W7); since bug-log `#276`
+//! (ADR-0055 D10.10), also that a run's SMA windows are part of its tuple, so a run, its outcome
+//! and its fills are drawn only under the windows it ran (S1-S8, W8-W10).
 //!
 //! ## The bug
 //!
@@ -30,7 +32,8 @@
 //! Base ([`configured`]): `Cockpit::new()`, then `LabSelectPrimaryStrategy(v0.sma)`,
 //! `LabSelectPair(Binance, BTCUSDT)` and `LabSelectRange(Preset(H1_2024))` through `update`;
 //! the source stays the default Synthetic. T_A is that tuple, T_B its ETHUSDT twin, both built
-//! with `LabTuple::new` from literals, never with `LabState::tuple()`, the code under test. No
+//! with `LabTuple::new` from literals, never with `LabState::tuple()`, the code under test (their
+//! SMA windows are the defaults, written literally as 20/50 since bug-log `#276`). No
 //! `lab_state_path`, so nothing is persisted, and no session log is armed (bug-log `#259`).
 //!
 //! ## Tests
@@ -71,10 +74,21 @@
 //! | F3 | the run's tuple coming back (a strategy away and back, an Open in Lab of the strategy on screen) redraws none of its fills, as it redraws none of its KPIs |
 //! | F4 | F2's partner in provenance: the live ledger's fills (`ChartMarkersLoaded`, with no run and after a run) and a boot seed carry no run and survive a strategy change |
 //! | F5 | a later run on another tuple, with no fills, draws none of an earlier run's |
-//! | F6 | review round: a later run of the SAME tuple with no fills (a plain re-run, a slow-SMA edit then a re-run, a re-run through a second `LabRunMirror`) draws none of an earlier run's; run 2's result has an id of its own; F1's `#161` partner in the run dimension (0 against 2) |
+//! | F6 | review round: a later run of the SAME tuple with no fills (a plain re-run, a slow-SMA edit that keeps the windows then a re-run, one that changes them then a re-run (another tuple of the selection since `#276`), a re-run through a second `LabRunMirror`) draws none of an earlier run's; run 2's result has an id of its own; F1's `#161` partner in the run dimension (0 against 2) |
 //! | F7 | review round: a re-run of the tuple completed off screen after a strategy change leaves `last_run_report` holding it while another tuple is on screen, and nothing is drawn (the gate reads the result on screen, not the last stored one) |
 //! | W6 | only `lab/run_mirror.rs` builds `LabRunMarkersLoaded`; both binaries still dispatch `ChartMarkersLoaded` (the ledger's fetch, the fixtures reseed); no production source under `crates/ui/src` outside `state.rs` and `lab/run_mirror.rs` names the variant or the tag |
 //! | W7 | the Lab view reads the chart's markers only through `chart_markers_on_screen()` and never reads the tag |
+//! | S1 | bug-log `#276` (ADR-0055 D10.10): an SMA edit after a completed run hides it (its trades, fills and "Re-run"; stored, not cleared) exactly when it changes the committed windows; a draft keystroke (`1`, `abc`, `600`) keeps the committed window and `""` resets it, each row's windows declared from its input |
+//! | S2 | the windows coming back redraw the run (the middle step asserted hidden and stored) |
+//! | S3 | a mid-run SMA edit stores the run under the windows it was requested with and hides it, but dispatches its fills (its selection is on screen), tagged and hidden until the windows come back; partner: a mid-run range change dispatches nothing |
+//! | S4 | a failed run's error is keyed to its windows: hidden after a mid-run edit, drawn when they come back; partner: no edit, drawn |
+//! | S5 | an SMA edit hides a run only of a strategy whose run reads the windows (the engine's SMA arm and its aliases, a Compare press on one of them); the others key and send none |
+//! | S6 | Run sends the engine the windows the key holds (`lab_run_config` and `tuple()` read `LabState::sma_windows`) |
+//! | S7 | an SMA A/B pairs for the delta badge: two runs of one selection and two tuples |
+//! | S8 | a run stored off screen by a mid-run SMA edit pairs with the next run of its selection |
+//! | W8 | the engine arm that reads the windows is the one `SmaWindows::read_by` names: its alias list is `v0.sma`'s dir's, and it is the engine's only reader of `cfg.sma_fast_len`/`cfg.sma_slow_len` |
+//! | W9 | the key and the run read one definition of the windows (`LabState::sma_windows`; `lab_run_config` reads neither raw field) |
+//! | W10 | the view pairs the badge on `same_selection` and draws the editor by `read_by`; each SMA arm goes through `sma_window_after`; the run mirror dispatches on the selection |
 //!
 //! K2-K8 check three things after each message ([`coin_clauses`]): the chart's coin, the Lab's
 //! pair and the run `lab_run_config` builds (venue and symbol), each expected value derived from
@@ -98,8 +112,9 @@
 //! The T-T4 probes (T246-P1..P19, H1..H3) and their measured red sets are recorded in bug-log
 //! `#246`; the `#278` probes (T278-R0, P1-P11, HK1) in bug-log `#278`; the `#274` probes (T274-R0,
 //! P2-P14, TH2) in bug-log `#274`; the `#275` probes (T275-R0, P1-P9, H3, the review round's
-//! Q1-Q5 and the orchestrator's O1, O2) in bug-log `#275`. No cfg on any item: both CI legs
-//! list 46 (`scripts/ci_test_target_counts.py`).
+//! Q1-Q5 and the orchestrator's O1, O2) in bug-log `#275`; the `#276` probes (T276-R0, P1-P19,
+//! H1) in bug-log `#276`. No cfg on any item: both CI legs list 57
+//! (`scripts/ci_test_target_counts.py`).
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -112,7 +127,7 @@ use rust_decimal::Decimal;
 use smol_str::SmolStr;
 use time::OffsetDateTime;
 use trading_core::{StrategyId, Symbol, Venue};
-use ui::lab::equity_loader::LabTuple;
+use ui::lab::equity_loader::{LabTuple, SmaWindows};
 use ui::lab::persistence::RestoreOutcome;
 use ui::lab::run_mirror::LabRunMirror;
 use ui::lab::runner::{LabRunId, RunSummary, preload_notice};
@@ -128,6 +143,14 @@ const COCKPIT_SRC: &str = include_str!("../src/bin/cockpit.rs");
 const LAB_VIEW_SRC: &str = include_str!("../src/screens/lab.rs");
 /// The run mirror's source (W6, bug-log `#275`).
 const RUN_MIRROR_SRC: &str = include_str!("../src/lab/run_mirror.rs");
+/// The engine's source (W8, bug-log `#276`): the arm that reads a run's SMA windows
+/// (`forward_launch_ticket.rs`'s precedent for a sibling crate's source).
+const ENGINE_SRC: &str = include_str!("../../backtest/src/engine.rs");
+/// The Lab state's and the runner's sources (W9, bug-log `#276`).
+const LAB_STATE_SRC: &str = include_str!("../src/lab/state.rs");
+const RUNNER_SRC: &str = include_str!("../src/lab/runner.rs");
+/// `state.rs`'s source (W10, bug-log `#276`; `lab_run_request_guard.rs`'s precedent).
+const STATE_SRC: &str = include_str!("../src/state.rs");
 
 fn t_a() -> LabTuple {
     LabTuple::new(
@@ -136,6 +159,7 @@ fn t_a() -> LabTuple {
         &Symbol::new("BTCUSDT"),
         DateRange::Preset(Preset::H1_2024),
         LabDataSource::Synthetic,
+        Some(SmaWindows { fast: 20, slow: 50 }),
     )
 }
 
@@ -146,6 +170,7 @@ fn t_b() -> LabTuple {
         &Symbol::new("ETHUSDT"),
         DateRange::Preset(Preset::H1_2024),
         LabDataSource::Synthetic,
+        Some(SmaWindows { fast: 20, slow: 50 }),
     )
 }
 
@@ -502,7 +527,8 @@ fn a_second_run_of_one_tuple_moves_the_first_into_prev() {
 }
 
 /// M9 — M8's twin with a mid-run pair click in the first run: the second run, on the new pair,
-/// does not share a tuple with the first, so the view draws no badge (pixel L5).
+/// is not of the first's selection, so the view draws no badge (pixel L5; the badge pairs two
+/// runs of one selection since bug-log `#276`, S7 and S8 its partners).
 #[test]
 fn a_run_after_a_stale_run_is_not_paired_with_it() {
     let mut c = configured();
@@ -534,9 +560,11 @@ fn a_run_after_a_stale_run_is_not_paired_with_it() {
         ),
     );
     k.check(
-        last_tuple(&c) != prev_tuple(&c),
+        last_tuple(&c)
+            .zip(prev_tuple(&c))
+            .is_some_and(|(last, prev)| !last.same_selection(&prev)),
         format!(
-            "last.tuple != prev.tuple (no badge): {:?} vs {:?}",
+            "!last.tuple.same_selection(&prev.tuple) (no badge: another selection): {:?} vs {:?}",
             last_tuple(&c),
             prev_tuple(&c)
         ),
@@ -1973,6 +2001,7 @@ fn t_custom() -> LabTuple {
             end_raw: SmolStr::new("2024-02-01T00:00:00Z"),
         },
         LabDataSource::Synthetic,
+        Some(SmaWindows { fast: 20, slow: 50 }),
     )
 }
 
@@ -2327,25 +2356,35 @@ fn a_later_run_on_another_tuple_does_not_draw_an_earlier_runs_fills() {
 
 /// F6 — bug-log `#275`, review round (R1): a later run of the SAME tuple that sends no fills
 /// does not draw an earlier run's. A tag that named the tuple drew run 1's triangles,
-/// "(1 trades)" and volume bars beside run 2's KPIs: a slow-SMA edit (`LabSetSmaSlow`, which no
-/// `LabTuple` field holds) and a re-run with no trades. F1's `#161` partner in the run
-/// dimension: the same tuple and one more completed run, want 0 against F1's 2. Rows: a plain
-/// re-run, the slow-SMA edit then a re-run, and a re-run through a second `LabRunMirror` (an id
-/// is the process's, not a mirror's: `LabRunId`). Each row: run 2 is on screen and is another
-/// result, nothing is drawn, and the slot still holds run 1's 2 fills under run 1's id.
+/// "(1 trades)" and volume bars beside run 2's KPIs: a slow-SMA edit (`LabSetSmaSlow`; one that
+/// changes the windows changes the tuple since bug-log `#276`) and a re-run with no trades. F1's
+/// `#161` partner in the run dimension: the same tuple and one more completed run, want 0
+/// against F1's 2. Rows: a plain re-run; a slow-SMA edit that keeps the windows, then a re-run;
+/// one that changes them (`400`: another tuple of the same selection, the `#275` review round's
+/// R1 scenario), then a re-run; and a re-run through a second `LabRunMirror` (an id is the
+/// process's, not a mirror's: `LabRunId`). Each row: the tuple on screen is the declared one,
+/// run 2 is on screen and is another result, nothing is drawn, and the slot still holds run 1's
+/// 2 fills under run 1's id.
 #[test]
 fn a_same_tuple_rerun_with_no_fills_does_not_draw_an_earlier_runs_fills() {
-    let rows: [(&str, Option<Message>, bool); 3] = [
-        ("a re-run", None, false),
+    let rows: [(&str, Option<Message>, bool, LabTuple); 4] = [
+        ("a re-run", None, false, t_a()),
         (
-            "a slow-SMA edit, then a re-run",
-            Some(Message::LabSetSmaSlow("400".to_owned())),
+            "a slow-SMA edit that keeps the windows, then a re-run",
+            Some(slow("50")),
             false,
+            t_a(),
         ),
-        ("a re-run through a second mirror", None, true),
+        (
+            "a slow-SMA edit that changes the windows, then a re-run",
+            Some(slow("400")),
+            false,
+            t_w(20, 400),
+        ),
+        ("a re-run through a second mirror", None, true, t_a()),
     ];
     let mut k = Clauses::default();
-    for (name, edit, second_mirror) in rows {
+    for (name, edit, second_mirror, want) in rows {
         let (mut c, mut m) = ran();
         let run1 = last_run(&c);
         if let Some(msg) = edit {
@@ -2356,10 +2395,12 @@ fn a_same_tuple_rerun_with_no_fills_does_not_draw_an_earlier_runs_fills() {
         }
         step(&mut c, &mut m, Message::LabRunRequested);
         let returned = step(&mut c, &mut m, ok(7, 0));
-        assert_eq!(
-            c.lab_state.tuple(),
-            Some(t_a()),
-            "HARNESS: {name} leaves T_A on screen"
+        k.check(
+            c.lab_state.tuple().as_ref() == Some(&want),
+            format!(
+                "{name}: the tuple on screen {:?}, want {want:?}",
+                c.lab_state.tuple()
+            ),
         );
         k.check(
             returned.is_none() && on_screen_trades(&c) == Some(7),
@@ -2566,5 +2607,691 @@ fn the_lab_view_reads_markers_only_through_chart_markers_on_screen() {
     k.assert(
         "W7 (bug-log #275): screens::lab::view must read the chart's markers only through \
          Cockpit::chart_markers_on_screen",
+    );
+}
+
+// ── bug-log #276: a Lab run's SMA windows are part of its tuple (ADR-0055 D10.10) ──
+
+/// The SMA fast field's keystroke (bug-log `#276`).
+fn fast(text: &str) -> Message {
+    Message::LabSetSmaFast(text.to_owned())
+}
+
+/// The SMA slow field's keystroke (bug-log `#276`).
+fn slow(text: &str) -> Message {
+    Message::LabSetSmaSlow(text.to_owned())
+}
+
+/// [`ran_from`] after `fast "10"` on [`configured`]: T_A's run at 10/50, on screen. HARNESS: its
+/// 12 trades are drawn (a fact of the run, whatever the key holds).
+fn ran_tuned() -> (Cockpit, LabRunMirror) {
+    let mut c = configured();
+    step(&mut c, &mut LabRunMirror::default(), fast("10"));
+    let (c, m) = ran_from(c);
+    assert_eq!(
+        on_screen_trades(&c),
+        Some(12),
+        "HARNESS: the run with 10 typed is on screen"
+    );
+    (c, m)
+}
+
+/// The run's clauses after `when` (bug-log `#276`): drawn (its 12 trades, its 2 fills,
+/// "Re-run") or hidden (none of them, "Run"), and in either case stored with its 2 fills in the
+/// slot (`#187`: hidden is not cleared).
+fn run_clauses(k: &mut Clauses, c: &Cockpit, drawn: bool, when: &str) {
+    let want_trades = drawn.then_some(12);
+    k.check(
+        on_screen_trades(c) == want_trades,
+        format!(
+            "{when}: on screen {:?}, want {want_trades:?}",
+            on_screen_trades(c)
+        ),
+    );
+    let want_fills = if drawn { 2 } else { 0 };
+    k.check(
+        markers_drawn(c) == want_fills,
+        format!(
+            "{when}: drawn {} fills, want {want_fills}",
+            markers_drawn(c)
+        ),
+    );
+    let want_state = if drawn {
+        RunState::Completed
+    } else {
+        RunState::Idle
+    };
+    k.check(
+        run_state(c) == want_state,
+        format!("{when}: run_state {:?}, want {want_state:?}", run_state(c)),
+    );
+    k.check(
+        last_trades(c) == Some(12) && markers_len(c) == Some(2),
+        format!(
+            "{when}: stored, not cleared: last trades {:?}, slot {:?}",
+            last_trades(c),
+            markers_len(c)
+        ),
+    );
+}
+
+/// S1 — bug-log `#276` (ADR-0055 D10.10), the entry at the event layer: an SMA edit after a
+/// completed run hides it when it changes the committed windows and keeps it drawn when it does
+/// not. From `ran()` (20/50): `fast "10"` and `slow "400"` hide; `fast "20"`, `slow "50"`,
+/// `fast ""`, and the drafts `fast "1"`, `"abc"`, `"600"` keep. From `ran_tuned()` (10/50): the
+/// drafts `1`, `abc`, `600` keep the committed 10 (ADR-0105 D3's draft rule), and `""` and `20`
+/// hide. Each row's windows are declared from its input, never read off the subject.
+#[test]
+fn an_sma_edit_after_a_completed_run_hides_it_only_when_it_changes_the_windows() {
+    // (from the 10/50 run, the edit, the committed windows after it, drawn)
+    let rows: [(bool, Message, (usize, usize), bool); 13] = [
+        (false, fast("10"), (10, 50), false),
+        (false, slow("400"), (20, 400), false),
+        (false, fast("20"), (20, 50), true),
+        (false, slow("50"), (20, 50), true),
+        (false, fast(""), (20, 50), true),
+        (false, fast("1"), (20, 50), true),
+        (false, fast("abc"), (20, 50), true),
+        (false, fast("600"), (20, 50), true),
+        (true, fast("1"), (10, 50), true),
+        (true, fast("abc"), (10, 50), true),
+        (true, fast("600"), (10, 50), true),
+        (true, fast(""), (20, 50), false),
+        (true, fast("20"), (20, 50), false),
+    ];
+    let mut k = Clauses::default();
+    for (tuned, edit, windows, drawn) in rows {
+        let (mut c, mut m) = if tuned { ran_tuned() } else { ran() };
+        let when = format!(
+            "a {} run, then {edit:?} (→ {}/{})",
+            if tuned { "10/50" } else { "20/50" },
+            windows.0,
+            windows.1
+        );
+        step(&mut c, &mut m, edit);
+        run_clauses(&mut k, &c, drawn, &when);
+        k.check(
+            on_screen_windows(&c) == w(windows.0, windows.1),
+            format!("{when}: the windows on screen {:?}", on_screen_windows(&c)),
+        );
+    }
+    k.assert(
+        "S1 (bug-log #276): an SMA edit after a completed run must hide it exactly when it changes \
+         the committed windows",
+    );
+}
+
+/// S2 — bug-log `#276`, S1's `#161` partner (the same runs, one edit more): the windows coming
+/// back redraw the run, its KPIs, its fills and "Re-run". The middle step is asserted too
+/// (hidden, stored, the slot kept), so the end is not drawn by a run that was never hidden.
+#[test]
+fn the_windows_coming_back_redraw_the_run() {
+    // (from the 10/50 run, the edit that hides, the edit that brings the windows back)
+    let rows: [(bool, Message, Message); 4] = [
+        (false, fast("10"), fast("")),
+        (false, fast("10"), fast("20")),
+        (false, slow("400"), slow("50")),
+        (true, fast(""), fast("10")),
+    ];
+    let mut k = Clauses::default();
+    for (tuned, away, back) in rows {
+        let (mut c, mut m) = if tuned { ran_tuned() } else { ran() };
+        let name = format!(
+            "a {} run, {away:?} then {back:?}",
+            if tuned { "10/50" } else { "20/50" }
+        );
+        step(&mut c, &mut m, away);
+        run_clauses(&mut k, &c, false, &format!("{name}: after the first edit"));
+        step(&mut c, &mut m, back);
+        run_clauses(&mut k, &c, true, &format!("{name}: after the second edit"));
+    }
+    k.assert("S2 (bug-log #276): the windows coming back must redraw the run");
+}
+
+/// S3 — bug-log `#276` (ADR-0055 D10.4 as amended by D10.10, the review's C2): a mid-run SMA
+/// edit stores the run under the windows it was requested with and hides it, but its fills are
+/// still dispatched (its selection is on screen), tagged with its id and hidden by D10.9's gate;
+/// the windows coming back draw the run with its own 2 fills, as HEAD drew them in this sequence.
+/// Rows: the edit reverted before the completion (`""`, `"20"`: drawn at once); and the `#161`
+/// partner, a mid-run range change (another selection: nothing dispatched).
+#[test]
+fn a_mid_run_sma_edit_stores_the_run_under_its_windows_and_keeps_its_fills_for_their_return() {
+    let mut k = Clauses::default();
+
+    let mut c = configured();
+    let mut m = LabRunMirror::default();
+    step(&mut c, &mut m, Message::LabRunRequested);
+    step(&mut c, &mut m, fast("10"));
+    let returned = step(&mut c, &mut m, ok(12, 2));
+    k.check(
+        returned == Some(2),
+        format!("req, fast 10, ok: the run's 2 fills are dispatched, returned {returned:?}"),
+    );
+    k.check(
+        last_tuple(&c) == Some(t_a()) && last_trades(&c) == Some(12),
+        format!(
+            "req, fast 10, ok: stored under T_A (the windows requested): {:?}",
+            last_tuple(&c)
+        ),
+    );
+    k.check(
+        c.chart_markers_run.is_some() && c.chart_markers_run == last_run(&c),
+        format!(
+            "req, fast 10, ok: the slot is tagged with the run's id: {:?} vs {:?}",
+            c.chart_markers_run,
+            last_run(&c)
+        ),
+    );
+    k.check(
+        on_screen_trades(&c).is_none() && markers_drawn(&c) == 0,
+        format!(
+            "req, fast 10, ok: nothing drawn under 10/50: on screen {:?}, drawn {}",
+            on_screen_trades(&c),
+            markers_drawn(&c)
+        ),
+    );
+    step(&mut c, &mut m, fast(""));
+    k.check(
+        on_screen_trades(&c) == Some(12) && markers_drawn(&c) == 2,
+        format!(
+            "then fast \"\": the run and its own 2 fills drawn: on screen {:?}, drawn {}",
+            on_screen_trades(&c),
+            markers_drawn(&c)
+        ),
+    );
+
+    for back in ["", "20"] {
+        let mut c = configured();
+        let mut m = LabRunMirror::default();
+        step(&mut c, &mut m, Message::LabRunRequested);
+        step(&mut c, &mut m, fast("10"));
+        step(&mut c, &mut m, fast(back));
+        let returned = step(&mut c, &mut m, ok(12, 2));
+        run_clauses(
+            &mut k,
+            &c,
+            true,
+            &format!("req, fast 10, fast {back:?}, ok (returned {returned:?})"),
+        );
+        k.check(
+            returned == Some(2),
+            format!("req, fast 10, fast {back:?}, ok: returned {returned:?}, want Some(2)"),
+        );
+    }
+
+    let mut c = configured();
+    let mut m = LabRunMirror::default();
+    step(&mut c, &mut m, Message::LabRunRequested);
+    step(
+        &mut c,
+        &mut m,
+        Message::LabSelectRange(DateRange::Preset(Preset::H2_2024)),
+    );
+    let returned = step(&mut c, &mut m, ok(12, 2));
+    k.check(
+        returned.is_none() && on_screen_trades(&c).is_none(),
+        format!(
+            "req, a range change, ok (another selection): returned {returned:?}, want None; on \
+             screen {:?}",
+            on_screen_trades(&c)
+        ),
+    );
+    k.assert(
+        "S3 (bug-log #276): a mid-run SMA edit must store the run under the windows it ran and \
+         keep its fills for their return",
+    );
+}
+
+/// S4 — bug-log `#276`, D10.8 widened: a run that fails after a mid-run SMA edit keeps its
+/// error keyed to the windows it was requested with, and draws it only when they come back.
+/// Partner (`#161`): the same failure with no edit draws its error and "Retry".
+#[test]
+fn a_failed_runs_error_is_keyed_to_its_sma_windows() {
+    let mut k = Clauses::default();
+    let mut c = configured();
+    let mut m = LabRunMirror::default();
+    step(&mut c, &mut m, Message::LabRunRequested);
+    step(&mut c, &mut m, fast("10"));
+    step(&mut c, &mut m, failed());
+    drawn_clause(&mut k, &c, &nothing_drawn(), "req, fast 10, failed");
+    error_kept_clause(&mut k, &c, "req, fast 10, failed");
+    k.check(
+        c.lab_state.last_run_tuple == Some(t_a()),
+        format!(
+            "req, fast 10, failed: the outcome is keyed to T_A: {:?}",
+            c.lab_state.last_run_tuple
+        ),
+    );
+    step(&mut c, &mut m, fast(""));
+    drawn_clause(&mut k, &c, &error_drawn(), "then fast \"\"");
+
+    let mut c = configured();
+    let mut m = LabRunMirror::default();
+    step(&mut c, &mut m, Message::LabRunRequested);
+    step(&mut c, &mut m, failed());
+    drawn_clause(&mut k, &c, &error_drawn(), "req, failed (no edit)");
+    k.assert("S4 (bug-log #276): a failed run's error must be keyed to its SMA windows");
+}
+
+/// T_A with the SMA windows `fast`/`slow` (bug-log `#276`): another tuple of T_A's selection.
+fn t_w(fast: usize, slow: usize) -> LabTuple {
+    LabTuple {
+        sma: Some(SmaWindows { fast, slow }),
+        ..t_a()
+    }
+}
+
+/// `Some(fast/slow)`, a row's declared windows (bug-log `#276`).
+fn w(fast: usize, slow: usize) -> Option<SmaWindows> {
+    Some(SmaWindows { fast, slow })
+}
+
+/// The SMA windows of the tuple on screen (`LabState::tuple`, bug-log `#276`).
+fn on_screen_windows(c: &Cockpit) -> Option<SmaWindows> {
+    c.lab_state.tuple().and_then(|t| t.sma)
+}
+
+/// The windows the Run button's run sends the engine: `lab_run_config`'s (bug-log `#276`).
+fn run_windows(c: &Cockpit) -> Option<(Option<usize>, Option<usize>)> {
+    ui::lab::runner::lab_run_config(&c.lab_state).map(|r| (r.sma_fast_len, r.sma_slow_len))
+}
+
+/// S5 — bug-log `#276`: an SMA edit hides a run only of a strategy whose run reads the windows
+/// (`SmaWindows::read_by`, the engine's SMA arm, which W8 pins). Each row runs `id`, then
+/// `fast "10"`: the three SMA rows hide the run, key 10/50 and send 10/50; the three others keep
+/// it drawn, key no windows and send none. Each row's expectation is declared from the engine's
+/// arm, never read off the subject. The reachable alias row: `fast "10"` on `v0.sma`, then a
+/// Compare press on `sma_crossover` (an alias), a run and `fast ""`, which hides it.
+#[test]
+fn an_sma_edit_hides_a_run_only_of_a_strategy_that_reads_the_windows() {
+    // (strategy, reads the windows: the engine's SMA arm)
+    let rows: [(&str, bool); 6] = [
+        ("v0.sma", true),
+        ("sma_crossover", true),
+        ("v0.sma_cross_ls", true),
+        ("pairs_mr_h1", false),
+        ("v1.momentum", false),
+        ("v0.5.macd", false),
+    ];
+    let mut k = Clauses::default();
+    for (id, reads) in rows {
+        let mut c = configured();
+        let mut m = LabRunMirror::default();
+        step(
+            &mut c,
+            &mut m,
+            Message::LabSelectPrimaryStrategy(StrategyId::new(id)),
+        );
+        step(&mut c, &mut m, Message::LabRunRequested);
+        step(&mut c, &mut m, ok(12, 2));
+        k.check(
+            on_screen_trades(&c) == Some(12) && last_trades(&c) == Some(12),
+            format!(
+                "{id}: the run is on screen and stored before the edit: on screen {:?}, stored {:?}",
+                on_screen_trades(&c),
+                last_trades(&c)
+            ),
+        );
+        step(&mut c, &mut m, fast("10"));
+        let (want_on, want_windows, want_run) = if reads {
+            (None, w(10, 50), (Some(10), Some(50)))
+        } else {
+            (Some(12), None, (None, None))
+        };
+        k.check(
+            on_screen_trades(&c) == want_on && last_trades(&c) == Some(12),
+            format!(
+                "{id}, fast 10: on screen {:?}, want {want_on:?}; stored {:?}",
+                on_screen_trades(&c),
+                last_trades(&c)
+            ),
+        );
+        k.check(
+            on_screen_windows(&c) == want_windows,
+            format!(
+                "{id}, fast 10: the windows on screen {:?}, want {want_windows:?}",
+                on_screen_windows(&c)
+            ),
+        );
+        k.check(
+            run_windows(&c) == Some(want_run),
+            format!(
+                "{id}, fast 10: Run sends {:?}, want {want_run:?}",
+                run_windows(&c)
+            ),
+        );
+    }
+
+    let mut c = configured();
+    let mut m = LabRunMirror::default();
+    step(&mut c, &mut m, fast("10"));
+    step(
+        &mut c,
+        &mut m,
+        Message::OpenLabFromCompare {
+            strategy: StrategyId::new("sma_crossover"),
+            pair: Some((Venue::Binance, Symbol::new("BTCUSDT"))),
+            range: DateRange::Preset(Preset::H1_2024),
+        },
+    );
+    step(&mut c, &mut m, Message::LabRunRequested);
+    step(&mut c, &mut m, ok(12, 2));
+    k.check(
+        on_screen_trades(&c) == Some(12)
+            && on_screen_windows(&c) == w(10, 50)
+            && run_windows(&c) == Some((Some(10), Some(50))),
+        format!(
+            "fast 10, a Compare press on sma_crossover, a run: on screen {:?}, windows {:?}, Run \
+             sends {:?}",
+            on_screen_trades(&c),
+            on_screen_windows(&c),
+            run_windows(&c)
+        ),
+    );
+    step(&mut c, &mut m, fast(""));
+    k.check(
+        on_screen_trades(&c).is_none() && last_trades(&c) == Some(12),
+        format!(
+            "then fast \"\": hidden and still stored: on screen {:?}, stored {:?}",
+            on_screen_trades(&c),
+            last_trades(&c)
+        ),
+    );
+    k.assert(
+        "S5 (bug-log #276): an SMA edit must hide a run only of a strategy that reads the windows",
+    );
+}
+
+/// An S6 row: (name, the messages typed, the windows declared from them; `None` for a
+/// strategy that reads none).
+type WindowsRow = (&'static str, Vec<Message>, Option<(usize, usize)>);
+
+/// S6 — bug-log `#276`: Run runs the windows the key holds (`lab_run_config` and
+/// `LabState::tuple` read one definition, `LabState::sma_windows`; W9). Each row's windows are
+/// declared from the typed text: a window commits, a draft keeps the committed one, `""`
+/// resets, and a strategy that reads none sends none.
+#[test]
+fn run_runs_the_windows_the_key_holds() {
+    let rows: Vec<WindowsRow> = vec![
+        ("nothing typed", vec![], Some((20, 50))),
+        ("fast 10", vec![fast("10")], Some((10, 50))),
+        ("fast 1", vec![fast("1")], Some((20, 50))),
+        ("slow 400", vec![slow("400")], Some((20, 400))),
+        ("slow 600", vec![slow("600")], Some((20, 50))),
+        (
+            "fast 10, fast 1",
+            vec![fast("10"), fast("1")],
+            Some((10, 50)),
+        ),
+        (
+            "fast 10, fast \"\"",
+            vec![fast("10"), fast("")],
+            Some((20, 50)),
+        ),
+        (
+            "fast 10, pairs_mr_h1",
+            vec![
+                fast("10"),
+                Message::LabSelectPrimaryStrategy(StrategyId::new("pairs_mr_h1")),
+            ],
+            None,
+        ),
+    ];
+    let mut k = Clauses::default();
+    for (name, msgs, declared) in rows {
+        let mut c = configured();
+        let mut m = LabRunMirror::default();
+        for msg in msgs {
+            step(&mut c, &mut m, msg);
+        }
+        let want_run = declared.map_or((None, None), |(f, s)| (Some(f), Some(s)));
+        let want_windows = declared.and_then(|(f, s)| w(f, s));
+        k.check(
+            run_windows(&c) == Some(want_run),
+            format!("{name}: Run sends {:?}, want {want_run:?}", run_windows(&c)),
+        );
+        k.check(
+            on_screen_windows(&c) == want_windows,
+            format!(
+                "{name}: the windows on screen {:?}, want {want_windows:?}",
+                on_screen_windows(&c)
+            ),
+        );
+    }
+    k.assert("S6 (bug-log #276): Run must run the windows the key holds");
+}
+
+/// S7 — bug-log `#276`: an SMA A/B is a pair for the delta badge. A run at 20/50, `slow "400"`
+/// and a run at 20/400: the second is on screen with the first as `prev`, both of one selection
+/// and of two tuples (each declared). No fill is drawn (the second run has none; the slot keeps
+/// the first's under its id). Then `slow ""` hides the second run, and nothing is drawn: only
+/// the last run is mirrored (bug-log `#277`). Partner: M9 (another selection, not paired).
+#[test]
+fn an_sma_ab_pairs_two_runs_of_one_selection() {
+    let (mut c, mut m) = ran();
+    let run1 = last_run(&c);
+    step(&mut c, &mut m, slow("400"));
+    step(&mut c, &mut m, Message::LabRunRequested);
+    step(&mut c, &mut m, ok(7, 0));
+    let mut k = Clauses::default();
+    k.check(
+        on_screen_trades(&c) == Some(7) && prev_trades(&c) == Some(12),
+        format!(
+            "the A/B: on screen {:?}, prev {:?}",
+            on_screen_trades(&c),
+            prev_trades(&c)
+        ),
+    );
+    k.check(
+        last_tuple(&c) == Some(t_w(20, 400)) && prev_tuple(&c) == Some(t_a()),
+        format!(
+            "the A/B: last {:?} (want 20/400), prev {:?} (want T_A)",
+            last_tuple(&c),
+            prev_tuple(&c)
+        ),
+    );
+    k.check(
+        last_tuple(&c)
+            .zip(prev_tuple(&c))
+            .is_some_and(|(l, p)| l.same_selection(&p) && l != p),
+        "the A/B: last and prev are of one selection and two tuples (the badge pairs them)"
+            .to_owned(),
+    );
+    k.check(
+        markers_drawn(&c) == 0 && markers_len(&c) == Some(2) && c.chart_markers_run == run1,
+        format!(
+            "the A/B: drawn {}, slot {:?} under {:?} (run 1's {run1:?})",
+            markers_drawn(&c),
+            markers_len(&c),
+            c.chart_markers_run
+        ),
+    );
+    step(&mut c, &mut m, slow(""));
+    k.check(
+        on_screen_trades(&c).is_none() && markers_drawn(&c) == 0,
+        format!(
+            "then slow \"\": on screen {:?}, drawn {}",
+            on_screen_trades(&c),
+            markers_drawn(&c)
+        ),
+    );
+    k.assert("S7 (bug-log #276): an SMA A/B must pair two runs of one selection");
+}
+
+/// S8 — bug-log `#276` (the review's C8): a run stored off screen by a mid-run SMA edit pairs
+/// with the next run of its selection. `req, fast "10", ok`: stored under T_A, not drawn under
+/// 10/50. Then a run at 10/50: on screen, with the first as `prev`, of one selection (prev's
+/// windows the defaults, last's 10/50, both declared). Partner: M9 (a mid-run pair click, then
+/// a run: not paired).
+#[test]
+fn a_run_stored_off_screen_by_a_mid_run_sma_edit_pairs_with_the_next_run() {
+    let mut c = configured();
+    let mut m = LabRunMirror::default();
+    step(&mut c, &mut m, Message::LabRunRequested);
+    step(&mut c, &mut m, fast("10"));
+    step(&mut c, &mut m, ok(12, 2));
+    let mut k = Clauses::default();
+    k.check(
+        on_screen_trades(&c).is_none() && last_trades(&c) == Some(12),
+        format!(
+            "req, fast 10, ok: on screen {:?}, stored {:?}",
+            on_screen_trades(&c),
+            last_trades(&c)
+        ),
+    );
+    step(&mut c, &mut m, Message::LabRunRequested);
+    step(&mut c, &mut m, ok(7, 0));
+    k.check(
+        on_screen_trades(&c) == Some(7) && prev_trades(&c) == Some(12),
+        format!(
+            "then a run at 10/50: on screen {:?}, prev {:?}",
+            on_screen_trades(&c),
+            prev_trades(&c)
+        ),
+    );
+    k.check(
+        prev_tuple(&c) == Some(t_a()) && last_tuple(&c) == Some(t_w(10, 50)),
+        format!(
+            "prev {:?} (want T_A), last {:?} (want 10/50)",
+            prev_tuple(&c),
+            last_tuple(&c)
+        ),
+    );
+    k.check(
+        last_tuple(&c)
+            .zip(prev_tuple(&c))
+            .is_some_and(|(l, p)| l.same_selection(&p)),
+        "last and prev are of one selection (the badge pairs them)".to_owned(),
+    );
+    k.assert(
+        "S8 (bug-log #276): a run stored off screen by a mid-run SMA edit must pair with the next \
+         run",
+    );
+}
+
+/// The RAW text of `src`, whitespace-free and cut at its single `modtests{` (bug-log `#276`,
+/// W8): an alias list is a list of string literals, which [`flat`] blanks, so this keeps them.
+/// It keeps comments too, so a comment that quotes an alias list is counted and W8 fails
+/// loudly rather than passing.
+fn raw_production_flat(src: &str, file: &str) -> String {
+    let mut raw: String = src.chars().filter(|c| !c.is_whitespace()).collect();
+    let cuts: Vec<usize> = raw.match_indices("modtests{").map(|(i, _)| i).collect();
+    assert_eq!(
+        cuts.len(),
+        1,
+        "HARNESS: {file} must hold exactly one `mod tests {{` in its raw text"
+    );
+    raw.truncate(cuts[0]);
+    raw
+}
+
+/// W8 — bug-log `#276`: the engine arm that reads a run's SMA windows is the one
+/// `SmaWindows::read_by` names. `read_by` is "the engine writes `strategy` under `v0.sma`'s
+/// dir" (`strategy_dir_slug`); so the dir's alias list and the dispatch arm's are one list
+/// (it occurs twice), the arm that builds `SmaComposedRunInput` is that list's (once, with no
+/// other arm between it and the windows' read), and the engine reads `cfg.sma_fast_len` and
+/// `cfg.sma_slow_len` nowhere else.
+#[test]
+fn the_engine_arm_that_reads_the_windows_is_the_one_read_by_names() {
+    let raw = raw_production_flat(ENGINE_SRC, "backtest/src/engine.rs");
+    let alias = r#""v0.sma"|"sma_cross"|"sma_crossover"|"sma_cross_h1"|"v0.sma_cross_ls"=>"#;
+    let arm = format!("{alias}{{letinput=crate::cli_types::SmaComposedRunInput{{");
+    let read = "sma_fast_len:cfg.sma_fast_len,";
+    let mut k = Clauses::default();
+    let aliases = raw.matches(alias).count();
+    k.check(
+        aliases == 2,
+        format!("the alias list {aliases} time(s), want 2 (the dir slug's and the arm's)"),
+    );
+    let arms = raw.matches(arm.as_str()).count();
+    k.check(arms == 1, format!("the SMA arm {arms} time(s), want 1"));
+    let between = raw
+        .find(arm.as_str())
+        .zip(raw.find(read))
+        .filter(|(i, j)| i < j)
+        .map(|(i, j)| raw[i..j].matches("=>").count());
+    k.check(
+        between == Some(1),
+        format!("`=>` between the arm and the windows' read: {between:?}, want Some(1)"),
+    );
+    let (production, line_of) = production_flat(ENGINE_SRC, "backtest/src/engine.rs");
+    k.absorb(needle_report(
+        &production,
+        &line_of,
+        &[("cfg.sma_fast_len", 1), ("cfg.sma_slow_len", 1)],
+    ));
+    k.assert(
+        "W8 (bug-log #276): the engine arm that reads the windows must be the one read_by names",
+    );
+}
+
+/// W9 — bug-log `#276`: the key and the run read one definition of the windows,
+/// `LabState::sma_windows` (`SmaWindows::keyed` once): `tuple()` calls it, and so does
+/// `lab_run_config`, which reads neither raw field.
+#[test]
+fn the_key_and_the_run_read_one_definition_of_the_windows() {
+    let (state, state_lines) = production_flat(LAB_STATE_SRC, "lab/state.rs");
+    let mut k = needle_report(
+        &state,
+        &state_lines,
+        &[("self.sma_windows()", 1), ("SmaWindows::keyed(", 1)],
+    );
+    let (runner, runner_lines) = production_flat(RUNNER_SRC, "lab/runner.rs");
+    k.absorb(needle_report(
+        &runner,
+        &runner_lines,
+        &[
+            ("lab.sma_windows()", 1),
+            ("lab.sma_fast_len", 0),
+            ("lab.sma_slow_len", 0),
+        ],
+    ));
+    k.assert("W9 (bug-log #276): the key and the run must read one definition of the windows");
+}
+
+/// W10 — bug-log `#276`: the view pairs the badge on the selection and draws the editor for
+/// every strategy that reads the windows (`read_by`); each SMA arm goes through the draft rule
+/// (`sma_window_after`), none parses straight into the field; and the run mirror dispatches a
+/// run's fills when its selection is on screen.
+#[test]
+fn the_view_the_arms_and_the_dispatch_read_the_selection_and_the_draft_rule() {
+    let (view, view_lines) = production_flat(LAB_VIEW_SRC, "screens/lab.rs");
+    let mut k = needle_report(
+        &view,
+        &view_lines,
+        &[
+            ("last.tuple.same_selection(&prev.tuple)", 1),
+            ("last.tuple==prev.tuple", 0),
+            ("SmaWindows::read_by(", 1),
+        ],
+    );
+    let (state, state_lines) = production_flat(STATE_SRC, "state.rs");
+    k.absorb(needle_report(
+        &state,
+        &state_lines,
+        &[
+            (
+                "model.lab_state.sma_fast_len=sma_window_after(&s,model.lab_state.sma_fast_len);",
+                1,
+            ),
+            (
+                "model.lab_state.sma_slow_len=sma_window_after(&s,model.lab_state.sma_slow_len);",
+                1,
+            ),
+            ("=parse_sma_window(&s);", 0),
+        ],
+    ));
+    let (mirror, mirror_lines) = flat(RUN_MIRROR_SRC);
+    k.absorb(needle_report(
+        &mirror,
+        &mirror_lines,
+        &[(
+            "letof_selection=lab.tuple().is_some_and(|t|t.same_selection(&tuple));",
+            1,
+        )],
+    ));
+    k.assert(
+        "W10 (bug-log #276): the view, the arms and the dispatch must read the selection and the \
+         draft rule",
     );
 }

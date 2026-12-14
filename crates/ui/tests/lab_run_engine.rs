@@ -73,6 +73,17 @@
 //! H3 above stays green only because the cross-sectional arms' Lab scenario
 //! names carry their range since #212 (`v1.momentum-last90d-synthetic`); the
 //! #212 probe table is in `lab_buy_sell_overlay_render.rs`.
+//!
+//! ## bug-log #276 — a tuned SMA run is read back only under its windows
+//!
+//! [`inner::a_tuned_sma_run_is_read_back_only_under_its_windows`] runs
+//! `v0.sma` through the real engine twice (BTCUSDT, `Last30d`, Synthetic), at
+//! the default windows and at `sma_fast_len = Some(10)`, each into its own
+//! tempdir, and reads each root back under both windows through one
+//! `EquityCache` per root: its own run under its own windows, `NoReport`
+//! under the other's (ADR-0055 D9 criterion 5). So the engine's `signal:`
+//! writer and the Lab's reader agree on the format (its probes T276-P1, P9,
+//! P10 and P13 are in bug-log `#276`).
 
 #[cfg(feature = "live")]
 mod inner {
@@ -82,7 +93,7 @@ mod inner {
     use smol_str::SmolStr;
     use trading_core::{StrategyId, Symbol, Venue};
     use ui::lab::defaults::LAB_DEFAULT_SEED;
-    use ui::lab::equity_loader::{EquityCache, LabTuple};
+    use ui::lab::equity_loader::{EquityCache, LabTuple, SmaWindows};
     use ui::lab::state::{DateRange, LabDataSource, Preset};
 
     /// Build the canonical test `ScenarioConfig`.
@@ -133,6 +144,7 @@ mod inner {
             symbol: SmolStr::new("XRPUSDT"),
             range: DateRange::Preset(Preset::Last90d),
             source: LabDataSource::Synthetic,
+            sma: None,
         };
 
         // Step 1: run the backtest. Wave D-3+D-4 added cancel + progress args.
@@ -310,6 +322,7 @@ mod inner {
                     symbol: SmolStr::new(coin),
                     range: DateRange::Preset(Preset::Last30d),
                     source: LabDataSource::Synthetic,
+                    sma: (chip == "v0.sma").then_some(SmaWindows { fast: 20, slow: 50 }),
                 };
                 let got = cache.get_or_load(&tuple, read_root);
                 if coins.iter().any(|c| c == coin) {
@@ -325,6 +338,85 @@ mod inner {
                         matches!(got, Err(EquityLoadError::NoReport { .. })),
                         "{chip} × {coin}: the report does not state the coin, so NoReport; \
                          got {got:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// bug-log #276 (ADR-0055 D9 criterion 5) — a tuned SMA run is read back
+    /// only under its windows. Two real `v0.sma` runs (BTCUSDT, `Last30d`,
+    /// Synthetic) at `sma_fast_len` `None` (20/50) and `Some(10)` (10/50), each
+    /// into its own tempdir, and a 2×2 read-back with one `EquityCache` per
+    /// root: each root resolves its own run under its windows (the diagonal)
+    /// and `NoReport` under the other's. HARNESS: each written report's
+    /// `signal:` line states its windows (the engine's writer, declared).
+    #[tokio::test]
+    async fn a_tuned_sma_run_is_read_back_only_under_its_windows() {
+        use ui::lab::equity_loader::EquityLoadError;
+        // (fast typed, the windows the run reads)
+        let runs: [(Option<usize>, SmaWindows); 2] = [
+            (None, SmaWindows { fast: 20, slow: 50 }),
+            (Some(10), SmaWindows { fast: 10, slow: 50 }),
+        ];
+        let mut written = Vec::new();
+        for (fast, windows) in runs {
+            let tmp = tempfile::tempdir().expect("tempdir");
+            let mut cfg = test_config(tmp.path());
+            cfg.strategy = StrategyId("v0.sma".into());
+            cfg.pair = (Venue::Binance, Symbol::new("BTCUSDT"));
+            cfg.range = EngDateRange::Last30d;
+            cfg.sma_fast_len = fast;
+            let (_handle, cancel_rx) = backtest::cancel::cancellation_pair();
+            let progress_tx = backtest::progress::ProgressSender::disabled();
+            let report = backtest::engine::run_scenario(cfg, cancel_rx, progress_tx)
+                .await
+                .unwrap_or_else(|e| panic!("v0.sma at {windows:?}: run_scenario failed: {e}"));
+            let path = report
+                .report_path
+                .clone()
+                .unwrap_or_else(|| panic!("v0.sma at {windows:?}: no report_path"));
+            let text = std::fs::read_to_string(&path).expect("read the written report");
+            let signal = format!(
+                "signal: sma_crossover(fast={}, slow={})",
+                windows.fast, windows.slow
+            );
+            assert_eq!(
+                text.lines().filter(|l| l.trim() == signal).count(),
+                1,
+                "HARNESS: the {windows:?} run's report states `{signal}` once"
+            );
+            let name = path
+                .file_name()
+                .and_then(|n| n.to_str())
+                .expect("utf-8 report name")
+                .to_string();
+            written.push((tmp, windows, name));
+        }
+        for (tmp, own, name) in &written {
+            let mut cache = EquityCache::new();
+            for (_, asked, _) in &written {
+                let tuple = LabTuple {
+                    strategy: SmolStr::new("v0.sma"),
+                    symbol: SmolStr::new("BTCUSDT"),
+                    range: DateRange::Preset(Preset::Last30d),
+                    source: LabDataSource::Synthetic,
+                    sma: Some(*asked),
+                };
+                let got = cache.get_or_load(&tuple, tmp.path());
+                if asked == own {
+                    let series = got.unwrap_or_else(|e| {
+                        panic!("the {own:?} root under {asked:?}: must read back: {e}")
+                    });
+                    assert_eq!(
+                        series.source_report.as_str(),
+                        name,
+                        "the {own:?} root under {asked:?}: the written report"
+                    );
+                } else {
+                    assert!(
+                        matches!(got, Err(EquityLoadError::NoReport { .. })),
+                        "the {own:?} root under {asked:?}: NoReport; got {got:?}"
                     );
                 }
             }

@@ -523,11 +523,13 @@ pub fn fmt_lab_custom_range_not_increasing(start: &str, end: &str) -> String {
 // ── Run delta badge — ui-rethink-phase-b-lab-run T-D-N13 ─────────────────────
 
 /// Short label for the `PnL` delta column of the `run_delta_badge` (R8.2 / D5).
-/// Shows the change in total return between the last two runs on the same tuple.
+/// Shows the change in total return between the last two runs of the same selection
+/// (`LabTuple::same_selection`, bug-log `#276`: whatever SMA windows each ran).
 pub const RUN_DELTA_BADGE_PNL_LABEL: &str = "P&L";
 
 /// Short label for the max-drawdown delta column of the `run_delta_badge` (R8.2 / D5).
-/// Shows the change in max drawdown between the last two runs on the same tuple.
+/// Shows the change in max drawdown between the last two runs of the same selection
+/// (`LabTuple::same_selection`, bug-log `#276`: whatever SMA windows each ran).
 pub const RUN_DELTA_BADGE_DD_LABEL: &str = "DD";
 
 // ── Phase E — Compare matrix (ui-rethink-phase-e-compare T-D-N5) ─────────────

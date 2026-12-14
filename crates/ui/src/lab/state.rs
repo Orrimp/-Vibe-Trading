@@ -299,7 +299,9 @@ pub struct LabState {
     // ── Phase B — Lab run results (ui-rethink-phase-b-lab-run T-D-N10) ──────
     /// Most-recent completed run result mirror, keyed to the tuple its run was REQUESTED for
     /// (bug-log `#246`). `None` on cold start. A tuple change (`LabSelect*`, a committing Custom
-    /// edit, Open in Lab, Inspect, Open from Compare) clears it, and a run that completes after
+    /// edit, Open in Lab, Inspect, Open from Compare) clears it, except an SMA window edit, which
+    /// changes the tuple and clears nothing: the result is not drawn until its windows come back
+    /// (bug-log `#276`, ADR-0055 D10.10). A run that completes after
     /// such a change sets it again under its requested tuple, where it is not drawn: the Lab's
     /// readers draw through [`LabState::last_run_on_screen`], except the equity overlay's hot
     /// path (`lab::equity_loader::route_equity_overlay`), which reads this field and draws it only
@@ -310,7 +312,8 @@ pub struct LabState {
     pub last_run_report: Option<crate::lab::runner::RunReportMirror>,
     /// The previous completed run result (enables `run_delta_badge`). Rotated from
     /// `last_run_report` by every stored result; the delta badge pairs the two only when they
-    /// share a tuple. Same carve-out rules as `last_run_report`.
+    /// are of one selection, whatever SMA windows each ran (`LabTuple::same_selection`, bug-log
+    /// `#276`). Same carve-out rules as `last_run_report`.
     pub prev_run_report: Option<crate::lab::runner::RunReportMirror>,
 
     /// Error message from the most-recent `LabRunCompleted(Err(_))`, or `None`
@@ -361,15 +364,20 @@ pub struct LabState {
 
     // lab-polish-round-2 R2 — SMA param overrides ────────────────────────
     /// Optional override for the fast SMA window length (`None` → 20 default).
-    /// Set by the param-stepper widget when the operator picks `v0.sma`.
+    /// Set by the SMA editor, drawn for every strategy whose run reads the windows
+    /// (`equity_loader::SmaWindows::read_by`, bug-log `#276`): the last window typed that parses,
+    /// `None` after an empty field (`state::sma_window_after`).
     /// Plumbed into `SmaComposedRunInput.sma_fast_len` at run time.
     /// NOT serialized — resets to None on cockpit restart (Phase A simplicity).
+    /// Part of a run's key with `sma_slow_len` (bug-log `#276`, [`LabState::sma_windows`]).
     pub sma_fast_len: Option<usize>,
     /// Optional override for the slow SMA window length (`None` → 50 default).
     pub sma_slow_len: Option<usize>,
     /// Raw text the operator is currently typing into the fast input.
     /// Kept separately from `sma_fast_len` so partial / invalid input
-    /// (e.g. "1" while typing "10") doesn't immediately reset to None.
+    /// (e.g. "1" while typing "10") doesn't immediately reset to None: such a
+    /// draft keeps the committed window, and only an empty field resets it
+    /// (bug-log `#276`, `state::sma_window_after`).
     pub sma_fast_input: String,
     /// Raw text for the slow input. Same rationale as `sma_fast_input`.
     pub sma_slow_input: String,
@@ -611,7 +619,8 @@ impl LabState {
     }
 
     /// The tuple on screen (bug-log `#246`): the selected strategy, the pair's symbol, the
-    /// committed `range` (never the Custom editor's draft, ADR-0105 D3) and `data_source`. `None`
+    /// committed `range` (never the Custom editor's draft, ADR-0105 D3), `data_source` and the
+    /// SMA windows its run reads ([`LabState::sma_windows`], bug-log `#276`). `None`
     /// until a strategy and a pair are selected. The one definition a Lab run's result is keyed to
     /// (`lab::run_mirror::LabRunMirror` captures it at `LabRunRequested`) and drawn under
     /// ([`LabState::last_run_on_screen`], and the equity overlay's hot path); and the one its
@@ -626,7 +635,23 @@ impl LabState {
             symbol,
             self.range.clone(),
             self.data_source,
+            self.sma_windows(),
         ))
+    }
+
+    /// The SMA windows a run of the selected strategy reads (bug-log `#276`, ADR-0055 D10.10):
+    /// the committed `sma_fast_len` / `sma_slow_len`, each `None` resolved to the default, never
+    /// the editor's text (a keystroke that does not parse is a draft and commits nothing,
+    /// `state::sma_window_after`); `None` without a strategy or for one whose run reads none
+    /// (`equity_loader::SmaWindows::keyed`). The one definition [`LabState::tuple`] keys a run by
+    /// and `lab::runner::lab_run_config` runs.
+    #[must_use]
+    pub fn sma_windows(&self) -> Option<crate::lab::equity_loader::SmaWindows> {
+        crate::lab::equity_loader::SmaWindows::keyed(
+            &self.strategy.as_ref()?.0,
+            self.sma_fast_len,
+            self.sma_slow_len,
+        )
     }
 
     /// The last completed run's result while the tuple it was REQUESTED for is the one on screen,

@@ -110,10 +110,11 @@ pub mod progress_bar;
 /// in-flight (at-most-one-in-flight per Design § 4).
 pub mod run_button;
 /// Phase B (T-D-N13) — Run delta badge showing signed Δ(P&L / MaxDD / SR)
-/// between the last two completed runs on the same (strategy, pair, range) tuple.
+/// between the last two completed runs of the same (strategy, pair, range, source)
+/// selection, whatever SMA windows each ran (`LabTuple::same_selection`, bug-log `#276`).
 /// Rendered to the right of the Run button in `screens/lab.rs::run_button_row`
 /// when the last run is on screen (`LabState::last_run_on_screen`) and the previous
-/// one shares its tuple.
+/// one is of its selection.
 pub mod run_delta_badge;
 /// Phase C — settings tab-strip widget (ui-rethink-phase-c-sidebar-ia T-D-N19).
 /// Three-tab chrome strip: Risk · Control · Debug, with T1609 active-chip

@@ -148,7 +148,9 @@ TEMPORARY diagnostic build — revert before shipping.
 - `test_support::program_from_cockpit` boots from `cockpit.clone()`, and the manual
   `impl Clone for LabState` resets the run-outcome fields (`last_run_error`,
   `last_run_notice`, `last_run_cancelled`, `run_progress`, the `last_run_report` /
-  `prev_run_report` mirrors) to their cold-start values. A Lab run outcome seeded on
+  `prev_run_report` mirrors) to their cold-start values, and the SMA windows with their text
+  too (`sma_fast_len`, `sma_slow_len`, `sma_fast_input`, `sma_slow_input`; part of the tuple
+  since bug-log `#276`). A Lab run outcome seeded on
   the cockpit therefore never reaches the frame: the Run row draws Idle "Run" whatever
   you seeded, and a "no red" assert passes vacuously. Render run-outcome states with
   `test_support::program_from_build(|| …)`, which runs the build closure inside `boot`
@@ -158,7 +160,9 @@ TEMPORARY diagnostic build — revert before shipping.
   (`LabState::last_run_on_screen`, bug-log `#246`). A `last_run_report` seeded with a
   fixture tuple, such as `fake_run_report_mirror_pair`'s `v1.momentum × XRPUSDT`, on a
   cockpit showing another selection draws dashes, and a "draws nothing" assert passes
-  vacuously. Key a seeded mirror with `LabTuple::new` from literals that match the frame,
+  vacuously. Key a seeded mirror with `LabTuple::new` from literals that match the frame
+  (it takes the SMA windows as its last argument: `Some(SmaWindows { fast: 20, slow: 50 })`
+  for an SMA strategy, `None` otherwise, bug-log `#276`),
   or at most from the raw fields the frame set (`lab_custom_range_render.rs`'s
   `with_last_run`), never with `LabState::tuple()`, which is the code under test; or drive
   `lab::run_mirror::LabRunMirror::observe` as the binary does
@@ -189,6 +193,14 @@ TEMPORARY diagnostic build — revert before shipping.
   a run's markers: to draw a run's fills, drive `lab::run_mirror::LabRunMirror::observe` as the
   binary does, and to test the gate, compare against a frame whose slot holds the same fills
   from `ChartMarkersLoaded` (`tests/lab_run_mirror_render.rs` RS against QS).
+- A Lab run's result, outcome and fills are drawn only under the SMA windows it ran
+  (bug-log `#276`, ADR-0055 D10.10), so a frame that types another window after a run draws
+  none of them, and one that types the window in force (`20`) draws them all
+  (`lab_run_mirror_render.rs` RK). For a populated control with a typed editor, type the value
+  before the run (WK against RK). The cold path reads a report's `signal:` windows: a fixture
+  that should answer a tuned tuple must state them (`test_support::lab_report_with_sma_signal`).
+  A cold root must be a unique directory (`tempfile` in `CARGO_TARGET_TMPDIR`, the shared
+  `target/tmp`).
 - `text_input` is controlled and has no blur or focus callback (iced_widget 0.14.2's
   builder has `on_input`, `on_submit` and `on_paste` only), so a message per keystroke
   cannot be avoided, and a field shows only what the model holds. Gate the *effects* in

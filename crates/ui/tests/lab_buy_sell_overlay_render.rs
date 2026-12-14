@@ -637,6 +637,7 @@ fn lab_207_scene(root: &Path) -> (Cockpit, ui::lab::equity_loader::LabEquitySeri
         &symbol,
         cockpit.lab_state.range.clone(),
         cockpit.lab_state.data_source,
+        None,
     );
     let series = cockpit
         .equity_cache
@@ -1011,6 +1012,7 @@ fn assert_cached_miss_hides_then_draws_208(under_evidence: bool, png: &str, key:
         &symbol,
         cockpit.lab_state.range.clone(),
         cockpit.lab_state.data_source,
+        None,
     );
 
     drop(ui::screens::lab::view(&cockpit, ThemeMode::Dark));

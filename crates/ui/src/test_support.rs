@@ -114,8 +114,11 @@ pub fn program_from_cockpit(
 /// `last_run_error`, `last_run_notice`, `last_run_cancelled`, `run_progress`,
 /// the `last_run_report` / `prev_run_report` mirrors and `last_run_tuple` (the
 /// tuple the outcome is keyed to, bug-log `#274`) — to their cold-start
-/// values. So a Lab run outcome seeded on the cockpit never reaches the
-/// rendered frame through it: the Run row draws as if no run had happened.
+/// values, as it resets the SMA windows and their text (`sma_fast_len`,
+/// `sma_slow_len`, `sma_fast_input`, `sma_slow_input`; part of the tuple
+/// since bug-log `#276`). So a Lab run outcome seeded on the cockpit never
+/// reaches the rendered frame through it: the Run row draws as if no run had
+/// happened, and a typed window draws an empty editor and keys the defaults.
 /// Build those states here, from a closure that runs the production
 /// `state::update` arms on a fresh cockpit, so the frame shows the fields the
 /// arms set. `boot` runs once per `iced_test::screenshot`, so `build` runs
@@ -444,6 +447,24 @@ pub fn lab_report(f: &LabReportFixture<'_>) -> String {
         let _ = writeln!(out, "| {}    | {}.00     |", bar_ms(i * 10), p(off));
     }
     out
+}
+
+/// [`lab_report`] whose `strategy:` block also states the SMA windows the run
+/// read, `signal: sma_crossover(fast={fast}, slow={slow})`, as
+/// `backtest::scenarios::sma_composed_run` writes it (bug-log `#276`: the Lab's
+/// report match reads it, ADR-0055 D9 criterion 5). Unchanged when the fixture
+/// writes no `strategy:` block; the caller asserts the line is there.
+#[must_use]
+pub fn lab_report_with_sma_signal(f: &LabReportFixture<'_>, fast: usize, slow: usize) -> String {
+    let report = lab_report(f);
+    match f.strategy_id {
+        Some(id) => report.replacen(
+            &format!("strategy:\nid: {id}\n"),
+            &format!("strategy:\nid: {id}\nsignal: sma_crossover(fast={fast}, slow={slow})\n"),
+            1,
+        ),
+        None => report,
+    }
 }
 
 /// bug-log #211 — the chart's equity-range padding: `RANGE_PAD_FRACTION` of

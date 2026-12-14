@@ -59,7 +59,7 @@ use crate::lab::equity_loader::LabTuple;
 /// One stored Lab run result's identity (bug-log `#275`, ADR-0055 D10.9): the Lab draws a run's
 /// fills only while the result on screen is the run they came from
 /// (`Cockpit::chart_markers_on_screen`). The tuple cannot tell two runs apart: a re-run of the
-/// same tuple (a slow-SMA edit, which no tuple field holds; a rolling preset; a cache refresh)
+/// same tuple (a rolling preset; a cache refresh; an SMA edit that keeps the windows, #276)
 /// is another run under the same tuple.
 ///
 /// The counter is process-wide, so an id is unique for the process's life and thus for any
@@ -256,6 +256,9 @@ impl LabRunConfig {
 #[must_use]
 pub fn lab_run_config(lab: &crate::lab::state::LabState) -> Option<LabRunConfig> {
     let (strategy, (venue, symbol)) = (lab.strategy.as_ref()?, lab.pair.as_ref()?);
+    // bug-log #276 (ADR-0055 D10.10): the windows the run's key holds, sent explicitly, so the
+    // run reads exactly them; `None` for a strategy whose run reads none.
+    let sma = lab.sma_windows();
     Some(LabRunConfig {
         strategy_id: SmolStr::new(&strategy.0),
         symbol: SmolStr::new(symbol.0.as_str()),
@@ -266,10 +269,10 @@ pub fn lab_run_config(lab: &crate::lab::state::LabState) -> Option<LabRunConfig>
         // lab-yahoo-realdata T-C3.6: mirror the current UI data_source selection into the run
         // config so the runner can dispatch accordingly.
         data_source: lab.data_source,
-        // lab-polish-round-2 R2: pass operator-tuned SMA windows through. None → the engine
-        // falls back to the (20, 50) default.
-        sma_fast_len: lab.sma_fast_len,
-        sma_slow_len: lab.sma_slow_len,
+        // lab-polish-round-2 R2: pass operator-tuned SMA windows through, resolved to the
+        // default when none is committed (bug-log #276: `LabState::sma_windows`, the key's).
+        sma_fast_len: sma.map(|w| w.fast),
+        sma_slow_len: sma.map(|w| w.slow),
     })
 }
 

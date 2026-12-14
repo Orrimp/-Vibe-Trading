@@ -9,7 +9,7 @@
 //!
 //! ## The match (ADR-0055 D9, bug-log #212)
 //!
-//! A report answers a tuple only if all three hold:
+//! A report answers a tuple only if all of these hold:
 //! - **Strategy:** `backtest::engine::report_strategy_id` of the report's
 //!   `strategy:` `id:` equals that of the tuple's strategy, both `Some`. A
 //!   report with no `id:` answers no tuple.
@@ -20,6 +20,14 @@
 //!   `<year>-h1`, `<year>-h2`, `<year>`, `custom<start_ms>to<end_ms>`) is the
 //!   tuple's range exactly, or, for `H1_2024`/`H2_2024`, a whole-year `2024`
 //!   report, which answers as a narrowed superset.
+//! - **SMA windows** (bug-log #276, D9 criterion 5): for a tuple whose run
+//!   reads them (`LabTuple::sma` is `Some`), the windows the report's
+//!   `strategy:` `signal:` states, or the defaults when it states none. The
+//!   roots are walked at most once per selection (`LabTuple::selection`)
+//!   between two clears of the cache, and the windows filter that walk. So
+//!   the first SMA window edit after a run walks the roots (the run's
+//!   completion cleared the walk), and a later edit of that selection reads
+//!   no directory.
 //!
 //! Then the source tier: a report tagged with the tuple's `data_source:` beats
 //! an untagged legacy one, and a differently tagged one never matches.
@@ -141,7 +149,8 @@ impl LabEquitySeries {
     }
 }
 
-/// Cache key: exact `(strategy_slug, symbol, range, source)` tuple.
+/// Cache key: exact `(strategy_slug, symbol, range, source, sma)` tuple (`sma`,
+/// the SMA windows the run reads, since bug-log `#276`).
 ///
 /// `source` was added by the simple-strategies-realdata review (D1 — key
 /// Compare/EquityCache by data source): without it, Binance and
@@ -153,6 +162,11 @@ impl LabEquitySeries {
 /// NOT serialized — the Lab persistence schema (`version: 1`) stores
 /// `strategy`/`pair`/`range`/`data_source` as separate `LabState` fields,
 /// never this struct, so the added field is not a schema change.
+///
+/// `sma` (bug-log `#276`, ADR-0055 D10.10): the SMA windows the run reads,
+/// `None` for a strategy whose run reads none ([`SmaWindows::read_by`]), so
+/// an SMA edit neither hides nor re-keys such a run. Not serialized either:
+/// the windows are `Unsaved` `LabState` fields.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct LabTuple {
     pub strategy: SmolStr,
@@ -160,10 +174,17 @@ pub struct LabTuple {
     pub range: DateRange,
     /// Data source the run used (`Synthetic` / `YahooCache` / `BinanceCache`).
     pub source: LabDataSource,
+    /// The SMA windows the run reads (bug-log `#276`); `None` when it reads none.
+    pub sma: Option<SmaWindows>,
 }
 
 impl LabTuple {
-    /// Construct from the typed lab-state fields.
+    /// Construct from the typed lab-state fields. `sma` is the SMA windows the
+    /// run reads, stated by the caller (bug-log `#276`): production keys
+    /// through `LabState::tuple`, whose windows are `LabState::sma_windows`,
+    /// and a fixture writes them literally (`None` for a strategy whose run
+    /// reads none). There is no default, so no caller keys the default windows
+    /// by omission.
     #[must_use]
     pub fn new(
         strategy: &StrategyId,
@@ -171,6 +192,7 @@ impl LabTuple {
         symbol: &Symbol,
         range: DateRange,
         source: LabDataSource,
+        sma: Option<SmaWindows>,
     ) -> Self {
         let _ = venue; // Phase A universe is single-venue; key on symbol only.
         Self {
@@ -178,7 +200,102 @@ impl LabTuple {
             symbol: SmolStr::new(symbol.0.as_str()),
             range,
             source,
+            sma,
         }
+    }
+
+    /// The tuple's selection (bug-log `#276`, ADR-0055 D10.10): its strategy,
+    /// symbol, range and source, with no SMA windows. The destructure is
+    /// exhaustive, so a new field must be sorted into the selection or out of
+    /// it. The delta badge pairs two runs of one selection
+    /// ([`LabTuple::same_selection`]), a run that completes under other windows
+    /// of the selection on screen still dispatches its fills
+    /// (`lab::run_mirror`), and [`EquityCache`] walks the report roots once per
+    /// selection.
+    #[must_use]
+    pub fn selection(&self) -> Self {
+        let Self {
+            strategy,
+            symbol,
+            range,
+            source,
+            sma: _,
+        } = self;
+        Self {
+            strategy: strategy.clone(),
+            symbol: symbol.clone(),
+            range: range.clone(),
+            source: *source,
+            sma: None,
+        }
+    }
+
+    /// Whether `other` is of this tuple's selection ([`LabTuple::selection`]):
+    /// the same strategy, symbol, range and source, whatever SMA windows either
+    /// ran. So an SMA A/B (lab-polish-round-2 R2's purpose) is a pair for the
+    /// delta badge.
+    #[must_use]
+    pub fn same_selection(&self, other: &Self) -> bool {
+        self.selection() == other.selection()
+    }
+}
+
+/// The SMA windows a Lab run of the engine's SMA arm reads (bug-log `#276`,
+/// ADR-0055 D10.10): part of the run's [`LabTuple`], so a run is drawn only
+/// under the windows it ran, and part of the report match (D9 criterion 5).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct SmaWindows {
+    /// The fast window, in bars.
+    pub fast: usize,
+    /// The slow window, in bars.
+    pub slow: usize,
+}
+
+impl SmaWindows {
+    /// What a run with no window committed runs: the engine's defaults
+    /// (`scenarios::sma_composed_run`, `unwrap_or(20)` / `unwrap_or(50)`), and
+    /// what every report whose `signal:` states no windows ran.
+    pub const DEFAULT: Self = Self { fast: 20, slow: 50 };
+
+    /// Whether a run of `strategy` reads the SMA windows: the engine's SMA
+    /// dispatch arm, every alias of which the engine writes under the `v0.sma`
+    /// dir (`backtest::engine::strategy_dir_slug`). `lab_run_mirror_keying.rs`
+    /// W8 pins that arm's alias list to the dir's and the arm as the windows'
+    /// only reader in the engine. It is also true of the dir slug
+    /// `v0-paper-sma` itself, which `strategy_dir_slug` returns unchanged
+    /// (`other => other`); no arm dispatches that id and the Lab never selects
+    /// it.
+    #[must_use]
+    pub fn read_by(strategy: &str) -> bool {
+        backtest::engine::strategy_dir_slug(strategy)
+            == backtest::engine::strategy_dir_slug("v0.sma")
+    }
+
+    /// The windows a run of `strategy` reads with the committed lengths `fast`
+    /// and `slow` (`None`: none committed, the default): `None` when its run
+    /// reads none.
+    #[must_use]
+    pub fn keyed(strategy: &str, fast: Option<usize>, slow: Option<usize>) -> Option<Self> {
+        Self::read_by(strategy).then_some(Self {
+            fast: fast.unwrap_or(Self::DEFAULT.fast),
+            slow: slow.unwrap_or(Self::DEFAULT.slow),
+        })
+    }
+
+    /// The windows a report's `strategy:` `signal:` states, in the one format
+    /// the engine writes (`sma_crossover(fast=F, slow=S)`,
+    /// `scenarios::sma_composed_run`); `None` for any other text.
+    #[must_use]
+    pub fn from_signal(signal: &str) -> Option<Self> {
+        let inner = signal
+            .trim()
+            .strip_prefix("sma_crossover(fast=")?
+            .strip_suffix(')')?;
+        let (fast, slow) = inner.split_once(", slow=")?;
+        Some(Self {
+            fast: fast.parse().ok()?,
+            slow: slow.parse().ok()?,
+        })
     }
 }
 
@@ -211,12 +328,21 @@ pub enum EquityLoadError {
 /// Per-session in-memory cache for loaded equity series (Design § 4.3).
 ///
 /// Caches each tuple's outcome: a hit (the series) or a miss (the error), so
-/// a tuple that resolves nothing costs one walk, not one per view. Emptied
-/// whole by [`EquityCache::clear`], which `state::update` calls on every
-/// `Message::LabRunCompleted` (bug-log #208).
+/// a tuple that resolves nothing costs one walk, not one per view. And, since
+/// bug-log #276 (ADR-0055 D10.10), each selection's walk of the report roots
+/// ([`LabTuple::selection`]): an SMA window edit is a new tuple of the same
+/// selection, so it filters the reports that selection's walk read, where a
+/// strategy, pair, range or source click walks once. Emptied whole by
+/// [`EquityCache::clear`], which `state::update` calls on every
+/// `Message::LabRunCompleted` (bug-log #208), so the roots are walked at most
+/// once per selection between two clears: the first window edit after a run
+/// walks them, synchronously in `view`, and a later edit of that selection
+/// walks none. Either reads the report it picks, and the next candidates of
+/// its source tier when that one does not read ([`resolve_walk`]).
 #[derive(Debug, Default, Clone)]
 pub struct EquityCache {
     by_tuple: HashMap<LabTuple, Result<Arc<LabEquitySeries>, EquityLoadError>>,
+    walks: HashMap<LabTuple, Walk>,
 }
 
 impl EquityCache {
@@ -293,14 +419,22 @@ impl EquityCache {
         if let Some(cached) = self.by_tuple.get(tuple) {
             return cached.clone();
         }
-        let resolved = resolve_roots(tuple, roots).map(Arc::new);
+        // bug-log #276: one walk per selection until `clear()`; the tuple's SMA
+        // windows filter it.
+        let walk = self
+            .walks
+            .entry(tuple.selection())
+            .or_insert_with_key(|selection| walk_roots(selection, roots));
+        let resolved = resolve_walk(tuple, walk).map(Arc::new);
         self.by_tuple.insert(tuple.clone(), resolved.clone());
         resolved
     }
 
-    /// Drop every cached outcome, hits and misses (bug-log #208).
+    /// Drop every cached outcome, hits and misses (bug-log #208), and every
+    /// selection's walk (bug-log #276).
     pub fn clear(&mut self) {
         self.by_tuple.clear();
+        self.walks.clear();
     }
 }
 
@@ -436,6 +570,9 @@ struct ReportMeta {
     /// tolerant frontmatter reader, which also takes the engine's unindented
     /// `id:` line. `None` when the report has none: it then answers no tuple.
     strategy_id: Option<String>,
+    /// The SMA windows the `strategy:` block's `signal:` states (bug-log
+    /// `#276`), [`SmaWindows::from_signal`]; `None` when it states none.
+    sma_windows: Option<SmaWindows>,
     /// The `data_source:` frontmatter value ("synthetic" / "yahoo…" /
     /// "binance"), written by every engine report since commit 93845af.
     /// `None` for legacy (pre-June) reports without the field — treated as
@@ -513,9 +650,16 @@ fn parse_report_meta(content: &str) -> Option<ReportMeta> {
         .find_map(|l| l.strip_prefix("data_source: "))
         .map(|s| s.trim().to_string());
 
-    // bug-log #212 — the strategy, through Compare's tolerant reader.
-    let strategy_id = crate::compare::cache::parse_frontmatter(content)
+    // bug-log #212 — the strategy, through Compare's tolerant reader; bug-log
+    // #276 — the SMA windows its `signal:` states, through the same reader.
+    let frontmatter = crate::compare::cache::parse_frontmatter(content);
+    let strategy_id = frontmatter
+        .as_ref()
         .and_then(|fm| fm.get("strategy.id").map(ToString::to_string));
+    let sma_windows = frontmatter
+        .as_ref()
+        .and_then(|fm| fm.get("strategy.signal"))
+        .and_then(|signal| SmaWindows::from_signal(signal.as_str()));
 
     // bug-log #212 — the coin: the Summary's `| Symbol |` row, else the
     // `## Universe` list, else a ticker in the scenario name.
@@ -554,6 +698,7 @@ fn parse_report_meta(content: &str) -> Option<ReportMeta> {
 
     Some(ReportMeta {
         strategy_id,
+        sma_windows,
         data_source,
         coins,
         span,
@@ -687,9 +832,25 @@ fn parse_summary_value(body: &str, field: &str) -> Option<Decimal> {
     None
 }
 
+/// D9 criterion 5 (bug-log #276, ADR-0055 D10.10): a tuple whose run reads
+/// SMA windows answers only a report of those windows. A report whose
+/// `signal:` states none (`report`) ran the defaults. The engine has written
+/// the windowed `signal:` line since `5ac69f2a`, and a report from before it
+/// has no `id:` and answers no tuple; no run could set windows before
+/// `c1cddbe2`, so every run before it was 20/50; and
+/// `sma_composed_run::run_with_strategy`'s bare `signal:` is reached only by
+/// the DVOL arm, with `write_report=false`. A tuple of any other strategy is
+/// not checked. [`resolve_walk`] applies it to a selection's walk.
+fn sma_windows_match(tuple: &LabTuple, report: Option<SmaWindows>) -> bool {
+    tuple
+        .sma
+        .is_none_or(|windows| report.unwrap_or(SmaWindows::DEFAULT) == windows)
+}
+
 /// Whether a report answers `tuple` (ADR-0055 D9, bug-log #212): its
 /// strategy, its coin and its range must all fit. The source tier is
-/// [`load_equity`]'s.
+/// [`load_equity`]'s, and the SMA windows (criterion 5, bug-log #276)
+/// [`sma_windows_match`]'s.
 fn report_matches(meta: &ReportMeta, tuple: &LabTuple) -> MatchQuality {
     // Strategy: both sides through the engine's one writer-id map. A report
     // with no `id:`, or an id the map does not know, answers nothing.
@@ -877,6 +1038,8 @@ struct Candidate {
     fit: RangeFit,
     generated: Option<time::OffsetDateTime>,
     path: PathBuf,
+    /// The SMA windows the report states (bug-log #276), its [`ReportMeta`]'s.
+    sma_windows: Option<SmaWindows>,
 }
 
 impl Candidate {
@@ -889,7 +1052,9 @@ impl Candidate {
     }
 }
 
-/// Every matching report under `report_root` for `tuple`, in D8 walk order
+/// Every matching report under `report_root` for `tuple`, whatever SMA
+/// windows it ran (bug-log #276: [`resolve_walk`] applies the windows), in D8
+/// walk order
 /// (bug-log #209). A file whose name is already in `seen` (an earlier root or
 /// container held a report of that name) is skipped before it is read, and
 /// every name walked is added, matching or not: § D5's identical-filename
@@ -952,6 +1117,7 @@ fn matching_candidates(
             fit,
             generated: meta.generated,
             path: path.clone(),
+            sma_windows: meta.sma_windows,
         });
     }
 
@@ -983,6 +1149,9 @@ fn no_report_error(tuple: &LabTuple) -> EquityLoadError {
 /// untagged one. Inside the tier a broken exact report yields to a readable
 /// superset, drawn with its `narrowed_from` badge. [`load_equity`] is this
 /// over one root, [`EquityCache::get_or_load_roots`] this behind its cache.
+/// Since bug-log #276 it is [`walk_roots`] over the tuple's selection, then
+/// [`resolve_walk`] for its SMA windows: the two halves the cache keeps apart,
+/// so that a window edit of a selection whose walk is cached walks no root.
 ///
 /// # Errors
 ///
@@ -992,13 +1161,53 @@ fn no_report_error(tuple: &LabTuple) -> EquityLoadError {
 /// `NoReport` (none of its reports is eligible). Empty `roots` yields
 /// `NoReport`.
 fn resolve_roots(tuple: &LabTuple, roots: &[PathBuf]) -> Result<LabEquitySeries, EquityLoadError> {
-    let mut errs: Vec<Option<EquityLoadError>> = vec![None; roots.len()];
-    let mut cands: Vec<(usize, Candidate)> = Vec::new();
+    resolve_walk(tuple, &walk_roots(&tuple.selection(), roots))
+}
+
+/// One walk of a selection's reports over the roots (bug-log #276, ADR-0055
+/// D10.10): every report of every root that answers the selection, whatever
+/// SMA windows it ran, with the windows it states, in root order then D8 walk
+/// order; and each root's walk error.
+#[derive(Debug, Clone)]
+struct Walk {
+    cands: Vec<(usize, Candidate)>,
+    errs: Vec<Option<EquityLoadError>>,
+}
+
+/// Walk `roots` once for `selection` (bug-log #209's union walk). One filename
+/// set spans the walk and takes every name walked, matching or not, so the
+/// reports a walk reads do not depend on any SMA windows: filtering the walk
+/// by a tuple's windows ([`resolve_walk`]) is the walk with criterion 5.
+fn walk_roots(selection: &LabTuple, roots: &[PathBuf]) -> Walk {
+    let mut walk = Walk {
+        cands: Vec::new(),
+        errs: vec![None; roots.len()],
+    };
     let mut seen: HashSet<OsString> = HashSet::new();
     for (i, root) in roots.iter().enumerate() {
-        match matching_candidates(tuple, root, &mut seen) {
-            Ok(found) => cands.extend(found.into_iter().map(|c| (i, c))),
-            Err(e) => errs[i] = Some(e),
+        match matching_candidates(selection, root, &mut seen) {
+            Ok(found) => walk.cands.extend(found.into_iter().map(|c| (i, c))),
+            Err(e) => walk.errs[i] = Some(e),
+        }
+    }
+    walk
+}
+
+/// Pick `tuple`'s report from its selection's `walk` ([`resolve_roots`]'
+/// rules). Only the reports of the tuple's SMA windows take part (D9
+/// criterion 5, [`sma_windows_match`]); a root whose walk found reports of the
+/// selection but none of these windows records `NoReport`, as its walk for
+/// the tuple would have.
+fn resolve_walk(tuple: &LabTuple, walk: &Walk) -> Result<LabEquitySeries, EquityLoadError> {
+    let mut errs = walk.errs.clone();
+    let mut cands: Vec<&(usize, Candidate)> = walk
+        .cands
+        .iter()
+        .filter(|(_, c)| sma_windows_match(tuple, c.sma_windows))
+        .collect();
+    for (i, err) in errs.iter_mut().enumerate() {
+        if err.is_none() && !cands.iter().any(|(root, _)| *root == i) {
+            *err = Some(no_report_error(tuple));
         }
     }
     // Greatest key first; the sort is stable, so an equal key keeps root
@@ -1450,6 +1659,7 @@ id: sma_crossover
             symbol: SmolStr::new("XRPUSDT"),
             range: DateRange::Preset(Preset::H1_2024),
             source: LabDataSource::Synthetic,
+            sma: None,
         };
 
         let series = load_equity(&tuple, &spec).unwrap();
@@ -1485,6 +1695,7 @@ id: sma_crossover
             symbol: SmolStr::new("BTCUSDT"),
             range: DateRange::Preset(Preset::Last90d),
             source: LabDataSource::Synthetic,
+            sma: Some(SmaWindows { fast: 20, slow: 50 }),
         };
 
         let series = load_equity(&tuple, &spec).unwrap();
@@ -1509,6 +1720,7 @@ id: sma_crossover
             symbol: SmolStr::new("XRPUSDT"),
             range: DateRange::Preset(Preset::H1_2024),
             source: LabDataSource::Synthetic,
+            sma: None,
         };
 
         let mut cache = EquityCache::new();
@@ -1532,6 +1744,7 @@ id: sma_crossover
             symbol: SmolStr::new("XRPUSDT"),
             range: DateRange::Preset(Preset::H1_2024),
             source: LabDataSource::Synthetic,
+            sma: None,
         };
 
         let mut cache = EquityCache::new();
@@ -1566,6 +1779,7 @@ id: sma_crossover
             symbol: SmolStr::new("SOLUSDT"),
             range: DateRange::Preset(Preset::H2_2024),
             source: LabDataSource::Synthetic,
+            sma: None,
         };
 
         let result = load_equity(&tuple, &spec);
@@ -1648,6 +1862,7 @@ id: sma_crossover
             symbol: SmolStr::new("BTCUSDT"),
             range: DateRange::Preset(Preset::H1_2024),
             source,
+            sma: Some(SmaWindows { fast: 20, slow: 50 }),
         }
     }
 
@@ -1809,6 +2024,7 @@ id: sma_crossover
             symbol: SmolStr::new("XRPUSDT"),
             range: DateRange::Preset(Preset::H1_2024),
             source: LabDataSource::Synthetic,
+            sma: None,
         };
         // lab-runs first; a nonexistent spec/ second — the union still resolves.
         let roots = [lab_runs, PathBuf::from("/nonexistent/spec")];
@@ -2003,6 +2219,7 @@ id: sma_crossover
             symbol: SmolStr::new("XRPUSDT"),
             range: DateRange::Preset(Preset::H1_2024),
             source: LabDataSource::Synthetic,
+            sma: None,
         };
         let samples = vec![
             (0i64, Decimal::from(100_000)),
@@ -2037,12 +2254,14 @@ id: sma_crossover
             symbol: SmolStr::new("XRPUSDT"),
             range: DateRange::Preset(Preset::H1_2024),
             source: LabDataSource::Synthetic,
+            sma: None,
         };
         let mirror_tuple = LabTuple {
             strategy: SmolStr::new("v1.momentum"),
             symbol: SmolStr::new("BTCUSDT"), // different pair
             range: DateRange::Preset(Preset::H1_2024),
             source: LabDataSource::Synthetic,
+            sma: None,
         };
         let mirror = make_mirror(mirror_tuple, vec![(0, Decimal::from(100_000))]);
         let lab_state = lab_state_with_mirror(mirror);
@@ -2072,6 +2291,7 @@ id: sma_crossover
             symbol: SmolStr::new("XRPUSDT"),
             range: DateRange::Preset(Preset::H1_2024),
             source: LabDataSource::Synthetic,
+            sma: None,
         };
         let lab_state = crate::lab::state::LabState::default(); // no last_run_report
         let mut cache = EquityCache::new();
@@ -2120,6 +2340,7 @@ id: sma_crossover
             symbol: SmolStr::new("XRPUSDT"),
             range: DateRange::Preset(Preset::H1_2024),
             source: LabDataSource::Synthetic,
+            sma: None,
         };
         let lab_state = crate::lab::state::LabState::default();
         let mut cache = EquityCache::new();
@@ -2143,6 +2364,7 @@ id: sma_crossover
             symbol: SmolStr::new("XRPUSDT"),
             range: DateRange::Preset(Preset::H1_2024),
             source: LabDataSource::Synthetic,
+            sma: None,
         };
         // Mirror matches tuple but has empty samples.
         let mirror = make_mirror(tuple.clone(), vec![]);
@@ -2168,6 +2390,7 @@ id: sma_crossover
             symbol: SmolStr::new("XRPUSDT"),
             range: DateRange::Preset(Preset::H1_2024),
             source,
+            sma: None,
         }
     }
 
@@ -3608,6 +3831,7 @@ id: sma_crossover
             symbol: SmolStr::new(symbol),
             range: DateRange::Preset(Preset::H1_2024),
             source: LabDataSource::Synthetic,
+            sma: (strategy == "v0.sma").then_some(SmaWindows { fast: 20, slow: 50 }),
         }
     }
 
@@ -4177,6 +4401,372 @@ id: sma_crossover
             matches!(result, Err(EquityLoadError::NoReport { .. })),
             "the committed v1 momentum dir must be FOUND and its synthetic reports filtered \
              (NoReport), not ReportDirNotFound (#205); got {result:?}"
+        );
+    }
+
+    // ── bug-log #276: a run's SMA windows (ADR-0055 D9 criterion 5, D10.10) ──
+
+    use crate::test_support::lab_report_with_sma_signal;
+
+    /// `h1_tuple("v0.sma", "BTCUSDT")` with the SMA windows `fast`/`slow`.
+    fn h1_sma(fast: usize, slow: usize) -> LabTuple {
+        LabTuple {
+            sma: Some(SmaWindows { fast, slow }),
+            ..h1_tuple("v0.sma", "BTCUSDT")
+        }
+    }
+
+    /// An `H1_2024` synthetic `sma_crossover` report fixture of `coin`
+    /// (`BTCUSDT` or `ETHUSDT`) written at `generated`, whose curve starts at
+    /// `level`.
+    fn sma_h1_fixture<'a>(
+        scenario: &'a str,
+        coin: &'a str,
+        generated: &'a str,
+        level: i64,
+    ) -> LabReportFixture<'a> {
+        LabReportFixture {
+            strategy_id: Some("sma_crossover"),
+            scenario,
+            symbol_row: Some(coin),
+            universe: &[],
+            generated,
+            data_source: "synthetic",
+            level,
+            falling: false,
+        }
+    }
+
+    /// The first equity value of a cached outcome, or `None` for a miss.
+    fn cached_level(result: &Result<Arc<LabEquitySeries>, EquityLoadError>) -> Option<Decimal> {
+        result
+            .as_ref()
+            .ok()
+            .and_then(|s| s.samples.first())
+            .map(|(_, v)| *v)
+    }
+
+    /// The older BTCUSDT 20/50 report (100 000) and the newer 10/50 one
+    /// (200 000): (file name, `generated:`, level, windows).
+    const SMA_276_RUNS: [(&str, &str, i64, (usize, usize)); 2] = [
+        (
+            "backtest-20260601-120000000-btc-2024-h1-sma-cross.md",
+            "2026-06-01T12:00:00Z",
+            100_000,
+            (20, 50),
+        ),
+        (
+            "backtest-20260602-120000000-btc-2024-h1-sma-cross.md",
+            "2026-06-02T12:00:00Z",
+            200_000,
+            (10, 50),
+        ),
+    ];
+
+    /// Write `SMA_276_RUNS[i]` under `root/v0-paper-sma/reports`, asserting
+    /// (HARNESS) that it states its windows once.
+    fn write_sma_276(root: &std::path::Path, i: usize) {
+        let (name, generated, level, (fast, slow)) = SMA_276_RUNS[i];
+        let text = lab_report_with_sma_signal(
+            &sma_h1_fixture("btc-2024-h1-sma-cross", "BTCUSDT", generated, level),
+            fast,
+            slow,
+        );
+        assert_eq!(
+            text.matches(&format!(
+                "\nsignal: sma_crossover(fast={fast}, slow={slow})\n"
+            ))
+            .count(),
+            1,
+            "HARNESS: {name} states its windows once"
+        );
+        write_at(root, "v0-paper-sma/reports", name, &text);
+    }
+
+    /// U1 — `SmaWindows::from_signal` reads the one format the engine writes,
+    /// `sma_crossover(fast=F, slow=S)` (`scenarios::sma_composed_run`'s
+    /// `format!`, copied here), trimmed; any other text is `None`.
+    #[test]
+    fn from_signal_reads_only_the_engines_sma_format() {
+        let writer = format!("sma_crossover(fast={}, slow={})", 7, 31);
+        let rows: [(&str, Option<(usize, usize)>); 8] = [
+            ("sma_crossover(fast=10, slow=50)", Some((10, 50))),
+            (" sma_crossover(fast=5, slow=400) ", Some((5, 400))),
+            (writer.as_str(), Some((7, 31))),
+            ("sma_crossover", None),
+            ("sma_crossover(fast=10)", None),
+            ("sma_crossover(fast=10, slow=)", None),
+            ("sma_crossover(fast=x, slow=50)", None),
+            ("macd_trend(fast=12, slow=26, signal=9)", None),
+        ];
+        for (signal, want) in rows {
+            let want = want.map(|(fast, slow)| SmaWindows { fast, slow });
+            assert_eq!(SmaWindows::from_signal(signal), want, "{signal:?}");
+        }
+    }
+
+    /// U2 — bug-log #276, the entry's restart scenario (ADR-0055 D9 criterion
+    /// 5): one root holds an older 20/50 report and a newer 10/50 one, equal
+    /// in coin, range and source. The default windows resolve the older, 10/50
+    /// the newer, 30/50 neither (`NoReport`); one `EquityCache` gives the
+    /// default then 10/50 their own. Legacy: a report with no `signal:` ran the
+    /// defaults, so it answers the default windows and not 10/50. Control: a
+    /// tuple of a strategy that reads no windows (`v0.5.macd`, `sma: None`)
+    /// resolves its report whatever `signal:` it states.
+    #[test]
+    fn a_report_answers_only_the_sma_windows_it_ran() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("both");
+        write_sma_276(&root, 0);
+        write_sma_276(&root, 1);
+        let default = h1_tuple("v0.sma", "BTCUSDT");
+        assert_eq!(
+            first_level(&load_equity(&default, &root)),
+            Some(Decimal::from(100_000)),
+            "the default windows resolve the older 20/50 report"
+        );
+        assert_eq!(
+            first_level(&load_equity(&h1_sma(10, 50), &root)),
+            Some(Decimal::from(200_000)),
+            "10/50 resolves the newer 10/50 report"
+        );
+        let none = load_equity(&h1_sma(30, 50), &root);
+        assert!(
+            matches!(none, Err(EquityLoadError::NoReport { .. })),
+            "30/50: no report ran it, so NoReport; got {none:?}"
+        );
+        let mut cache = EquityCache::new();
+        assert_eq!(
+            cached_level(&cache.get_or_load(&default, &root)),
+            Some(Decimal::from(100_000)),
+            "the cache: the default windows first"
+        );
+        assert_eq!(
+            cached_level(&cache.get_or_load(&h1_sma(10, 50), &root)),
+            Some(Decimal::from(200_000)),
+            "the cache: then 10/50, its own report"
+        );
+
+        let legacy = tmp.path().join("legacy");
+        let text = lab_report(&sma_h1_fixture(
+            "btc-2024-h1-sma-cross",
+            "BTCUSDT",
+            "2026-06-01T12:00:00Z",
+            300_000,
+        ));
+        assert_eq!(
+            text.matches("\nsignal: ").count(),
+            0,
+            "HARNESS: the legacy report states no signal"
+        );
+        write_at(
+            &legacy,
+            "v0-paper-sma/reports",
+            "backtest-20260601-120000000-btc-2024-h1-sma-cross.md",
+            &text,
+        );
+        assert_eq!(
+            first_level(&load_equity(&default, &legacy)),
+            Some(Decimal::from(300_000)),
+            "a report with no signal ran the defaults"
+        );
+        let tuned = load_equity(&h1_sma(10, 50), &legacy);
+        assert!(
+            matches!(tuned, Err(EquityLoadError::NoReport { .. })),
+            "a report with no signal does not answer 10/50; got {tuned:?}"
+        );
+
+        let other = tmp.path().join("macd");
+        let text = lab_report_with_sma_signal(
+            &h1_fixture(
+                Some("btc_macd_trend"),
+                "btcusdt-2024-h1-macd-trend-synthetic",
+                Some("BTCUSDT"),
+                &[],
+                400_000,
+            ),
+            10,
+            50,
+        );
+        assert_eq!(
+            text.matches("\nsignal: sma_crossover(fast=10, slow=50)\n")
+                .count(),
+            1,
+            "HARNESS: the macd report states a 10/50 signal"
+        );
+        write_at(
+            &other,
+            "v05-composed-strategies/reports",
+            "backtest-20260601-120000000-btcusdt-2024-h1-macd-trend-synthetic.md",
+            &text,
+        );
+        let macd = h1_tuple("v0.5.macd", "BTCUSDT");
+        assert_eq!(macd.sma, None, "HARNESS: the macd tuple keys no windows");
+        assert_eq!(
+            first_level(&load_equity(&macd, &other)),
+            Some(Decimal::from(400_000)),
+            "a strategy that reads no windows is not checked"
+        );
+    }
+
+    /// U3 — `LabTuple::selection` / `same_selection`: the windows are outside
+    /// the selection, every other field inside it.
+    #[test]
+    fn same_selection_ignores_the_windows_and_nothing_else() {
+        let base = h1_tuple("v0.sma", "BTCUSDT");
+        let tuned = h1_sma(10, 50);
+        assert!(
+            base.same_selection(&tuned) && base != tuned,
+            "the windows: one selection, two tuples"
+        );
+        assert_eq!(base.selection().sma, None);
+        assert_eq!(base.selection(), tuned.selection());
+        let others: [(&str, LabTuple); 4] = [
+            (
+                "strategy",
+                LabTuple {
+                    strategy: SmolStr::new("sma_crossover"),
+                    ..base.clone()
+                },
+            ),
+            ("symbol", h1_tuple("v0.sma", "ETHUSDT")),
+            (
+                "range",
+                LabTuple {
+                    range: DateRange::Preset(Preset::H2_2024),
+                    ..base.clone()
+                },
+            ),
+            (
+                "source",
+                LabTuple {
+                    source: LabDataSource::BinanceCache,
+                    ..base.clone()
+                },
+            ),
+        ];
+        for (field, other) in others {
+            assert!(!base.same_selection(&other), "{field}: another selection");
+        }
+    }
+
+    /// A U4 `keyed` row: (strategy, committed fast, committed slow, the windows
+    /// its run reads).
+    type KeyedRow<'a> = (
+        &'a str,
+        Option<usize>,
+        Option<usize>,
+        Option<(usize, usize)>,
+    );
+
+    /// U4 — `SmaWindows::read_by` is the engine's SMA arm (its five aliases)
+    /// and no Lab chip or other strategy checked here (it is also true of the
+    /// dir slug `v0-paper-sma`, which no arm dispatches); `keyed` resolves the committed lengths to the
+    /// windows the run reads, the defaults 20/50 (`sma_composed_run`'s
+    /// `unwrap_or`) where none is committed, and `None` for a strategy that
+    /// reads none.
+    #[test]
+    fn read_by_is_the_engines_sma_arm_and_keyed_resolves_the_defaults() {
+        for alias in [
+            "v0.sma",
+            "sma_cross",
+            "sma_crossover",
+            "sma_cross_h1",
+            "v0.sma_cross_ls",
+        ] {
+            assert!(SmaWindows::read_by(alias), "{alias} reads the windows");
+        }
+        for (chip, _) in crate::lab::defaults::LAB_SEED_STRATEGIES {
+            assert_eq!(SmaWindows::read_by(chip), chip == "v0.sma", "{chip}");
+        }
+        for other in ["pairs_mr_h1", "top10_momentum_h1", "nope"] {
+            assert!(!SmaWindows::read_by(other), "{other} reads no windows");
+        }
+        assert_eq!(SmaWindows::DEFAULT, SmaWindows { fast: 20, slow: 50 });
+        let rows: [KeyedRow<'_>; 4] = [
+            ("v0.sma", None, None, Some((20, 50))),
+            ("v0.sma", Some(10), None, Some((10, 50))),
+            ("v0.sma", None, Some(400), Some((20, 400))),
+            ("v1.momentum", Some(10), Some(400), None),
+        ];
+        for (strategy, fast, slow, want) in rows {
+            let want = want.map(|(fast, slow)| SmaWindows { fast, slow });
+            assert_eq!(
+                SmaWindows::keyed(strategy, fast, slow),
+                want,
+                "{strategy} {fast:?}/{slow:?}"
+            );
+        }
+    }
+
+    /// U5 — bug-log #276 (the review's C5): `EquityCache` walks the roots once
+    /// per selection, and a window edit filters that walk. (1) The root holds
+    /// the 20/50 report; the default windows resolve it. (2) The 10/50 report
+    /// is written. (3) The same cache answers 10/50 `NoReport`: the
+    /// selection's walk predates the file. (4) It still answers the default.
+    /// (5) A fresh cache resolves both. (6) After `clear()` the first cache
+    /// resolves 10/50. (7) An ETHUSDT report written after that resolves on
+    /// the same cache: a new selection walks.
+    #[test]
+    fn the_report_walk_is_shared_per_selection() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("lab-runs");
+        let default = h1_tuple("v0.sma", "BTCUSDT");
+        let tuned = h1_sma(10, 50);
+        write_sma_276(&root, 0);
+        let mut cache = EquityCache::new();
+        assert_eq!(
+            cached_level(&cache.get_or_load(&default, &root)),
+            Some(Decimal::from(100_000)),
+            "(1) the default windows resolve the 20/50 report"
+        );
+        write_sma_276(&root, 1);
+        let stale = cache.get_or_load(&tuned, &root);
+        assert!(
+            matches!(stale, Err(EquityLoadError::NoReport { .. })),
+            "(3) the selection's walk predates the 10/50 report; got {stale:?}"
+        );
+        assert_eq!(
+            cached_level(&cache.get_or_load(&default, &root)),
+            Some(Decimal::from(100_000)),
+            "(4) the default windows still resolve the 20/50 report"
+        );
+        let mut fresh = EquityCache::new();
+        assert_eq!(
+            cached_level(&fresh.get_or_load(&tuned, &root)),
+            Some(Decimal::from(200_000)),
+            "(5) a fresh cache resolves 10/50"
+        );
+        assert_eq!(
+            cached_level(&fresh.get_or_load(&default, &root)),
+            Some(Decimal::from(100_000)),
+            "(5) and the default windows"
+        );
+        cache.clear();
+        assert_eq!(
+            cached_level(&cache.get_or_load(&tuned, &root)),
+            Some(Decimal::from(200_000)),
+            "(6) after clear() the first cache resolves 10/50"
+        );
+        write_at(
+            &root,
+            "v0-paper-sma/reports",
+            "backtest-20260603-120000000-eth-2024-h1-sma-cross.md",
+            &lab_report_with_sma_signal(
+                &sma_h1_fixture(
+                    "eth-2024-h1-sma-cross",
+                    "ETHUSDT",
+                    "2026-06-03T12:00:00Z",
+                    300_000,
+                ),
+                20,
+                50,
+            ),
+        );
+        assert_eq!(
+            cached_level(&cache.get_or_load(&h1_tuple("v0.sma", "ETHUSDT"), &root)),
+            Some(Decimal::from(300_000)),
+            "(7) a new selection walks the root again"
         );
     }
 }

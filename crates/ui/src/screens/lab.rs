@@ -389,16 +389,19 @@ pub fn view(model: &Cockpit, mode: ThemeMode) -> crate::Element<'_> {
     );
 
     // lab-polish-round-2 R2 — SMA param editor (fast / slow window length).
-    // Only visible when the active strategy is `v0.sma`. Two text inputs
-    // dispatch `LabSetSmaFast(s)` / `LabSetSmaSlow(s)` which parse to
-    // Option<usize> via parse_sma_window in state.rs. `None` → defaults
-    // (20, 50) hardcoded in sma_composed_run.rs.
-    let active_is_v0_sma = model
+    // Visible when the active strategy's run reads the windows (bug-log #276:
+    // every alias of the engine's SMA arm, `SmaWindows::read_by`; it was
+    // `v0.sma` only, which hid the windows a Compare press on `sma_crossover`
+    // or an Inspect on `v0.sma_cross_ls` still ran). Two text inputs dispatch
+    // `LabSetSmaFast(s)` / `LabSetSmaSlow(s)`, which commit through
+    // `sma_window_after` in state.rs (only an empty field resets to the
+    // (20, 50) default hardcoded in sma_composed_run.rs).
+    let active_reads_sma_windows = model
         .lab_state
         .strategy
         .as_ref()
-        .is_some_and(|s| s.0.as_str() == "v0.sma");
-    let strategy_row: iced::Element<'_, _> = if active_is_v0_sma {
+        .is_some_and(|s| crate::lab::SmaWindows::read_by(&s.0));
+    let strategy_row: iced::Element<'_, _> = if active_reads_sma_windows {
         let fast_input =
             iced::widget::text_input("fast (default 20)", &model.lab_state.sma_fast_input)
                 .on_input(Message::LabSetSmaFast)
@@ -485,13 +488,14 @@ pub fn view(model: &Cockpit, mode: ThemeMode) -> crate::Element<'_> {
     // to the tuple the last run was requested for (bug-log #274): one definition, `run_state`.
     let run_state = run_state(model);
     // T-D-N13: show delta badge when both last + prev reports are present
-    // and share the same tuple (same (strategy, pair, range) selection),
-    // and the last is the run on screen (bug-log `#246`).
+    // and share the same selection (strategy, pair, range, source; bug-log
+    // `#276`: whatever SMA windows each ran, so an SMA A/B is a pair), and the
+    // last is the run on screen (bug-log `#246`).
     let delta_badge = if let (Some(last), Some(prev)) = (
         model.lab_state.last_run_on_screen(),
         model.lab_state.prev_run_report.as_ref(),
     ) {
-        if last.tuple == prev.tuple {
+        if last.tuple.same_selection(&prev.tuple) {
             Some(crate::widgets::run_delta_badge::view(last, prev, mode))
         } else {
             None

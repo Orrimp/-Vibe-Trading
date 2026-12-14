@@ -61,5 +61,7 @@ pub mod training_log;
 pub mod training_subscription;
 pub mod universe;
 
-pub use equity_loader::{EquityCache, EquityLoadError, Fidelity, LabEquitySeries, LabTuple};
+pub use equity_loader::{
+    EquityCache, EquityLoadError, Fidelity, LabEquitySeries, LabTuple, SmaWindows,
+};
 pub use state::{COMPARE_SET_CAP, DateRange, LabState, Preset, StrategyFamily};

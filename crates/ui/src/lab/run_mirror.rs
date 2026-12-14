@@ -28,8 +28,10 @@ impl LabRunMirror {
     /// (lab-end-to-end-v2 T-AR-1), and the Lab draws the new one only while its tuple is on
     /// screen ([`LabState::last_run_on_screen`]). It returns `LabRunMarkersLoaded` (the fills
     /// and the result's [`LabRunId`]) for the caller to dispatch (T-D1.5) when the run has
-    /// fills and its tuple is on screen; the Lab draws those markers only while this result is
-    /// the one on screen (`Cockpit::chart_markers_on_screen`, bug-log `#275`).
+    /// fills and its selection is on screen (its tuple, whatever SMA windows: bug-log `#276`,
+    /// `LabTuple::same_selection`); the Lab draws those markers only while this result is the
+    /// one on screen (`Cockpit::chart_markers_on_screen`, bug-log `#275`), so a run completed
+    /// under other windows of its selection draws its fills when its windows come back.
     /// `LabRunCompleted(Err)` stores nothing (R2.3).
     /// Both completions release the tuple; a completion with none stores nothing. Every other
     /// message is ignored. `now` is called only when a result is stored.
@@ -64,15 +66,18 @@ impl LabRunMirror {
 }
 
 /// Store `summary` under `tuple` with a new [`LabRunId`] (prev ← last, last ← the new mirror);
-/// return its fills with that id as `LabRunMarkersLoaded` when it has some and `tuple` is on
-/// screen (bug-log `#275`).
+/// return its fills with that id as `LabRunMarkersLoaded` when it has some and `tuple`'s
+/// selection is on screen (bug-log `#275`; `#276`: an SMA window edit made while the run was in
+/// flight hides the result but does not lose its fills, which the run-id gate hides with it and
+/// shows again when the windows come back, the slot they replace being the one HEAD's
+/// four-field tuple replaced in the same sequence).
 fn store_result(
     lab: &mut LabState,
     summary: &RunSummary,
     tuple: LabTuple,
     generated_at: OffsetDateTime,
 ) -> Option<Message> {
-    let on_screen = lab.tuple().as_ref() == Some(&tuple);
+    let of_selection = lab.tuple().is_some_and(|t| t.same_selection(&tuple));
     let run_id = LabRunId::mint();
     let mirror = RunReportMirror {
         run_id,
@@ -85,7 +90,7 @@ fn store_result(
         position_curve: Arc::new(summary.position_curve.clone()),
     };
     lab.prev_run_report = lab.last_run_report.replace(mirror);
-    (on_screen && !summary.fills.is_empty()).then(|| Message::LabRunMarkersLoaded {
+    (of_selection && !summary.fills.is_empty()).then(|| Message::LabRunMarkersLoaded {
         run: run_id,
         fills: summary.fills.clone(),
     })

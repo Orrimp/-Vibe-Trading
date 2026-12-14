@@ -1801,11 +1801,13 @@ impl Cockpit {
     /// `chart_markers` when `Ready`, except a Lab run's fills (`chart_markers_run` holds the id
     /// of the result they came from) while the result on screen
     /// ([`LabState::last_run_on_screen`]) is not that one: none, another tuple's, or a later
-    /// run of the same tuple that sent no fills of its own (a re-run after a slow-SMA edit,
-    /// which no tuple field holds). Every tuple writer drops the result, so a strategy, pair,
-    /// range or source change takes the run's triangles, Buys/Sells figures and volume
-    /// histogram with its KPI strip, and the tuple coming back does not bring them back, as it
-    /// does not bring the KPIs. Untagged fills (the live ledger's, and a seed written while the
+    /// run of the same tuple that sent no fills of its own (a re-run after an SMA edit that
+    /// keeps the windows, bug-log `#276`). Every tuple writer but an SMA window edit drops the
+    /// result, so a strategy, pair, range or source change takes the run's triangles,
+    /// Buys/Sells figures and volume histogram with its KPI strip, and the tuple coming back
+    /// does not bring them back, as it does not bring the KPIs. An SMA window edit drops
+    /// nothing (ADR-0055 D10.10): it hides the result and its fills together, and the windows
+    /// coming back show both again. Untagged fills (the live ledger's, and a seed written while the
     /// tag is `None`) are drawn whatever run is on screen. `screens::lab::view` is the
     /// production reader.
     #[must_use]
@@ -2228,7 +2230,8 @@ pub enum Message {
     ChartMarkersLoaded(Result<Vec<FillView>, SmolStr>),
 
     /// A completed Lab run's fills, returned by `lab::run_mirror::LabRunMirror::observe` when
-    /// the run's tuple is on screen at its completion (ADR-0055 D10.4), with the id of the
+    /// the run's selection is on screen at its completion (its tuple, whatever SMA windows:
+    /// ADR-0055 D10.4 as amended by D10.10, bug-log `#276`), with the id of the
     /// result it stored (bug-log `#275`, ADR-0055 D10.9). Sets `chart_markers` to
     /// `Ready(fills)` and `chart_markers_run` to that id, so the Lab draws them only while that
     /// result is the one on screen ([`Cockpit::chart_markers_on_screen`]).
@@ -2392,8 +2395,9 @@ pub enum Message {
     /// `Cockpit::lab_state.data_source`.
     LabSelectDataSource(crate::lab::state::LabDataSource),
     /// Operator typed into the SMA fast-window input (lab-polish-round-2 R2).
-    /// String value lives in `sma_fast_input`; if it parses to `usize`,
-    /// `sma_fast_len = Some(parsed)`, else `sma_fast_len = None`.
+    /// String value lives in `sma_fast_input`; `sma_fast_len` becomes
+    /// `sma_window_after(s, sma_fast_len)` (bug-log `#276`): the window when
+    /// `s` parses, `None` when `s` is empty, and unchanged otherwise.
     LabSetSmaFast(String),
     /// Operator typed into the SMA slow-window input (lab-polish-round-2 R2).
     LabSetSmaSlow(String),
@@ -2845,13 +2849,27 @@ pub enum Message {
 /// Returns `Some(n)` only when `s` parses to a `usize` in `[2, 500]`.
 /// Below 2: degenerate (single bar). Above 500: silly for daily/hourly
 /// strategies and almost certainly an operator typo. Empty / non-numeric
-/// returns `None` → engine falls back to the compiled-in (20, 50) default.
+/// returns `None`; [`sma_window_after`] decides what that commits.
 fn parse_sma_window(s: &str) -> Option<usize> {
     let n: usize = s.trim().parse().ok()?;
     if (2..=500).contains(&n) {
         Some(n)
     } else {
         None
+    }
+}
+
+/// The committed SMA window an editor keystroke leaves (bug-log `#276`, ADR-0055 D10.10; the
+/// Custom range's draft rule, ADR-0105 D3): an empty field resets to `None` (the default), text
+/// that parses ([`parse_sma_window`]) commits its window, and any other text is a draft that
+/// keeps `committed`. So a keystroke on the way to a window ("1" before "10", "6" before "60")
+/// moves neither the run's key nor what Run runs, and an invalid window never re-keys the run
+/// to the defaults.
+fn sma_window_after(text: &str, committed: Option<usize>) -> Option<usize> {
+    if text.trim().is_empty() {
+        None
+    } else {
+        parse_sma_window(text).or(committed)
     }
 }
 
@@ -3739,13 +3757,18 @@ fn update_state_machine(model: &mut Cockpit, msg: Message) {
         // Validation: parse to `usize`; only update the typed `sma_*_len`
         // when the parse succeeds + the value is in [2, 500]. Empty string
         // resets to `None` (= back to compiled-in 20/50 default).
+        // bug-log #276 (ADR-0055 D10.10): through `sma_window_after`, so other
+        // text keeps the committed window. The committed windows are part of
+        // `LabState::tuple()`, so an edit that changes them takes the run's
+        // result, outcome and fills off screen, and one back brings them back.
+        // Neither arm clears a mirror: a keystroke is no verdict on a run.
         Message::LabSetSmaFast(s) => {
             model.lab_state.sma_fast_input.clone_from(&s);
-            model.lab_state.sma_fast_len = parse_sma_window(&s);
+            model.lab_state.sma_fast_len = sma_window_after(&s, model.lab_state.sma_fast_len);
         }
         Message::LabSetSmaSlow(s) => {
             model.lab_state.sma_slow_input.clone_from(&s);
-            model.lab_state.sma_slow_len = parse_sma_window(&s);
+            model.lab_state.sma_slow_len = sma_window_after(&s, model.lab_state.sma_slow_len);
         }
         // Wave 2 (M2.5 / T-D-14) — run-inflight tracking.
         // Pure state: the binary side wires the Task::perform.
@@ -7435,6 +7458,8 @@ mod tests {
             symbol: SmolStr::new("BTCUSDT"),
             range: crate::lab::state::DateRange::Preset(crate::lab::state::Preset::H1_2024),
             source: crate::lab::state::LabDataSource::Synthetic,
+            sma: (strategy == "v0.sma")
+                .then_some(crate::lab::equity_loader::SmaWindows { fast: 20, slow: 50 }),
         }
     }
 
@@ -7815,5 +7840,30 @@ mod tests {
         );
         assert!(c.lab_state.custom_draft.is_none());
         assert_eq!(c.lab_state.range, custom_230("2024-01-15", "2024-02-01"));
+    }
+
+    /// U6 — bug-log #276 (ADR-0055 D10.10, ADR-0105 D3's draft rule):
+    /// `sma_window_after` resets on an empty field, commits a window that
+    /// parses (`parse_sma_window`: 2..=500), and keeps the committed window
+    /// for any other text, so a keystroke on the way to a window is a draft.
+    #[test]
+    fn an_sma_keystroke_commits_a_window_keeps_a_draft_and_resets_on_empty() {
+        let rows: [(&str, Option<usize>, Option<usize>); 8] = [
+            ("", Some(10), None),
+            ("  ", Some(10), None),
+            ("15", Some(10), Some(15)),
+            ("15", None, Some(15)),
+            ("1", Some(10), Some(10)),
+            ("abc", Some(10), Some(10)),
+            ("600", Some(10), Some(10)),
+            ("1", None, None),
+        ];
+        for (text, committed, want) in rows {
+            assert_eq!(
+                sma_window_after(text, committed),
+                want,
+                "{text:?} after {committed:?}"
+            );
+        }
     }
 }

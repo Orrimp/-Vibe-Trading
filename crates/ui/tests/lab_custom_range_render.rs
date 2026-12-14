@@ -132,7 +132,7 @@ use std::time::Duration;
 
 use smol_str::SmolStr;
 use trading_core::{StrategyId, Symbol, Venue};
-use ui::lab::equity_loader::LabTuple;
+use ui::lab::equity_loader::{LabTuple, SmaWindows};
 use ui::lab::state::{DateRange, LabDataSource};
 use ui::state::{Cockpit, Message, Screen, update};
 use ui::test_support::program_from_build;
@@ -211,6 +211,7 @@ fn with_last_run(mut c: Cockpit) -> Cockpit {
         &Symbol::new("BTCUSDT"),
         c.lab_state.range.clone(),
         c.lab_state.data_source,
+        Some(SmaWindows { fast: 20, slow: 50 }),
     );
     let (mut last, _) = ui::fixtures::fake_run_report_mirror_pair();
     last.tuple = tuple;

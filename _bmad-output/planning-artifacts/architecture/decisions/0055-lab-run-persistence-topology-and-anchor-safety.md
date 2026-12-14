@@ -448,6 +448,24 @@ report did not name, and let `Last30d`, `Last90d` and `Custom` accept every repo
    unchanged.
 4. **Source.** The tiers are unchanged: a report tagged with the tuple's `data_source:` beats an
    untagged legacy one; a differently tagged one never matches.
+5. **SMA windows.** *(Amended 2026-12-14, bug-log `#276`, D10.10.)* A tuple whose strategy reads SMA
+   windows (`LabTuple::sma` is `Some`; `SmaWindows::read_by`, the engine's SMA arm) answers only a
+   report whose `strategy:` `signal:` states those windows, in the one format the engine writes
+   (`sma_crossover(fast=F, slow=S)`). A report whose `signal:` states none ran the defaults
+   (20/50). The engine has written the windowed `signal:` line since `5ac69f2a` (2026-04-19; at
+   `b85f876a` the windows were only in the Notes text), and a report from before `5ac69f2a` has
+   no `id:`, so it answers no tuple (criterion 1). No run could set windows before `c1cddbe2`, so
+   every run before it was 20/50. `sma_composed_run::run_with_strategy`'s bare `signal:` is
+   reached only by the DVOL arm, which runs with `write_report=false`. All 34 committed SMA
+   reports state `fast=20, slow=50`, and none answers a Lab tuple, so this changes nothing they
+   draw. Criterion 5 filters a walk of the tuple's selection: `EquityCache` walks the roots at most
+   once per selection between two clears (every `LabRunCompleted`, `#208`), so an edit to windows
+   of a selection already walked walks no root. The first window edit after a run completes does
+   walk both roots, synchronously in `view`: the completion cleared the walk, and before `#276`
+   that edit moved no tuple and walked nothing. The edit then reads the report it picks, and the
+   next candidates of that report's source tier when it does not read. A keystroke that does not
+   commit moves no tuple, the `#230` property above, kept for the windows by the same draft rule.
+   A tuple of any other strategy is not checked.
 
 **What evidence/ still answers (REASONED from the corpus table in bug-log `#212`).** The Lab
 reaches only the 9 synthetic-tagged committed reports (the 18 `real (Binance Vision)` ones are
@@ -694,6 +712,7 @@ the chart's markers for any stored run.
   reads "once per message the binary's door admits": every message but a `LabRunRequested` while
   a Lab run is in flight, which `cockpit_live` drops as its `update`'s first statement, before
   `observe`. The call itself is still one unconditional statement before `update`.)*
+  *(2026-12-14, bug-log `#276`: the tuple also holds the SMA windows the run reads, D10.10.)*
 - **D10.2** `LabRunCompleted(Ok)` stores the result under that tuple, whatever is on screen, with
   prev ← last. `Err` stores nothing (R2.3). Both release the tuple, and a completion with no
   captured tuple stores nothing.
@@ -701,10 +720,14 @@ the chart's markers for any stored run.
   "Re-run", the badge's `last`, the bars and the position curve. The overlay's hot path compares
   against `LabState::tuple()`, the same definition.
 - **D10.4** The run's fills become the chart's markers only when its tuple is on screen at
-  completion.
+  completion. *(2026-12-14, bug-log `#276`: when its selection is on screen, that is its tuple
+  whatever SMA windows (`LabTuple::same_selection`); D10.9's run-id gate hides them until the
+  windows come back, D10.10.)*
 - **D10.5** After a completion under another tuple, the Lab draws the selection on screen exactly
   as it drew it before that completion: no KPIs (dashes), "Run", no badge, no stale bars, curve,
-  position or markers. A later run on that selection does not pair with it. Residuals: the run's
+  position or markers. A later run on that selection does not pair with it. *(2026-12-14, bug-log `#276`: a selection is
+  the strategy, pair, range and source; a run completed under other SMA windows of the selection
+  pairs with the next run of it, D10.10.)* Residuals: the run's
   outcome lines (an error with "Retry", a no-data note, "Cancelled — Run again") are not keyed
   (bug-log `#274`); the chart's markers are keyed to no tuple (`#275`); a run's SMA windows are
   not part of its tuple (`#276`). The in-flight frame and the cold path are unchanged by D10 and
@@ -713,6 +736,7 @@ the chart's markers for any stored run.
   the cold path is still unpinned.)* *(2026-12-14, bug-log `#274`: the first residual is closed by
   D10.8; the outcome lines are drawn only under their run's tuple.)* *(2026-12-14, bug-log `#275`:
   the second residual is closed by D10.9; a run's chart markers are drawn only with its result.)*
+  *(2026-12-14, bug-log `#276`: the third residual is closed by D10.10.)*
 - **One run at a time is a premise, not a guard.** `LabRunMirror` holds one tuple, and a second
   `LabRunRequested` before a completion overwrites it. The binary builds a run for every
   `LabRunRequested` with no in-flight check (the bake-off has one), and iced applies a whole batch
@@ -883,7 +907,9 @@ not live equally long, though; see the switch-back asymmetry below.
 - Switch-back asymmetry (accepted; the result's side is bug-log `#277`). Every tuple writer clears
   the result mirrors (T-D-N10): `LabSelectPair`, `LabSelectPrimaryStrategy`, `LabSelectRange`, a
   committing `LabCustomRangeEdited`, `LabSelectDataSource`, `open_strategy_in_lab`'s seed and
-  `open_lab_from_compare`. None of them touches `last_run_tuple`. So after a tuple change and back,
+  `open_lab_from_compare`. None of them touches `last_run_tuple`. *(2026-12-14, bug-log `#276`: an SMA
+  window edit changes the tuple but clears nothing, so after one and back both the result and the
+  outcome are drawn again, D10.10.)* So after a tuple change and back,
   the outcome is drawn again and the result is not. Take a run that completed, then a re-run of it
   that failed: before the change the Lab draws the error and "Retry" beside the earlier run's KPIs
   (`#336`). After the change and back it draws the error and "Retry" over a KPI strip of dashes,
@@ -893,11 +919,12 @@ not live equally long, though; see the switch-back asymmetry below.
   re-key `last_run_tuple`. In particular, if `#276` makes an SMA-window edit clear the mirrors
   instead of widening the tuple, it must clear or re-key `last_run_tuple` too. Otherwise an error
   of the old windows stays drawn under the new ones, with a "Retry" that runs the new windows. If
-  `#276` widens the tuple instead, D10.8 widens with it.
+  `#276` widens the tuple instead, D10.8 widens with it. *(2026-12-14: it does, D10.10.)*
 - Accepted residual: the tuple holds the committed range, not the Custom editor's draft
   (ADR-0105 D3). So a draft run's error (it names the bound as typed) stays drawn after the draft
   is resolved to the same committed range, and "Retry" then runs the committed range. That is the
-  `#276` family: run inputs outside the tuple.
+  `#276` family: run inputs outside the tuple. *(2026-12-14, bug-log `#276`: it stands for the
+  range; the SMA windows follow the same draft rule, D10.10.)*
 - It is pure state, so both binaries get it through `update` with no binary change. `LabRunMirror`
   and D10.1-D10.4 are unchanged.
 
@@ -944,7 +971,8 @@ screen. The tag names the run, not its tuple.
 - Why not the tuple: a tuple tag failed for a later run of the same tuple that sends no fills
   (the review round). A slow-SMA edit, which no `LabTuple` field holds (`#276`'s family), a
   rolling preset's re-run, a cache refresh, or a tuple away and back while the run is in flight
-  leaves the tuple as it was. The re-run's result is then on screen under the same tuple, and the
+  leaves the tuple as it was. *(2026-12-14, bug-log `#276`: an SMA edit that
+  changes the windows now changes the tuple, D10.10; the tag stays the run's id.)* The re-run's result is then on screen under the same tuple, and the
   earlier run's triangles, "(1 trades)" and volume bars were drawn beside its KPIs.
 - `ChartMarkersLoaded` (the live ledger's fetch, the fixtures reseed) clears the tag. Those fills
   belong to no run and are drawn whatever run is on screen, as is a seed written into the slot
@@ -957,7 +985,8 @@ screen. The tag names the run, not its tuple.
   `screens::lab::view` reads the markers only through it. The coin filter (D10.7), the Buys/Sells
   card and the volume histogram follow.
 - So the markers go and come with the KPIs (D10.5). A tuple writer hides them with the result.
-  The tuple coming back brings neither back. A Custom draft keystroke and a screen switch keep
+  The tuple coming back brings neither back. *(2026-12-14, bug-log `#276`: an SMA window edit
+  clears nothing, so the windows coming back bring both back, D10.10.)* A Custom draft keystroke and a screen switch keep
   both. Hidden markers stay in the slot until the next producer replaces them.
 - The markers follow the result, not the outcome (D10.8). After a tuple change and back, a
   failed run's error is drawn again (D10.8's switch-back asymmetry), while a completed run's
@@ -991,7 +1020,79 @@ screen. The tag names the run, not its tuple.
 The probes and their measured red sets are in bug-log `#275`. D1-D9 and D10.1-D10.8 are unchanged,
 apart from D10.5's note. Anchor-neutral, 119/119; no report, engine or session-schema change.
 
+## Amendment 2026-12-14 (bug-log `#276`: a Lab run's SMA windows are part of its tuple)
+
+**What it found.** `LabTuple` held the strategy, symbol, range and source. The SMA editor set
+`sma_fast_len`/`sma_slow_len`, which `runner::lab_run_config` sends to the run, and cleared
+nothing; a bad keystroke reset the window to the default. So after a run, an edit left its KPIs,
+curve, "Re-run" and fills drawn under windows they were not computed with. A mid-run edit let the
+result land under the new windows. D9 could not tell a tuned report from a default one, so after
+a restart the newest report drew under the default windows. And the editor was drawn for
+`v0.sma` only, while every alias of the engine's SMA arm runs the windows.
+
+**D10.10** *(bug-log `#276`)* A Lab run's SMA windows are part of its tuple.
+- `LabTuple::sma` holds the windows the run reads: `LabState::sma_windows()`, the committed
+  `sma_fast_len`/`sma_slow_len`, each `None` resolved to 20/50 (`SmaWindows::DEFAULT`). The
+  editor's text is never read. `LabTuple::new` takes the windows as an argument, with no default.
+- The windows commit by ADR-0105 D3's draft rule (`state::sma_window_after`): an empty field
+  resets to the default, text that parses commits, and any other text keeps the committed window.
+  So an intermediate keystroke moves neither the key nor what Run runs. Residual: the field can
+  show text that is not the window in force (`#345`).
+- `lab_run_config` sends those windows explicitly, so the run reads exactly what its key holds.
+  The engine's output is unchanged.
+- Only a run that reads the windows is keyed by them (`SmaWindows::read_by`: the engine's SMA
+  dispatch arm, every alias of which writes under the `v0.sma` dir). Any other strategy's tuple
+  holds `None`. The editor is drawn for exactly those strategies. `read_by` is also true of the
+  dir slug `v0-paper-sma` itself, which `strategy_dir_slug` returns unchanged (`other => other`);
+  no arm dispatches that id and the Lab never selects it.
+- D10.1-D10.3, D10.8 and D10.9 widen through `LabState::tuple()` with no code of their own. D10.4
+  dispatches a run's fills when its **selection** (`LabTuple::same_selection`: strategy, symbol,
+  range, source) is on screen at completion. A run completed under other windows of its selection
+  holds the slot under its id, hidden by D10.9's gate until its windows come back. That replaces
+  the slot as the four-field tuple did before in that sequence (`#338`'s shared slot, unchanged).
+- The SMA arms clear nothing. An edit that changes the windows takes the run's result, outcome
+  and fills off screen, and the windows coming back bring them back. A keystroke is no verdict on
+  a run, and the A/B the editor was built for survives.
+- The delta badge pairs two runs of one selection, whatever windows each ran, including a run
+  that completed while its windows were off screen (it was the run requested at that selection).
+- D9 gains criterion 5. `EquityCache` walks the roots at most once per selection between two
+  clears: the walk stays until the cache is cleared (every `LabRunCompleted`, `#208`), as a
+  tuple's cached outcome already did. So the first window edit after a run walks both roots (HEAD
+  walked nothing on that edit, which moved no tuple), and a later edit of that selection walks
+  none. Each edit reads the report it picks, and further candidates of its source tier when that
+  one does not read.
+- Residual, accepted: only the last run is a mirror. After an A/B, the first run's windows coming
+  back draw its curve from disk and no KPIs (`#277`).
+
+**Enforced by.**
+- `cargo test -p ui --test lab_run_mirror_keying` (both legs): S1-S8 at the event layer in the
+  binary's order; W8 (the engine arm that reads the windows is the one keyed); W9 (one definition
+  for the key and the run); W10 (the badge, the editor, the dispatch and the arms' draft rule);
+  F6 and M9.
+- `cargo test -p ui --test lab_run_mirror_render` (macOS, AD-10): L27-L33.
+- `cargo test -p ui --lib`: U1-U5 (`lab::equity_loader`) and U6 (`state`).
+- `cargo test -p ui --test lab_run_engine` (both legs): E1, the engine's writer and the reader
+  round-trip a tuned run.
+
+The probes and their measured red sets are in bug-log `#276`. D1-D8 and D10.1-D10.9 are unchanged
+apart from the notes above. Anchor-neutral, 119/119; no report, engine or session-schema change.
+
 ## Changelog
+
+- 2026-12-14 (orchestrator, bug-log `#276` fix): **D10.10, a Lab run's SMA windows are part of its
+  tuple.** `LabTuple::sma` holds the windows the run reads (`LabState::sma_windows`, the committed
+  lengths with the 20/50 defaults; `None` for a strategy whose run reads none, `SmaWindows::read_by`,
+  the engine's SMA arm), and `lab_run_config` sends the same windows. The SMA arms commit by the
+  draft rule (`sma_window_after`: only an empty field resets) and clear nothing, so an edit that
+  changes the windows hides the run's result, outcome and fills, and the windows coming back
+  bring them back. A mid-run edit stores the run under the windows it was requested with; its
+  fills are dispatched when its selection is on screen (D10.4 as amended) and hidden by D10.9's
+  gate until its windows come back. The delta badge pairs on the selection
+  (`LabTuple::same_selection`), the editor is drawn for every alias of the SMA arm, and D9 gains
+  criterion 5 (a report's `signal:` windows; none stated reads as the defaults) over at most one
+  walk of the roots per selection between clears. Pinned by `lab_run_mirror_keying.rs` S1-S8,
+  W8-W10 (46 → 57), `lab_run_mirror_render.rs` L27-L33 (27 → 34), `lab_run_engine.rs` E1 (2 → 3)
+  and the lib tests U1-U6. No ADR added. Anchor-neutral, 119/119.
 
 - 2026-12-14 (orchestrator, bug-log `#275` fix): **D10.9, a Lab run's chart markers are drawn only
   with its result.** `LabRunMirror::observe` returns a run's fills as `Message::LabRunMarkersLoaded`

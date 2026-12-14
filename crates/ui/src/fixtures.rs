@@ -1267,6 +1267,7 @@ pub fn fake_run_report_mirror_pair() -> (
         symbol: SmolStr::new("XRPUSDT"),
         range: DateRange::Preset(Preset::H1_2024),
         source: LabDataSource::Synthetic,
+        sma: None,
     };
 
     // Last run: +$3 200 P&L, 8% max DD, rising equity.

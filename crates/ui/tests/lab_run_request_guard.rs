@@ -282,7 +282,7 @@ use time::OffsetDateTime;
 use tokio::sync::broadcast::error::TryRecvError;
 use trading_core::{StrategyId, Symbol, Venue};
 use ui::compare::state::CachedCell;
-use ui::lab::equity_loader::LabTuple;
+use ui::lab::equity_loader::{LabTuple, SmaWindows};
 use ui::lab::run_activity::LabRunActivity;
 use ui::lab::run_mirror::LabRunMirror;
 use ui::lab::runner::{
@@ -338,6 +338,7 @@ fn t_a() -> LabTuple {
         &btc(),
         DateRange::Preset(Preset::H1_2024),
         LabDataSource::Synthetic,
+        Some(SmaWindows { fast: 20, slow: 50 }),
     )
 }
 
@@ -349,6 +350,7 @@ fn t_b() -> LabTuple {
         &eth(),
         DateRange::Preset(Preset::H1_2024),
         LabDataSource::Synthetic,
+        Some(SmaWindows { fast: 20, slow: 50 }),
     )
 }
 
@@ -361,6 +363,7 @@ fn t_c() -> LabTuple {
         &btc(),
         DateRange::Preset(Preset::Last90d),
         LabDataSource::Synthetic,
+        None,
     )
 }
 
