@@ -26,6 +26,9 @@ so that the gates, ledgers, and process infrastructure keep the repo honest with
 - Status mapping: `shipped` -> `done` (Phase-2 retro convention: shipped->done; retired/deprecated->retired; presenter/tester/dev-done->review; arch-done->ready-for-dev; candidate/draft/reserved->backlog; honest, never promoted).
 - CHANGELOG index: CHANGELOG § Tooling & process.
 - Provenance: `git log -- spec/v1/adr-registry-atomic-lint` (full narrative); reports under `evidence/v1/adr-registry-atomic-lint/reports/` where present (anchored report bodies are byte-immutable - ADR-0038 §D6).
+- 2026-12-14, bug-log `#335`: `--ci` implemented and R2.3 (silent success) superseded. The record is in
+  `_bmad-output/planning-artifacts/architecture/decisions/README.md` § Changelog (2026-12-14);
+  Q-ADR-WHEN's ruling is in `git show 79721ced^:spec/adr-registry-atomic-lint/feature.md` § Q-ADR-WHEN.
 
 ### References
 

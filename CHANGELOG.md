@@ -310,7 +310,7 @@ gate-strength defects.
 ## Tooling & process
 
 - **operator-ledger-schema-lint** — ledger chart-of-accounts schema lint.
-- **adr-registry-atomic-lint** — ADR-registry atomicity lint (sibling pre-commit guard).
+- **adr-registry-atomic-lint** — ADR-registry atomicity lint (sibling pre-commit guard; since bug-log `#335` also `--ci` in CI, per commit after its mark).
 - **queue-staleness-reconciliation** — backlog-queue staleness reconciliation pass.
 - **subscription-pipe-server-time-template** — server-time template closing the Wave-1 subscription-pipe carve-out.
 - **harness-relock-regeneration** — the 34 contaminated anchored θ-surfaces regenerated (74.4 min against a budgeted 10.3 h floor) and re-emitted **in place** under ADR-0038 § D6.b, because § D6.b forbids by name the new namespace the story's own AC cited. 156 cells re-priced and **312 verdicts re-derived against the frozen bands with 0 mismatches**: 20 cells FRAGILE→MARGINAL, none the other way, and `p95_maxdd` improved in **156 of 156** (median 85.53 % → 26.70 %; the superseded corpus carried cells at 100.00 %, a bug-log `#94` sizer artefact). **Thesis intact, and checked rather than assumed — 0 of 156 cells beat their own buy-and-hold control in either corpus.** Turnover measured to RISE, correcting ADR-0089. AC5 band re-examination: `p95_maxdd` went from tripping 149/156 cells to 0/156, and one cell is FRAGILE on `P(Sharpe>1)` by a single resampled path.

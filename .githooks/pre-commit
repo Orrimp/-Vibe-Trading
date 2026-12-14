@@ -108,7 +108,10 @@ fi
 # omission.
 #
 # Split by WHERE the invariant can still be saved, not by runtime:
-#   - here AND in ci.yml: the four sub-second gates, plus the secrets scan.
+#   - here AND in ci.yml: the four sub-second gates, plus the secrets scan. AD-18's
+#     self-test has not been sub-second since bug-log #335 (17.6-19.4 s idle, up to 43 s
+#     loaded; 49 cases over throwaway repositories); here it runs only when its script or
+#     this hook is staged.
 #     The secrets scan costs 2.95 s, which is the most expensive thing in this
 #     hook after `verify_anchors.sh` — and it belongs here anyway, because
 #     "No secrets in git" (AD-19) is unsaveable once a commit is pushed. A
@@ -125,13 +128,31 @@ fi
 # `--self-test` (it answers `--self-test` with "unknown flag"), so it is the one
 # gate below whose teeth are unmeasured. Its probe is its own task.
 
-# AD-18: an ADR without its Registry row, or a row without its ADR, is drift.
+# AD-18, the commit being made: an ADR without its Registry row, or a row without its ADR, is
+# drift; so is an ADR changed without README.md in the SAME commit (invariant (b), read off the
+# STAGED index). CI runs `--ci` instead, which reads (b), and (a) and (d) in each commit's own
+# tree, off every commit after the script's ENFORCED_FROM mark: a checkout's index equals HEAD
+# (bug-log #335).
 if command -v uv >/dev/null 2>&1; then
-  uv run --quiet "$root/scripts/adr_registry_check.py"
-  uv run --quiet "$root/scripts/adr_registry_check.py" --self-test
+  uv run --quiet "$root/scripts/adr_registry_check.py" --pre-commit
 else
-  python3 "$root/scripts/adr_registry_check.py"
-  python3 "$root/scripts/adr_registry_check.py" --self-test
+  python3 "$root/scripts/adr_registry_check.py" --pre-commit
+fi
+# Its self-test builds throwaway repositories: measured 17.6-19.4 s idle and up to 43 s on a
+# loaded machine, 49 cases (bug-log #335), against 0.01 s before. It protects the gate's CODE, so
+# it runs when this commit touches the script or this hook, and CI runs it on every push: the
+# split `#195` made below.
+# An assignment, not `| grep -q`: under pipefail a grep that exits first can fail the pipe
+# (SC2337), and a failing git then aborts the hook (set -e) rather than skip the self-test.
+adr_gate_staged=$(git diff --cached --name-only -- scripts/adr_registry_check.py .githooks/pre-commit)
+if [ -n "$adr_gate_staged" ]; then
+  if command -v uv >/dev/null 2>&1; then
+    uv run --quiet "$root/scripts/adr_registry_check.py" --self-test
+  else
+    python3 "$root/scripts/adr_registry_check.py" --self-test
+  fi
+else
+  echo "adr-registry self-test: not run (the gate and this hook are unchanged in this commit; CI runs it on every push)"
 fi
 
 # AD-19: no secrets in git. Unsaveable after a push, which is why it is here.

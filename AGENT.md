@@ -320,7 +320,7 @@ above — FAILED rows older than 7 days escalate).
 | `scripts/verify_anchors.sh` | Verify all **119** anchors in `evidence/anchors.toml` | every gate run (mandatory) |
 | `scripts/spec_lint.py` | Re-founded lint over `docs/` + `evidence/` + `_bmad-output/` (triad, dead links, orphan stories, anchors/trace); `--self-test` proves the rules | review seam, spec-auditor, orchestrator |
 | `scripts/hash_report.py` | Body-only SHA-256 of a YAML-front-mattered report | review seam, dev |
-| `scripts/adr_registry_check.py` | AD-18 atomicity lint over `planning-artifacts/architecture/decisions/` | architect seam, pre-commit |
+| `scripts/adr_registry_check.py` | AD-18 atomicity lint over `planning-artifacts/architecture/decisions/` | architect seam, pre-commit (`--pre-commit`), CI (`--ci`) |
 | `scripts/queue_staleness_check.py` | Backlog Queue rows vs board reality | orchestrator pre-flight |
 | `scripts/operator_ledger_check.py` | Operator-side pending-ledger schema + escalation | orchestrator pre-flight |
 | `scripts/spec_brief.py` | Generate a per-story curated brief for delegation prompts | orchestrator |
