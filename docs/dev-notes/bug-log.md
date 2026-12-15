@@ -18404,11 +18404,29 @@ Every claim below is tagged. **MEASURED** = read at HEAD `411ee499`; **REASONED*
 
 **Fix (proposed; its own change).** Once the session that holds `trace.toml` dirty has landed, append a dated note to the row's `title` or `tests`. It should name `--ci` (bug-log `#335`), the mark `cb41720c`, the per-commit (a) and (d), the `WAIVED_COMMITS` ledger and the 49-case self-test, and record that Q-ADR-WHEN's Option C, both modes, is now built. Do not change `state`. No test is needed; the next `spec_lint` run is the check.
 
+*(2026-12-15, bug-log `#341`: AD-18's self-test has 65 cases since `#341` (floor 65), so this entry's "49 cases" and "the 49-case self-test" are out of date as well. When the trace row is fixed, it should cite the count the script prints at that fix's HEAD ("`--self-test: PASS (… cases [floor …]`"), not a number copied from here. The row's "staged-diff semantics" (`:2545` at HEAD `dc47eed0`) held only for (b) until `#341`: the staged mode now reads all four invariants off the index, and `--ci` reads (a), (c) and (d) off HEAD's tree.)*
+
 ### `#341` — `scripts/adr_registry_check.py`'s staged mode, which the pre-commit hook runs, reads invariants (a), (c) and (d) off the working tree, not the index being committed: a new ADR whose Registry row is written to disk but left unstaged passes the hook, and the commit lands without the row
 
-**Status**: **`open`** 2026-12-14. Filed by the `#335` fix (its design's sibling 2). Measured on the `#335` fix tree (HEAD `411ee499` plus the fix) in a throwaway repository. Pre-existing: (a), (c) and (d) have read the working tree since the lint's v0.1.0 (2026-05-30). Anchor-impacting: **no**. Severity: low. Since `#335`, CI's `--ci` catches the landed commit, but only after the push; main is not amended, so the remedy is a `WAIVED_COMMITS` entry, not a fix.
+**Status**: **`fixed` 2026-12-15 — `f15a8cbf2f47`** (AD-18's gate reads the commit it judges. `scripts/adr_registry_check.py`'s staged mode, which the pre-commit hook runs as `--pre-commit`, now reads invariants (a), (c) and (d) off the index it is handed, as it already read (b), and `--ci` reads them off HEAD's tree. Neither mode reads the working tree. A Registry row written to disk and left unstaged is now a missing row, so the W2 shape is refused (rc `1`, `(a) registry-row-missing`) instead of passing with a row count the commit does not have. An unstaged draft ADR, status edit or row no longer fails a commit. A blob reads as the disk read gave it: UTF-8, with CRLF and a lone CR read as LF. (b) still compares the index with HEAD, so under `git commit --amend` it judges against the commit being replaced: `#349`, filed by the review round. Self-test 49 → 65 cases.)
 
-Every claim below is tagged. **MEASURED** = read or run; **REASONED** = inferred, not run.
+History:
+- **Filed** **`open`** 2026-12-14 by the `#335` fix (its design's sibling 2), measured on the `#335` fix tree (HEAD `411ee499` plus the fix). Pre-existing since the lint's v0.1.0 (2026-05-30); anchor-impacting: **no**; severity low as filed. The filing paragraphs are kept below as filed, from "The code" to "Fix (proposed; its own change)".
+- **Designed** 2026-12-14 at HEAD `dc47eed0` (`bug-designs/341.md`, session scratch), in two rounds. No cargo was run. A prototype was driven by its self-test, by probes declared before each run, by a red-first table in throwaway repositories, by git's own pre-commit invocation, and by CLI runs on a `--shared` clone.
+  - Two verifier lenses (correctness C1-C7, test quality Q1-Q10) returned 17 findings, all accepted (`## VERDICT sound=true`). The largest:
+    - A sparse index lists the decisions directory as one tree entry, so the index read must expand it (C1).
+    - `_classify` counted a gitlink named like an ADR for (b) (C6), and config could hide a gitlink from every listing (Q8). One file rule now serves every read, and every listing is told to show every submodule.
+    - The 40-link limit, the `cat-file` type check and the outside-the-directory rule were unpinned (Q4, Q5, Q9), and the real hook had not been driven through `git commit -a` or a merge conclusion (Q7).
+  - The orchestrator folded the proposed sibling `#350` into this fix: `--ci` read (a), (c) and (d) off the working tree too (§ The `#350` fold). It deleted the disk readers, so round 1's proposed `#348`, the traceback a non-UTF-8 byte on disk caused, is fixed here and not filed (§ The non-UTF-8 traceback). The one remaining sibling was renumbered to `#348`.
+  - Round 2's own finding R1: with the hiding config in every c33 row, the config, not the file rule, kept a gitlink out of (b). The (b) reads now pass `--ignore-submodules=none` too, and c33 was split into c33 (no config) and c33b (the hiding config). Final design run: 45 probes, 45 as declared.
+- **Fixed** 2026-12-14/15 on HEAD `dc47eed0`, the design's own base, so nothing needed reconciling: `git show HEAD:scripts/adr_registry_check.py` was byte-equal to the file the prototype was built from. The design was applied as written, plus one change for the self-test's run time (§ Deviations).
+- **Reviewed** 2026-12-15 by the orchestrator: no blocker; one should-fix (R1, (b) under `--amend`, filed as `#349`), five nits (R2-R6), and a test gap the orchestrator's own probe O1 found (c39). All were applied the same day, and the probes and gates were re-run (§ Review round).
+
+Every claim below is tagged.
+- **MEASURED** = read or grepped off the tree, or produced by a run in the fix session. The trees: the filing's (HEAD `411ee499` plus the `#335` fix); the design's prototype and the fix session's tree (HEAD `dc47eed0` plus the six files of the fix). Runs: macOS, Darwin 25.6.0, 14 cores, 2026-12-14 and 15; git 2.50.1 (Apple Git-155), python3 3.15.3, `/bin/bash` 3.2.57.
+- **REASONED** = inferred, not run.
+
+The filing's own tag line read: "Every claim below is tagged. **MEASURED** = read or run; **REASONED** = inferred, not run."
 
 **The code** (MEASURED, read on the `#335` fix tree).
 - `_run_pre_commit` takes the ADR files and the Registry ids from `_read_tree`, which globs the decisions directory and reads `README.md` from disk. Only invariant (b) comes from the index (`_staged_changes`, `git diff --cached`).
@@ -18423,6 +18441,230 @@ Every claim below is tagged. **MEASURED** = read or run; **REASONED** = inferred
 **Why it matters** (REASONED). The hook is the gate meant to stop an ADR without its row before the commit exists. A half-staged change passes it: `git add` of the ADR with an older README, or `git add -p` leaving the row's hunk out. Its PASS line then reports a row count the commit does not have. Before `#335` nothing caught the landed commit. Since then CI catches it after the push, when the only remedy is a waiver.
 
 **Fix (proposed; its own change).** In the staged mode, read the README and the numbered ADR files from the index (`git ls-files -s` plus `git cat-file --batch` on the blobs), not the disk. `--ci` keeps its working-tree read: in CI, tree and HEAD coincide. Pin it with a W2-shaped pair: a row on disk but not staged gives rc `1`, and the same row staged gives rc `0`. Add a probe that points the read back at the disk and turns the pair red. The self-test's c17 (the staged read follows the hook's `GIT_INDEX_FILE`) must cover the new reads too.
+
+**Step 0** (MEASURED at `dc47eed0`, before the first edit; logs in `bug-designs/341-drafts/final/gate-logs/step0/`).
+- HEAD `dc47eed0` = `origin/main`. `git diff HEAD` was empty for the six paths of the fix and for `docs/dev-notes/bug-log.md`, and the script was byte-equal to the design's copy of HEAD's.
+- Baselines on the real tree:
+  - `spec_lint.py`: PASS (0 violations).
+  - `ci_ceilings_check.py`: rc `0`.
+  - `bug_log_schema_check.py`: PASS, 159 entries gated, `#189`-`#347`, 99 commit citations, all landed.
+  - `verify_anchors.sh`: `ANCHORS PASS (119 / 119)`.
+- **The bug, red at HEAD** (`repro.sh` on HEAD's own script file; each state a throwaway repository built from `git archive dc47eed0` of the decisions directory; the staged mode):
+
+| state | what the index and the disk hold | HEAD rc |
+|---|---|---|
+| S0 | clean | `0` |
+| W1 | ADR-0107 and an `updated:` bump staged, no row anywhere | `1` |
+| W2 | W1, plus the row written to `README.md` on disk and not staged | **`0`** (the commit made from that index has 0 rows for 0107) |
+| W3 | (c): an `in-progress` status staged, `accepted` on disk | **`0`** |
+| W4 | (d): a row staged, its ADR on disk only (untracked) | **`0`** |
+| U1 | (a): an untracked draft ADR on disk, `other.txt` staged | **`1`** |
+| U2 | (c): an unstaged status edit, `other.txt` staged | **`1`** |
+| U3 | (d): an unstaged row with no ADR, `other.txt` staged | **`1`** |
+| U4 | (a): a draft ADR added with `git add -N` (intent to add) | **`1`** |
+| C1 | a consistent ADR-0107 and its row, both unstaged | `0`, counting 105 ADRs and 105 rows that the commit does not have |
+
+W2-W4 pass a commit that lands the drift. U1-U4 refuse a commit that has none.
+
+**Root cause** (MEASURED, read at HEAD `dc47eed0`).
+- `_run_pre_commit` took the ADR files and the Registry ids from `_read_tree`. That read `README.md` from disk, and `_discover_adr_files` globbed the decisions directory on disk. Only (b) came from the index (`_staged_changes`, `git diff --cached`).
+- `_run_ci` called the same `_read_tree` for its HEAD check, (a) (c) (d) at HEAD. In CI the checkout is HEAD, so the two agree; on a developer's machine `--ci` judged the working tree under a "(ci, …)" line. That is the `#350` fold.
+- The lint was written disk-first in its v0.1.0 (2026-05-30). (b), a rule about the staged diff, was the only invariant that needed the index, and the other three were never moved.
+
+**Fix (landed in `f15a8cbf2f47`).** The design (`bug-designs/341.md`, round 2), applied as written, plus one change for the self-test's run time (§ Deviations) and the review round's R1-R6 and c39 (§ Review round). `scripts/adr_registry_check.py`, +558 / -109:
+- **One view of the decisions directory, `_tree_view(repo_root, commit)`.**
+  - For the commit being made (`commit` None): `git diff --cached` against the empty tree, with `-c index.sparse=false` (a sparse index is read in full) and `--no-renames --ignore-submodules=none --raw --no-abbrev -z`. It runs in the environment the hook is handed, so `commit -a` and `commit <paths>` are judged on the index they commit. An intent-to-add entry is not listed, because the commit leaves it out. An unmerged entry is an exit 2.
+  - For `--ci`: HEAD's tree, through `git diff-tree -r` with the same options, in a scrubbed environment.
+  - The empty tree's id comes from `git hash-object -t tree --stdin`, so a SHA-256 repository works too (REASONED; every fixture is SHA-1).
+- **One read of the blobs.** One `git cat-file --batch` by object id. The header is checked: the id asked for, type `blob`, a size.
+- **One file rule, `_is_file_entry`,** for every read: not a tree, not a submodule; a symlink counts. `_classify`, which feeds (b), applies it to both sides of an entry and parses the `--raw` meta or raises. The (b) reads (`_staged_changes`, `_commit_changes`) also pass `--raw --no-abbrev --ignore-submodules=none`.
+- **One reader.** A symlink is followed inside the decisions directory as that commit holds it, up to 40 links (git's own limit: 40 resolve, 41 is "loop", MEASURED). A link that leaves the directory, dangles or loops is (c) "cannot read file". A blob that is not UTF-8 is (c) too, never a traceback. A blob's text has universal newlines (`_universal_newlines`: CRLF and a lone CR read as LF), as HEAD's `Path.read_text` gave it, so a CRLF ADR's frontmatter still parses (the review's R3).
+- **The README's absence is an exit 2 that says where:** `README.md not found in the index (the commit being made has none)`, or `… at HEAD <sha12> (that commit has none)`. A README that cannot be read gives `cannot read README in the index: …` or `… at HEAD <sha12>: …`.
+- **A staged failure says what it read:** "read off the index, the commit being made: a change on disk that is not staged is not in it (bug-log #341)". It is not printed on a PASS.
+- **`--ci` reads HEAD's tree** through the same view. `_read_tree` and `_discover_adr_files`, the disk readers, are deleted, and so are `ADR_DIR` and `README_PATH`, which nothing read (R2).
+- **(b) is unchanged:** the staged diff, the index against HEAD. The docstring, the `--pre-commit` help and the docs now say that under `git commit --amend` HEAD is the commit being replaced, so (b) judges the change against it (R1, `#349`).
+- **The self-test**, 49 → 65 cases, floor 65 (§ Pins). It now puts git's exec-path first on PATH (§ Deviations).
+
+The docs (each edit exact-once against HEAD's file):
+- `.githooks/pre-commit`: the AD-18 comment says all four invariants are read off the index the hook is handed, (a) (c) (d) judge the commit being made, and (b) compares the index with HEAD, so under `--amend` it judges against the commit being replaced (`#349`). The two self-test timing comments carry the fix session's numbers.
+- `ci.yml`: the AD-18 step's cost comment, the `#341` share marked as estimated.
+- `architecture.md`: AD-18's "Enforced by" says what each mode reads, (b) under `--amend` included.
+- The decisions README: `updated:` chains its prior marker, and § Changelog gains a bullet. No numbered ADR changes, so 0107 stays free.
+- `AGENT.md`: the manual gate runs after staging, or, for a draft, on a scratch copy of the index that leaves `.git/index` untouched (R6; the recipe verified, § Review round).
+
+**Operator-visible change** (MEASURED below, § Red first).
+- A commit whose index lacks an ADR's row, a row's ADR, or an enum status is refused even when the disk has it, and the refusal says it read the index.
+- Work on disk that is not staged (a draft ADR, a status edit, a row) no longer refuses an unrelated commit.
+- The PASS line counts the commit's ADRs and rows, not the disk's.
+- `git commit -- <paths>` and `git commit -a` are judged on the index they commit. A merge concluded with its row unstaged is refused.
+- A local `--ci` judges HEAD, not the working tree. A non-UTF-8 byte on disk no longer crashes either mode. A CRLF ADR parses in both modes, as it did on disk.
+- The self-test takes 14-19 s alone on the dev box (14.4-19.0 s over every timed run of the 63- and 65-case suites), against 35.1-39.0 s for the design's prototype and 17.4-19.9 s at HEAD (§ Deviations).
+
+**Pins** (the self-test, 49 → 65 cases, floor 65 = 7 + 42 + 10 + 4 + 2: `_SelfTest`'s 7 and `#335`'s 42 `_ModeSelfTest` cases, round 1's c26-c35, round 2's c33b and c36-c38, the review round's c39 and c40; the floor is the count of `test_` methods). Each case is two-sided: a partner differs in the one dimension the case pins and expects the other outcome. Every expected count is derived from the fixture's own writes, never copied off a run (`#161`).
+- **Changed (10).** c02, c10a, c10d and c14 assert their PASS-line counts as literals (`n_files()`, a disk glob, is gone). c10b, c17, c18 and c30 set the environment through `mock.patch.dict`, which restores it, instead of `del`. c08d and c08g run both modes: the README missing or unreadable on disk only (rc `0`), in the index (staged rc `2`), and at HEAD (`--ci` rc `2`). c20 also hands `_classify` a `--name-status` pair, which raises.
+- **New (16).** c26-c29 are the disk-only drifts, the W2-W4 shapes, their repair and the PASS counts. c30 is the hook's `GIT_INDEX_FILE`. c31 is the symlink table: a target on disk only, a staged target, a loop, 40 and 41 links, and a target outside the directory. c32 is an unmerged README. c33 and c33b are the gitlink tables, without and with a hiding config. c34 is intent-to-add. c35 is the `cat-file` header: a missing object and a tree's id. c36 and c37 are `--ci` against drifts off HEAD and at HEAD. c38 is a sparse index. c39 is a status out of the enum committed after the mark: `--ci` gives rc `1`, `(c)` and nothing else, and after a later commit repairs it, rc `0` (the orchestrator's O1 gap: every earlier `--ci` HEAD case set the mark to HEAD). c40 is an ADR blob with CRLF line ends and one with a lone CR, each verified by `cat-file -s` to hold the bytes written: rc `0` in both modes with "2 ADR files, 2 Registry rows"; its partner adds a CRLF ADR-0003 with status `bogus`: rc `1` with one `(c)` row, "status: bogus", so the CRLF blob is parsed, not skipped.
+
+**Red first** (MEASURED 2026-12-15 on the applied script, a copy `cmp`-equal to the repository file, and on HEAD's script; re-run on the review round's script with the same results; logs in `gate-logs/runs/`, HEAD's repro in `gate-logs/step0/`).
+
+| run | HEAD | the fix |
+|---|---|---|
+| repro, W2 / W3 / W4 | `0` / `0` / `0` | **`1`** / **`1`** / **`1`**, each naming the invariant and printing "read off the index, the commit being made" |
+| repro, U1 / U2 / U3 / U4 | `1` / `1` / `1` / `1` | **`0`** / **`0`** / **`0`** / **`0`** |
+| repro, S0 / W1 / C1 | `0` / `1` / `0` | `0` / `1` / `0`; C1 counts 104 ADRs and 104 rows, the commit's |
+| git's own pre-commit invocation (`hookdrive.sh`): K1 plain commit, W2 | LANDED | **refused** (the hook handed `.git/index`) |
+| K2 `commit -- other.txt`, ADR-0107 and a bump staged, no row | refused | **LANDED** (handed `next-index-<pid>.lock`; no 0107 file in the commit, still staged after it) |
+| K3 `commit -a`, an untracked draft ADR-0108 | refused | **LANDED** (handed `index.lock`) |
+| K4 README partly staged: the bump, not the row | LANDED | **refused** |
+| K5 ADR, bump and row all staged | LANDED | LANDED, 1 row |
+| a merge conclusion (`mergedrive.sh`): K6a, the row from the side | LANDED | LANDED |
+| K6b, the row on disk only | LANDED, 0 rows | **refused**, the merge still pending |
+
+**The `#350` fold** (MEASURED on the clean `--shared` clone at `dc47eed0`, `gate-logs/runs/r5_measure.txt`). The filing said "`--ci` keeps its working-tree read: in CI, tree and HEAD coincide". That holds in CI. On a developer's machine `--ci` judged the disk under a "(ci, …)" line, so the orchestrator folded `--ci`'s read into this fix. An ADR-9999 on disk only, not staged and not committed: HEAD's `--ci` gave rc `1`, `(a) registry-row-missing`, and so did its staged mode; the fix gives rc `0` in both, with `--ci`'s stdout byte-identical to its run on the clean clone.
+
+**The non-UTF-8 traceback** (MEASURED, the same clone; round 1's proposed `#348`, fixed here and not filed). A `0xff` byte appended on disk only, to the README, then to ADR-0106: HEAD gave rc `1` with a `UnicodeDecodeError` traceback in both modes, for both files; the fix gives rc `0` in both modes. An index blob that is not UTF-8, with the disk copy clean: rc `1`, `(c) status-out-of-enum`, "cannot read file: … is not UTF-8 in the index".
+
+**Probes** (MEASURED 2026-12-15; declared in `bug-designs/341-drafts/final/PROBES_DECLARED.md` before each run; logs in `gate-logs/probes/`, round 3's in `gate-logs/probes4-r3/`).
+- **Method.** Each probe applies exact-once edits to a scratch copy of the applied script, `cmp`-equal to the repository file, which stayed byte-identical. It runs the copy's `--self-test` and compares the case ids that report `FAIL:`/`ERROR:` with the declared set; the exit code must agree. Four ran at once; Q23 and Q24 ran after, one at a time, under a hook-shaped environment (a victim repository's `GIT_INDEX_FILE` and `GITHUB_ACTIONS=true`).
+- **Result: 51 probes, 51 as declared, 510 s,** on the review round's script. They are the fix session's 46 (round 2's 45 and Q29; 46 of 46 as declared on the 63-case script, 530 s) and five new: O1, the orchestrator's, and Q30-Q33. Q11 and Q21's edits were re-pointed at the new reader line, their mutations unchanged. Q15 and Q24 gained c40, as declared.
+  - Q1 and Q27 put HEAD's defect back, the disk read inlined, one per mode. Q1 turns 12 cases red, Q27 four.
+  - Q29 removes the self-test speedup: rc `0`, 65 green, so the speedup changes no outcome. It took 41.9 s against 18.8-29.0 s for the others in the same pool.
+  - O1 reads `--ci`'s HEAD check at the mark: c39 and c40 red (0 of 63 before c39). Q30 (no newline translation) and Q31 (a lone CR kept) turn c40 red; with Q30, c40's ADRs give "no status: frontmatter". Q32 (the replacements swapped) and Q33 (R2's names restored) survive, as declared.
+  - Q14b, the hop limit removed, hangs on a symlink loop until the 300 s cap, as declared. Q19 renames c38 off `test_`: no case is red, and the run exits `1` on the floor alone ("ran 64").
+  - Q23, the control under the hook-shaped environment, is green and leaves the victim index byte-unchanged. Q24 removes the wrapper's `GIT_*` scrub under the same environment and turns 25 cases red.
+- **R2's static scan** (`gate-logs/scripts/undefined_globals.py`, `symtable`; MEASURED): no name a function reads as a global is undefined in the script (261 reads) or in the fix session's (256); a control copy whose function reads `README_PATH` gives 1, rc `1`.
+- **Reach.** 23 of the 26 changed or new cases are reddened by at least one probe. The other three are c02, c14 and c10b. This round's probes do not redden them, which is MEASURED. Their edits change only how a count is written (a literal for a disk glob: c02, c14) or how the environment is set (`mock.patch.dict` for `del`: c10b). Their subjects are `#335`'s: the `--ci` PASS line's counts (c02, c14) and the staged mode's refusal under `GITHUB_ACTIONS` (c10b). Its probes covered them (REASONED: those probes were not re-run here).
+
+| probe | mutation | declared | observed (rc) | wall |
+|---|---|---|---|---|
+| Q0 | control | - | - (rc 0) | 23.3 s |
+| Q1 | RED-FIRST (#341): the staged mode reads the working tree again (HEAD's subject, inlined) | c08d c08g c20 c26 c27 c29 c30 c31 c32 c34 c35 c38 | c08d c08g c20 c26 c27 c29 c30 c31 c32 c34 c35 c38 (rc 1) | 20.3 s |
+| Q27 | RED-FIRST (the fold): --ci's HEAD check reads the working tree again (HEAD's subject, inlined) | c08d c08g c36 c37 | c08d c08g c36 c37 (rc 1) | 20.2 s |
+| Q2 | README off the disk, the ADR files off the view | c08d c08g c26 c27 c29 c30 c36 c37 c38 | c08d c08g c26 c27 c29 c30 c36 c37 c38 (rc 1) | 22.9 s |
+| Q3 | the staged mode's (c) reads the disk (no reader passed) | c26 c27 c31 c38 | c26 c27 c31 c38 (rc 1) | 23.4 s |
+| Q3b | --ci's (c) reads the disk (no reader passed) | c36 c37 | c36 c37 (rc 1) | 23.5 s |
+| Q3c | --ci's HEAD check reads the index, not HEAD's tree | c08d c08g c18 c36 c37 | c08d c08g c18 c36 c37 (rc 1) | 24.2 s |
+| Q4 | the index reads scrub the hook's GIT_INDEX_FILE | c30 | c30 (rc 1) | 24.5 s |
+| Q4b | the commit view keeps a hook's GIT_DIR (ambient env) | c18 | c18 (rc 1) | 28.8 s |
+| Q5 | intent-to-add entries listed (the plumbing default) | c34 | c34 (rc 1) | 28.9 s |
+| Q6 | an unmerged entry read as present | c32 | c32 (rc 1) | 27.6 s |
+| Q7 | a symlink's own text read as the ADR (no following) | c21 c31 | c21 c31 (rc 1) | 27.6 s |
+| Q9 | the ONE file rule admits submodules | c33 c33b | c33 c33b (rc 1) | 28.2 s |
+| Q9b | _trees_at (--ci per commit) alone admits submodules | c33 c33b | c33 c33b (rc 1) | 28.3 s |
+| Q9c | the views' file set alone admits submodules | c33 c33b | c33 c33b (rc 1) | 27.8 s |
+| Q9d | the views' --ignore-submodules=none dropped (declared to SURVIVE: the rule leaves out what it lets in) | - | - (rc 0) | 27.5 s |
+| Q9e | Q9c and Q9d together (red on c33 only: under c33b's config the gitlink is hidden from the dropped rule) | c33 | c33 (rc 1) | 26.0 s |
+| Q9f | _classify's file rule dropped ((b) counts a gitlink) | c33 c33b | c33 c33b (rc 1) | 25.8 s |
+| Q9g | _classify reads only the new side (an ADR swapped for a gitlink is no change) | c33 c33b | c33 c33b (rc 1) | 25.8 s |
+| Q9h | the view asks cat-file for every entry's object, a gitlink's commit too | c33 c33b | c33 c33b (rc 1) | 25.3 s |
+| Q9i | the (b) reads' --ignore-submodules=none dropped (declared to SURVIVE: the rule leaves out what it lets in) | - | - (rc 0) | 24.7 s |
+| Q9j | Q9f and Q9i together (red on c33 only: under c33b's config the gitlink is hidden from (b)) | c33 | c33 (rc 1) | 24.5 s |
+| Q10 | README absent reported as unreadable | c08d | c08d (rc 1) | 24.1 s |
+| Q11 | a non-UTF-8 blob decoded with replacement | c08g | c08g (rc 1) | 24.5 s |
+| Q12 | the staged PASS line counts the disk | c26 c29 c30 c34 c38 | c26 c29 c30 c34 c38 (rc 1) | 29.0 s |
+| Q12b | --ci's PASS line counts the disk | c36 | c36 (rc 1) | 28.9 s |
+| Q13 | cat-file's header not checked | c35 | c35 (rc 1) | 28.7 s |
+| Q13b | cat-file's object type not checked (a tree read as a blob) | c35 | c35 (rc 1) | 28.6 s |
+| Q14a | no symlink hop followed | c21 c31 | c21 c31 (rc 1) | 24.2 s |
+| Q14c | one hop fewer than git (39) | c31 | c31 (rc 1) | 24.1 s |
+| Q14d | one hop more than git (41) | c31 | c31 (rc 1) | 24.2 s |
+| Q14b | no hop limit (a loop never ends) | TIMEOUT | TIMEOUT (rc timeout) | 300.0 s |
+| Q15 | the index view diffed against HEAD, not the empty tree | c08d c08g c09 c10a c10c c10d c16 c17 c19 c20 c21 c26 c27 c28 c29 c30 c31 c32 c33 c33b c34 c35 c38 c40 | c08d c08g c09 c10a c10c c10d c16 c17 c19 c20 c21 c26 c27 c28 c29 c30 c31 c32 c33 c33b c34 c35 c38 c40 (rc 1) | 20.4 s |
+| Q16 | a sparse index read as git keeps it (index.sparse=false dropped) | c38 | c38 (rc 1) | 22.0 s |
+| Q16b | the expansion advice left on (declared to SURVIVE: stderr is read only on a failure) | - | - (rc 0) | 21.8 s |
+| Q17 | the index view without its pathspec (a target outside the directory found) | c31 | c31 (rc 1) | 19.9 s |
+| Q18 | the view parsed without the ONE parser (_z_pairs) | c20 | c20 (rc 1) | 19.9 s |
+| Q19 | a new case renamed off test_ (the floor) | - | - (rc 1; ran 64) | 19.6 s |
+| Q21 | a decode error not turned into OSError | c08g | c08g (rc 1) | 24.8 s |
+| Q22 | _check_invariants drops the reader (the #77 delegation) | c26 c27 c31 c36 c37 c38 | c26 c27 c31 c36 c37 c38 (rc 1) | 24.7 s |
+| Q25 | the failure no longer says it read the index | c27 | c27 (rc 1) | 24.8 s |
+| Q26 | the S7 line printed on a PASS too | c28 | c28 (rc 1) | 19.2 s |
+| Q28 | _classify takes a --name-status entry (its shape check dropped) | c20 | c20 (rc 1) | 18.8 s |
+| Q29 | the self-test speedup removed: git's exec-path not put first on PATH (declared to SURVIVE: it changes no case) | - | - (rc 0) | 41.9 s |
+| O1 | the orchestrator's ci_reads_the_marks_tree: --ci's HEAD check reads the mark's tree | c39 c40 | c39 c40 (rc 1) | 20.1 s |
+| Q30 | R3's translation dropped (a CRLF or CR blob read raw) | c40 | c40 (rc 1) | 20.5 s |
+| Q31 | only CRLF translated, a lone CR kept | c40 | c40 (rc 1) | 20.0 s |
+| Q32 | the replacements swapped, CRLF read as two LFs (declared to SURVIVE: an equivalent mutant) | - | - (rc 0) | 19.8 s |
+| Q33 | R2 reverted: ADR_DIR and README_PATH restored (declared to SURVIVE: nothing reads them) | - | - (rc 0) | 19.1 s |
+| Q23 | control under a hook-shaped env (victim GIT_INDEX_FILE + GITHUB_ACTIONS) | - | - (rc 0; victim index UNCHANGED) | 15.0 s |
+| Q24 | the wrapper's scrub removed, hook-shaped env (the cases now RESTORE what they set) | c08d c08e c08g c09 c10a c10c c10d c16 c17 c19 c20 c21 c26 c27 c28 c29 c30 c31 c32 c33 c33b c34 c35 c38 c40 | c08d c08e c08g c09 c10a c10c c10d c16 c17 c19 c20 c21 c26 c27 c28 c29 c30 c31 c32 c33 c33b c34 c35 c38 c40 (rc 1; victim index UNCHANGED) | 13.7 s |
+
+**Gates** (MEASURED 2026-12-15, serial, on the final tree after the review round; logs in `bug-designs/341-drafts/final/gate-logs/gates/`). The real repository was only read; the one exception is R6, which stages into a scratch copy of the index as `AGENT.md` documents. Every index gate ran in a throwaway `--shared` clone at `dc47eed0`, with the six files copied in and a scratch `GIT_INDEX_FILE`. `.git/index`'s SHA-256 was the same before and after. The fix session ran the set four times on the 63-case tree, with the same results. The numbers below are the review round's run.
+- **The self-test**: PASS, "65 cases [floor 65]". `python3` 16.2 s, `uv run` 16.3 s, exec-path first 19.0 s (load 7.6). Every timed run is in § Deviations.
+- **`--ci` on the repository**: rc `0`, 0.7 s. "(ci, cb41720c936a..dc47eed08b4b): PASS — 104 ADR files, 104 Registry rows: (a) (c) (d) hold; per commit, (b), and (a) and (d) in that commit's own tree: 159 commit(s) checked: 50 changed 77 ADR path(s), 3 ADR(s) added; (a) and (d) read at 51 commit(s) that touch the decisions directory; 0 waived; 0 merge(s) counted, not checked". On the clean clone its stdout is byte-identical to HEAD's script's (md5 `54f82057…`, `gate-logs/runs/r5_measure.txt`).
+- **`--pre-commit` on a scratch index** of HEAD plus exactly the six paths: rc `0`, "(staged index): PASS — 104 ADR files, 104 Registry rows: (a) (c) (d) hold; (b) no numbered ADR staged, so it did not apply".
+- **Negative controls**, each on its own scratch index:
+  - ADR-0060 changed and the README not staged: rc `1`, `(b) updated-not-bumped`, with `--pre-commit` and with no flag.
+  - The six-path index under `GITHUB_ACTIONS=true`: rc `2`, the CI refusal.
+  - `#341`'s own: a new ADR-0107 and an `updated:` bump staged, no row, nothing on disk: rc `1`, `(a) registry-row-missing` for 0107, and the "read off the index" line.
+- **The tracked hook on the six-path index**: rc `0` in 57.1 s. It printed 17 gate result lines, every one a PASS. Among them: spec-lint, the anchors 119/119, AD-18 and its self-test (65 cases in 16.2 s), the secrets and clocks scans, and the bug-log schema with its self-test.
+- **The real hook through `git commit -a`** (`realhook3.sh`), in a throwaway `--shared` clone with the six files written in. git hands the hook an absolute `GIT_INDEX_FILE` (`index.lock`) and `GIT_CONFIG_PARAMETERS`.
+  - The fix: rc `0` in 46 s. The commit holds exactly the six paths; 0 status lines after it, no `index.lock`. The self-test took 16.1 s inside it.
+  - The control, the self-test wrapper's `GIT_*` scrub removed: refused (rc `1`, 26 s). Nothing landed (HEAD still `dc47eed0`), the six paths are still modified, and no `index.lock` is left. "FAIL (65 cases ran [floor 65], 52 failed)": 24 cases red, Q24's set less c08e (a real hook has no `GITHUB_ACTIONS`).
+- **The runs, re-run on the review round's script** (`gate-logs/runs/`), all as declared:
+  - R1-R5 gave the round-3 results above (§ Red first, the `#350` fold, the non-UTF-8 traceback).
+  - R6 checked `AGENT.md`'s scratch-index recipe (§ Review round).
+  - R7 measured the `#349` shapes, the same for HEAD's script and the fix's.
+- **The other gates**, each with its self-test: `ci_ceilings_check.py` (self-test 44 fixtures), `spec_lint.py` (0 violations; self-test, all 9 functions ran), `feature_gated_targets_check.py` (0 violations; self-test PASS). All rc `0`.
+- **`ci.yml`**: it parses (ruby's YAML: 1 job, the AD-18 step, 50 run lines), and `actionlint` gives rc `0` on HEAD's file and on the applied one.
+- **The hook**: `bash -n` gives rc `0`. shellcheck reports the same one warning on HEAD's hook and the applied one: the pre-existing `SC2337` at the bug-log self-test split (line 237 at HEAD, 244 now).
+- **The anchors**: `ANCHORS PASS (119 / 119)`. `git status --short evidence vendor`: empty.
+- **Commit 2, dry run** (`gate-logs/asm/`). `build_341.py` builds this entry from `parts/` and the live entry's heading and filed block. `assemble_buglog.py` then puts it in place of the live `#341`, adds the dated note to `#340`, and appends `#348` and `#349`, with HEAD standing in for the fix SHA and without `--allow-pending-review`.
+  - The result passes `bug_log_schema_check.py`: 161 entries gated, `#189`-`#349`, 100 commit citations, all landed. Outside the four edits the text is byte-equal to the live file.
+  - Sixteen refusal probes each exit `1` and write nothing. Among them: a review-round placeholder planted back, a placeholder left in, a fix SHA filled in one place only, `#340` already noted, the live highest entry not `#347`, `bug-log-349.md` missing or renumbered, and OUT = LIVE (the copy byte-unchanged).
+
+**Deviations from the design.**
+- **The self-test puts git's exec-path first on PATH** (`_run_self_test`, +9 / -1 over the design's prototype). The orchestrator asked for the per-case times idle and a speedup if any case took over 2 s or the total over 30 s. The design's prototype took 35.1-36.1 s alone (two runs, load 6.6-7.1), and c19 (3.8-3.9 s) and c37 (2.1 s) were over 2 s.
+  - Where the time went (MEASURED, one suite run, every `Popen` counted): about 1,300 git starts, 328 from the fixtures and 972 from the gate's own reads. On this machine `/usr/bin/git` is the macOS shim, which looks up the real binary on every start; git's exec-path holds the same binary. Inside a hook, git already puts its exec-path first on PATH, which is why the design measured 16.1-16.4 s there.
+  - The self-test now does the same, after the `GIT_*` scrub and only when the exec-path holds a `git`. The environment is restored afterwards, as before. No fixture, assertion or case changes. Probe Q29 removes the change: 65 green, rc `0`, the old time (§ Probes).
+  - After, with 63 cases (2026-12-15, the fix session): 14.4-18.7 s alone in eleven runs, 14.2-16.2 s for the self-test inside the real hook in eight runs, and 14.8-16.6 s with exec-path first outside a hook in seven runs. Per case (one suite run, load 5.2): no case over 2 s, c19 1.76 s and c37 0.84 s the slowest, 15.4 s in all.
+  - With the review round's 65 cases (the same day): 15.4, 15.9 and 16.2 s alone through `python3` and 16.7 s through `uv run` (load 6.4-8.3); 17.5 and 16.1 s with exec-path first outside a hook (load 11.3-11.7); in the gate run, `python3` 16.2 s, `uv run` 16.3 s and exec-path first 19.0 s (load 7.6); inside the real hook, 16.2 s (the tracked hook on a scratch index) and 16.1 s (`git commit -a`). The four-at-once probe pool: 18.8-29.0 s, Q29 aside. The run makes 1,372 git starts. Per case (one suite run, load 10.6): no case over 2 s; the slowest are c19 at 1.81 s and c33b and c37 at 0.81 s; c39 takes 0.35 s and c40 0.49 s; 15.8 s in all.
+  - HEAD, for comparison: 49 cases, 17.5-18.6 s alone (load 5.9-6.6); with exec-path first, 8.6-13.3 s (load 8.3-8.6). The design's prototype in the same session: 35.1-36.1 s alone.
+  - Rejected: shared read-only fixture repositories per class, and fewer git starts in the gate. `fresh()` already copies a per-id-set template, so the fixtures are 25% of the starts. The gate's largest avoidable start is the empty tree's id, one `hash-object` per view: 131 of the 1,300 (MEASURED by subcommand). Computing it in Python would save about 0.7 s (131 starts at the ~5 ms an exec-path start takes, REASONED), but it would change the production code that every probe targets, after the run time was already under both limits.
+- **The hook and `ci.yml` comments** carry the fix session's times, not the design's. In the hook: 65 cases, 14-19 s alone, 14-17 s in the hook, up to 34 s loaded (the probe pool, four self-tests at once). The ranges are rounded so that every timed run above falls inside them; the first drafts named narrower ranges, which later runs left. `ci.yml` reads "#341 ~6 s more, estimated" (the review's R4). That is REASONED, not measured in CI: with exec-path first at the same load (8.1-8.6), HEAD's 49 cases took 8.6-13.3 s (median 10.1 s) and the fix's 63 took 15.8-16.6 s (median 16.1 s). If CI's git is the macOS shim, the fix is faster there than HEAD was, because only the fix puts exec-path first.
+- Nothing else. Outside `_run_self_test` and the review round's edits (§ Review round), the script is the design's round-2 prototype byte for byte, and the docs are its edits, apart from the timing text.
+
+**Not done** (each its own change).
+- `_trees_at` still decodes an intermediate commit's README with `"replace"` and no newline translation, as at HEAD. A README whose lines end in a lone CR would give that commit no Registry rows (REASONED: `_REGISTRY_HEADING_RE` anchors after `\n`). CRLF parses, because the rows are read from `splitlines()`. `_check_invariants_raw` keeps a disk branch that only the unit cases use. No state a commit reaches through the hook was found to differ (the design's R4).
+- The hook's other gates read the disk: `#348`.
+- (b) under `git commit --amend`: `#349`, filed by the review round.
+- `#340`, the trace row, is held by another session's dirty `trace.toml`; it gains a dated note.
+
+**Review round** (2026-12-15, the orchestrator; every decision final).
+- **The verdict:** no blocker. One should-fix (R1), five nits (R2-R6), and one test gap, found by the orchestrator's own probe (O1).
+- **Found clean** (the orchestrator's list, in brief; not re-run here):
+  - an amend that drops a row;
+  - `commit -- <paths>`, rebase, cherry-pick and stash;
+  - a linked worktree and `core.hooksPath`;
+  - the index formats;
+  - the speedup's scope, `--ci`'s output shapes and the deleted helpers;
+  - `#191`;
+  - the drafts, `#348` and the `#340` note;
+  - the timing text.
+- **The orchestrator's gates on the fix tree**, all green:
+  - the self-test: 63 OK in 15 s;
+  - `--ci` on the repository: PASS, 159 commits;
+  - `--ci`'s output from HEAD's script and the fix's, in a `--shared` clone at `dc47eed0`: byte-identical (md5 `54f82057…`). Their first try ran HEAD's script from scratch, a harness error on their side;
+  - `--pre-commit` on a scratch index of the six paths: rc `0`. Its negative control: rc `1`;
+  - the tracked hook on that index: rc `0` in 56 s;
+  - ceilings, spec_lint and its self-test, feature_gated, the schema and the YAML: pass. Anchors 119/119; `evidence/` and `vendor/` clean; `.git/index` unchanged.
+- **O1, the orchestrator's probe `ci_reads_the_marks_tree`**, declared before it ran. `_run_ci`'s `tree = _tree_view(repo_root, head)` becomes `_tree_view(repo_root, mark)`. They declared it would survive, and it did: 0 red of 63. Every case aimed at the HEAD check (c15, c37) sets the mark to HEAD, so the gap was in the tests. Applied:
+  - **c39.** A (c)-only drift, a status out of the enum, is committed after the mark: `--ci` gives rc `1`, `(c)` and no other invariant. The same drift is repaired in a later commit: rc `0`. (a) and (d) after the mark are already read per commit, so (c) is the one dimension only the HEAD read sees.
+  - Re-run here: O1 turns c39 and c40 red (c40's ci half also commits after the mark), as declared (§ Probes).
+- **R1 (should-fix): (b) under `git commit --amend`.** `_staged_changes` diffs the index against HEAD, and under `--amend` HEAD is the commit being replaced. The orchestrator measured S1b as a false refusal and S1c as a false pass, with HEAD's script the same; this session re-measured both with the same result (`#349`). Not fixed here, by the orchestrator's ruling. Instead:
+  - Every claim that (b) judges "the commit being made" is narrowed: the script's docstring, `_run_pre_commit`'s docstring, the `--pre-commit` help, the hook's AD-18 comment (`.githooks/pre-commit`, the lines the round-3 tree had at 131-134), AD-18's "Enforced by" in `architecture.md` (its 422-424), and the decisions README's Changelog bullet.
+  - Filed as the sibling **`#349`**: the shapes, `--ci` catching S1c after it lands, and the candidate fixes, none chosen. The hook's `GIT_*` environment was measured identical under `--amend` and a plain commit.
+  - The failure line "read off the index, the commit being made" is kept. Under `--amend` the index is still the commit being made, and the line says nothing about (b)'s base.
+- **R2.** `ADR_DIR` and `README_PATH` are deleted. MEASURED by a `symtable` scan for names read as globals and defined nowhere: 0 in the script, and 1 in a control copy that reads `README_PATH`. Q33 restores the two names and survives (65 green).
+- **R3, CRLF.** HEAD's disk read (`Path.read_text`) translated newlines; the blob decoder did not, so a CRLF ADR's frontmatter did not parse, and (c) said "no status: frontmatter" in both modes. That was MEASURED by Q30, which drops the translation and turns c40 red.
+  - Applied: `_universal_newlines` (CRLF and a lone CR as LF) on every blob's text.
+  - Pinned by **c40**, two-sided, in both modes: an ADR forced to CRLF and one forced to lone CR give rc `0` with "2 ADR files, 2 Registry rows". A CRLF ADR-0003 with status `bogus` gives rc `1` with exactly one `(c)` row, "status: bogus".
+  - Q30 (no translation) and Q31 (a lone CR kept) turn c40 red. Q32 (the two replacements swapped) survives: an equivalent mutant, declared so.
+- **R4.** `ci.yml`'s "#341 ~6 s more" is marked "estimated"; CI was not run here.
+- **R5.** The README's Changelog bullet reads "the commit holding 0 rows for ADR-0107", not "0 rows in the commit".
+- **R6.** `AGENT.md`'s gate item now holds the scratch-index recipe: `cp .git/index` to a scratch file, `git add` the draft into it, and run `--pre-commit` on it, both under `GIT_INDEX_FILE`. Verified on the real repository: the README staged in a scratch index gives rc `0`, PASS, and `.git/index` is byte-identical before and after (SHA-256 `f2da5a5ce1bf554a…`), with 0 paths staged in it. Verified in a throwaway clone: a draft ADR-0107 with its row gives rc `0`, "105 ADR files, 105 Registry rows"; without the row, rc `1`, `(a)`. The clone's index was unchanged both times.
+- **The floor** went from 63 to 65, the count of `test_` methods (7 + 58), now stated beside the constant. Q19 renames c38 off `test_`: rc `1` on the floor, "ran 64".
+- **Re-run after the round:** the 51 probes, all as declared (§ Probes), and every gate of the fix session, with the same results apart from the counts (§ Gates).
+- **The orchestrator's re-check of the final tree** (MEASURED 2026-12-15): the self-test passes 65 cases in 16 s; `--ci` on the real repo passes (159 commits); `--pre-commit` on a scratch index of the 6 paths gives rc 0, and rc 1 with ADR-0060 staged without the README; the tracked hook on that index gives rc 0 in 58 s; ceilings, spec-lint and its self-test, feature-gated, the bug-log schema, `ci.yml` YAML and anchors 119/119 pass; `evidence/` and `vendor/` are clean; `.git/index` is unchanged. O1, re-declared before it ran (lower bound c39, possible extra c40's `--ci` legs), turned red exactly `test_c39_ci_a_status_drift_after_the_mark` and `test_c40_crlf_and_cr_adr_blobs_parse_in_both_modes` (mode='ci', bogus False and True). Its `--ci` output matched HEAD's script byte for byte in a `--shared` clone at `dc47eed0` (md5 `54f82057`).
 
 ### `#342` — the session log's `RunStarted` record omits a Lab run's SMA windows, so a log cannot tell a tuned run from a default one
 
@@ -18517,3 +18759,52 @@ Every claim below is tagged. **MEASURED** = read off the `#276` fix tree, or mea
 **What it costs** (REASONED). The drain and p99 budgets held while three events in four were lost, so the consumer fell behind the ring under CPU contention rather than the channel being slow. A full suite run on a busy desktop can therefore go red here, and a red read as noise teaches skipping the suite (`#189`). `#155` is the counter-lesson: a storm test's red that looked like a flake was a real defect's only witness, so the fix should keep the subject measured.
 
 **Fix (open; its own change).** Undecided between: widen the delivery budget (or assert on a lag count the test reports); mark it `#[ignore]` when the machine is loaded, with the skip printed as unmeasured; or serialize it so no other test target competes for its workers. Pin, whichever is chosen: a run under a declared synthetic load, two-sided, so the gate is shown to fail on a real loss and pass on contention alone.
+
+### `#348` — of the pre-commit hook's gates, only `bug_log_schema_check.py --staged` and, since `#341`, `adr_registry_check.py --pre-commit` judge the commit being made; the others read the working tree, so they share `#341`'s two failure shapes, and the AD-2 gate passes a commit that stages a changed anchored report body while the disk copy is reverted
+
+**Status**: **`open`** 2026-12-14. Filed by the `#341` fix (its design's sibling, `#348` there). The census was read at HEAD `dc47eed0`; the AD-2 instance was run on a `--shared` clone at `dc47eed0`. Pre-existing: each gate has read the disk since it was wired into the hook. Anchor-impacting: **no**: no anchored body was changed, and the gate is unchanged. Severity: medium for the AD-2 instance, low for the rest. The AD-2 instance lets a commit carry a changed anchored body past the hook, and CI, whose checkout is the commit, fails it only after the push.
+
+Every claim below is tagged. **MEASURED** = read or run; **REASONED** = inferred, not run.
+
+**The census** (MEASURED, a grep of `.githooks/pre-commit` at HEAD `dc47eed0` and of the scripts it runs).
+- **Gates that judge the commit being made.** `bug_log_schema_check.py --staged` reads the bug-log from the index. Since `#341`, `adr_registry_check.py --pre-commit` reads all four AD-18 invariants off the index it is handed.
+- **Gates that read the disk.** These read the working tree:
+  - `spec_lint.py`, `verdict_transcription_check.py` and `feature_gated_targets_check.py` (its one `ls-files` is inside a message string);
+  - `anchor_namespace_collapse_check.py` and `sha_mirror_census.py`;
+  - `verify_anchors.sh`, which runs `find` on disk;
+  - the secrets scan (`check_no_secrets_in_llm_artifacts.sh`) and the clocks scan (`check_no_clocks_in_ui_tests.sh`);
+  - `operator_ledger_check.py` and `queue_staleness_check.py`.
+- **A gate that uses the index only to choose its work.** `check_determinism_anchors.py --pre-commit` asks `git diff --cached` what to check, then reads the disk.
+
+**The AD-2 instance** (MEASURED, on a `--shared` clone at `dc47eed0`, in the `#341` design pass). The anchored body is `evidence/v1/v05-composed-strategies/reports/backtest-20260420-152014-btc-2023-1m-macd-trend.md`.
+- Mutated on disk: `verify_anchors.sh` prints `ANCHORS FAIL`. So this file is the resolved body.
+- The mutation staged and the disk copy reverted: `verify_anchors.sh` prints `ANCHORS PASS (119 / 119)`, though the index body differs from HEAD's.
+
+**Why it matters** (REASONED). A disk-reading gate fails in one of two ways. A commit passes on work that is not staged: the disk is right and the index is wrong, the AD-2 shape above. Or a commit fails on work that is not staged: the disk is wrong and the index is right, the shape `#341` measured for an unstaged draft ADR. The first lands the drift. AD-2 says anchors stay 119/119 before and after any change. CI re-runs `verify_anchors.sh` on the commit's checkout, so the drift is caught there, but only after the push, when main already holds it. The second refuses a correct commit, and that is the shape that gets a hook bypassed with `--no-verify` (`#189`).
+
+**Fix (proposed; its own change).** Per gate, decide whether it judges the commit or says that it judges the disk. A gate that judges the commit reads the index (as `#341` does), or runs on an export of it: `git checkout-index --all --prefix=<tmp>/`, for the gates that only read. A gate that judges the disk says so in its PASS line. Start with `verify_anchors.sh`, the AD-2 gate. Pin each one with `#341`'s pair: the drift staged with the disk reverted gives rc `1`; the drift on disk with the index clean gives rc `0`, or a PASS line that names the disk.
+
+### `#349` — AD-18's (b) in the hook compares the index with HEAD, so under `git commit --amend` it judges the change against the commit being replaced, not the amended commit's parent: an amend that only adds to a correct commit is refused, and an amend that drops the README change from it lands
+
+**Status**: **`open`** 2026-12-15. Filed by the `#341` review round (the orchestrator's R1). Measured at HEAD `dc47eed0` with HEAD's script and the `#341` fix's, in throwaway repositories. Pre-existing: (b) has read `git diff --cached`, the index against HEAD, since the lint's v0.1.0 (`fd114edb`, 2026-05-30; MEASURED, `git show`). `#335` kept that read and made (b) one rule with `--ci`'s per-commit check, and `#341` does not change it. Anchor-impacting: **no**. Severity: low. The false pass lands a local commit, which `--ci` refuses: locally before a push, or in CI after one. The false refusal blocks a correct amend, and that is the shape that gets a hook bypassed with `--no-verify` (`#189`).
+
+Every claim below is tagged. **MEASURED** = read or run; **REASONED** = inferred, not run.
+
+**The code** (MEASURED, read at HEAD `dc47eed0` and on the `#341` fix tree). `_staged_changes` runs `git diff --cached` with no commit argument, so it diffs the index against HEAD. (b) holds when the change set has no numbered ADR, or has the README too. Under `git commit --amend`, HEAD is the commit being replaced, not the parent of the commit being made. (a), (c) and (d) read the index's whole tree, which is the amended commit's tree, so they are right under `--amend`.
+
+**The shapes** (MEASURED 2026-12-15; `bug-designs/341-drafts/final/gate-logs/scripts/amend349.sh`, session scratch, logs in `gate-logs/runs/`). git's own `commit` and `commit --amend` drive a pre-commit hook that runs the script's `--pre-commit`. Each run is in a throwaway repository: `GIT_*` scrubbed, no user or system config, `commit.gpgsign=false`, pinned dates. Base B holds ADR-0001 and its row. X edits ADR-0001 and the README, and lands. HEAD's script and the fix's gave the same results:
+
+| shape | what is committed | hook | right answer | `--ci` from B |
+|---|---|---|---|---|
+| S1a (control) | a new commit after X that edits ADR-0001 only | refused, `(b) updated-not-bumped` | refuse | - |
+| S1b | X amended with a second ADR-0001 edit only; against B, the amended commit changes ADR-0001 and the README | **refused**, `(b)` | land | rc `0` (landed with `--no-verify`) |
+| S1c | X amended with the README restored to B's; against B, the amended commit changes ADR-0001 only | **LANDED**, PASS "(b) no numbered ADR staged" | refuse | rc `1`, `(b) updated-not-bumped`, "README.md not changed in commit `<sha12>`" |
+
+- **What the hook can see** (MEASURED, the same runs): the hook's `GIT_*` environment is identical under `--amend` and under a plain commit. That is `GIT_INDEX_FILE=.git/index`, `GIT_EDITOR`, `GIT_EXEC_PATH`, `GIT_PREFIX`, the author and committer variables and `GIT_CONFIG_*`. Nothing in it says "amend".
+- **`--ci` catches S1c after it lands** (MEASURED above). It reads each commit against its own parent, so the amended commit fails (b) there. A local `--ci` sees it before a push; CI sees it after.
+
+**Fix (proposed; its own change; not chosen here).** The candidates:
+- **`prepare-commit-msg`.** Under `--amend` git passes this hook `commit HEAD` as its second and third arguments (REASONED, from git's hook documentation; not run here). It runs after pre-commit and can still refuse the commit, so (b) could be judged there against `HEAD^` when the commit amends. `-c HEAD` and `-C HEAD` pass the same arguments without amending, so the hook would have to tell them apart.
+- **Detect the amend in pre-commit.** Read the parent process's arguments (`--amend` on the `git commit` command line), or compare with the reflog. The reflog only records `commit (amend)` once the commit is made, so it fits a `post-commit` warning, not a refusal.
+- **Leave it to `--ci`,** and say so in the hook's AD-18 comment. `#341`'s review round already did that.
+- Whichever is chosen, it needs the S1b/S1c pair as cases: each must flip, and S1a must not.
