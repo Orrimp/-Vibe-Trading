@@ -17910,6 +17910,8 @@ Every claim below is tagged. **MEASURED** = read off the `#278` fix tree; **REAS
 
 *(2026-12-14, bug-log `#275`: a Lab run's markers now come as `Message::LabRunMarkersLoaded` and carry the id of the result the run stored (`Cockpit::chart_markers_run`, a `LabRunId`, ADR-0055 D10.9); "The code"'s `run_mirror.rs:84` above is now `LabRunMarkersLoaded` at `run_mirror.rs:88`. So the refetch guard proposed above can tell a run's fills from the ledger's: it can drop a `ChartMarkersLoaded` that lands while the tagged run's result is on screen. The two-slot shape filed as `#338` would remove the race instead.)*
 
+*(2026-12-15, bug-log `#337`: the late-fetch race is gone. Since ADR-0055 D10.11 a Lab run's fills have their own slot, `Cockpit::chart_run_markers`, and `ChartMarkersLoaded` writes the live ledger's slot alone, so a fetch that lands after a run's completion leaves the run's fills drawn under its KPIs (keying N2, render L7, probe T338-P2). The refetch proposed above needs no race guard. The signal layer's coin filter and the refetch on every pair change remain open, and the ghost layer's missing result gate is `#351`.)*
+
 ### `#329` — `Message::SelectSymbol` has no producer since the Charts screen became the Lab: no widget publishes it, both binaries still capture it for a refetch, and its doc names a "Symbol-selector chip" that no longer exists
 
 **Status**: **`open`** 2026-12-13. Filed by the `#278` fix (its design's sibling 2), read on the `#278` fix tree (HEAD `2cd39fff` plus the fix). Pre-existing. Anchor-impacting: **no**. Paper/sim only. Severity: low (dead code and a doc that describes a retired screen; no behaviour is wrong).
@@ -18323,11 +18325,47 @@ In each case an operator can read the earlier result as the latest attempt's (pa
 
 **Fix (proposed; its own change).** Either mark the drawn result as the previous run's while a later attempt of the same tuple ended without a result (a muted "Showing the last completed run" beside the KPI strip), or record the behaviour as intended in ADR-0055 D10: the last completed run stays on screen, and the outcome line belongs to the attempt. Pin, if fixed: an AD-10 pair per outcome, an Ok-then-Err run against its Ok-only twin (the label drawn against not drawn), and an event-layer pair on the state the label reads.
 
+*(2026-12-15, bug-log `#337`: the marker half is now consistent with the result. Since ADR-0055 D10.11 a Lab run's fills have their own slot, `Cockpit::chart_run_markers`, and only they are drawn beside its result. After a failed, stopped or no-data re-run of the same tuple the earlier result stays on screen, and so do its own fills from that slot (a Stop completes with an `Err`, as a failure does, so it stores nothing either; N6 pins the failed and no-data runs): the re-run's request clears nothing (keying N6, probe T338-P6), and a late ledger fetch no longer replaces them (keying N2). The KPI strip, bars, position curve and the missing label are unchanged, so this entry stays open.)*
+
 ### `#337` — a Lab run with no fills loads no chart markers, so the Lab draws the slot's untagged markers (the live ledger's BTCUSDT fills, or a seed) beside that run's KPIs, as if they were the run's
 
-**Status**: **`open`** 2026-12-14. Filed by the `#275` fix (its design's sibling 1). Read on the `#275` fix tree (HEAD `4075e17a` plus the fix). Pre-existing: since `#246`, a run with no fills dispatches no markers. `#275` keeps this behaviour: its gate hides only markers tagged with a run that is not on screen. Anchor-impacting: **no**. Paper/sim only. Severity: low (another source's triangles and Buys/Sells figures drawn under a run that traded nothing).
+**Status**: **`fixed` 2026-12-15 — `f29791c93771`** (a Lab run's fills have their own slot, and beside a run's result the Lab draws only that run's fills. `Cockpit::chart_run_markers: Option<(LabRunId, Vec<FillView>)>` replaces `chart_markers_run`. The `LabRunMarkersLoaded` arm is its only writer, and no arm clears it. `chart_markers` is the live ledger's slot alone: `ChartMarkersLoaded`, `SelectSymbol` and the seeds write it, and a run never does. `Cockpit::chart_markers_on_screen` is strict. While a run's result is on screen (`LabState::last_run_on_screen`), it draws the run slot's fills when the slot holds that result's id, and otherwise none. With no result on screen, it draws the ledger's `Ready` slot. So a run that traded nothing draws none of the ledger's or a seed's fills. A ledger fetch that lands after a completion leaves the run's fills drawn (`#338`). The ledger's fills come back when a result goes, or while an SMA edit hides it (`#338`). The hover tooltip reads the same gate. `store_result` is unchanged. `#338` is folded in and fixed by the same commit. Pinned at the event layer by `tests/lab_run_mirror_keying.rs` N1-N6 and W6 (one assignment of the run slot), and at the pixel layer by `tests/lab_run_mirror_render.rs` L7 (rewritten, against RZ) and L34-L36 (AD-10, macOS). ADR-0055 amended (D10.11), no new ADR.)
 
-Every claim below is tagged. **MEASURED** = read off the `#275` fix tree (line numbers its); **REASONED** = inferred, not run. Nothing was built or run for this entry.
+History:
+- **Filed** **`open`** 2026-12-14 by the `#275` fix (its design's sibling 1), on the `#275` fix tree (HEAD `4075e17a` plus the fix). Pre-existing since `#246`. Anchor-impacting: **no**. Paper/sim only. Severity low, as filed.
+  - The filing paragraphs are kept below as filed, from "The code" to "Fix (proposed; its own change)", with that tree's line numbers.
+  - Its operator repro is corrected in § Operator-visible change (C6): only `cockpit_live` shows a run's result.
+- **Designed** 2026-12-14 at HEAD `dc47eed0` (`bug-designs/337.md`, session scratch), in two rounds, with `#338` folded in.
+  - No cargo was run. The hunks were applied to scratch copies of HEAD by a script that asserts each old text's count. `rustfmt --check` ran on them, and a Python port of the source guards counted the needles.
+  - Two verifier lenses (correctness C1-C9, test quality Q1-Q10) returned 19 findings, all accepted (`## VERDICT sound=true`). The largest:
+    - L35's floors were calibrated off their own subject, and no step measured the HEAD cells (C1, C2, Q3-Q5). The floors are now half of two pairs of frames the fix does not move (ES vs ZS, SE vs WE). They are measured on HEAD's src at E1 and written by `fill_e1.py`.
+    - `#338`(d), an SMA edit hiding a run, was claimed fixed with no pin (Q1). The SE/SW frame pair and L36 now pin it.
+    - L7's reference could not see a view that reads the raw ledger (Q2). L7 is now measured against RZ.
+    - W6 pinned one `Some` writer of the run slot, not the only writer (Q7). It now counts one assignment.
+    - The ghost-signal layer has no result gate (C5). It is filed as `#351`, not folded, because its producer has another owner.
+    - The fixtures `cockpit` never shows a run's result (C6). The repro is `cockpit_live`.
+  - The strict gate was taken over the filing's loose one: "the run slot when it holds the result's id, else the ledger's", with an empty run dispatching an empty list.
+    - The loose gate draws the ledger's fills in the frame between a completion and its markers message.
+    - It also draws them beside any result whose markers message never comes.
+    - Probe T337-R0 is that gate.
+  - `#338` is folded in: the split is the only fix of `#337` that does not destroy the ledger's fills. `#336` stays separate, because its root is the result's lifecycle.
+  - The design named the siblings `#349` and `#350`. They are filed as `#350` and `#351`, because `#341` filed `#348` and `#349` first.
+- **Fixed** 2026-12-15 on HEAD `b1c819b6`, the `#341` docs commit, after `#341` (`f15a8cbf`) had landed on the design's base.
+  - Of this fix's nine paths (ten after the review round), only the decisions README changed between `dc47eed0` and HEAD: `#341`'s Changelog bullet and its chained `updated:` marker.
+  - So every other hunk applied as designed, and the README's new marker chains `#341`'s.
+- **Review round** 2026-12-15, the orchestrator: no blocker.
+  - One draft error (R1: QL's last step is a strategy change, not a pair change).
+  - `#352` filed (R2: the ungated "Open position" tile).
+  - Four doc and comment corrections (R3-R6), all applied as prose, ADR text and Rust comments, with no behaviour change. They add a tenth path, `tests/lab_custom_range_render.rs`, comment-only.
+  - The orchestrator's gates and its probe O1 are in § Review round.
+
+Every claim below is tagged.
+- **MEASURED** = read or grepped off the tree, or produced by a run in the fix session.
+  - The trees: the filing's (HEAD `4075e17a` plus the `#275` fix); the design's base `dc47eed0`; and the fix session's HEAD `b1c819b6` with the nine paths applied. Line numbers are the final tree's unless marked "HEAD".
+  - Runs: macOS, Darwin 25.6.0, 2026-12-15, with `SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk`. Targeted runs used `TRADING_SESSION_LOG=0` with both XDG homes in scratch. The full suite ran with the session log on and both XDG homes in scratch. Every cargo run ran alone.
+- **REASONED** = inferred, not run.
+
+The filing's own tag line read: nothing was built or run for it.
 
 **The code** (MEASURED, read).
 - `crates/ui/src/lab/run_mirror.rs:88-91`: `store_result` returns `LabRunMarkersLoaded` only when the run's tuple is on screen **and** `!summary.fills.is_empty()`. A run that traded nothing stores its result and returns no message, so `chart_markers` and `Cockpit::chart_markers_run` keep what they held.
@@ -18341,11 +18379,301 @@ Every claim below is tagged. **MEASURED** = read off the `#275` fix tree (line n
 
 **Fix (proposed; its own change).** Fix it with `#338`'s slot split. A run slot written for every completed run on screen, an empty one included, would draw the run's own (empty) fills under its result, and the ledger's only when no run's result is on screen. Dispatching `LabRunMarkersLoaded` with an empty list would also hide the ledger's markers, but it would discard them until the next chip click, so it belongs with the split. Pin: an AD-10 pair, a zero-fill run over the ledger's markers against the same run over an empty slot (the same frame, once the fix lands), and an event-layer pair on `chart_markers_on_screen`.
 
+**Step 0** (MEASURED at `b1c819b6`, before the first edit; logs in `bug-designs/337-drafts/final/gate-logs/e1/`).
+- **The repository.** HEAD was `b1c819b6`, two commits ahead of `origin/main` (`dc47eed0`, the design's base).
+  - The highest bug-log entry was `#349`, so the siblings are `#350` and `#351`.
+  - Another session held `trace.toml`, `sprint-status.yaml` and the 6-13 story dirty. None of them is touched here.
+- **The paths.**
+  - The design holds HEAD copies of 19 files that the fix, a probe or a check reads. After `#341` landed, only two of them differed from `git show HEAD:`: the decisions README and the bug-log. Both copies were refreshed.
+  - The nine paths of the fix were byte-equal to those copies when the fix was copied in, and none was dirty.
+  - 154 hunks applied with exit 0, each asserting its old text's count. That is the design's 142 plus 12 more:
+    - eight for ADR-0055's dates (the front matter and the amendment's notes, 2026-12-14 → 2026-12-15);
+    - two for the render file's base SHA and date;
+    - two for the clippy alias (§ Deviations).
+  - The README marker hunk was rewritten to chain from `#341`'s marker.
+- **Baselines.** `target/debug/deps` held 127,748 entries (the orchestrator had deleted `target/debug/incremental`), with 59 GiB free.
+- **The defect, re-read on HEAD's `state.rs`.**
+  - `chart_markers_on_screen` (`:1814-1822`) draws a `Ready` slot unless its tag names a run that is not on screen (`_ => fills.as_slice()`, `:1820`).
+  - `LabRunMarkersLoaded` (`:3556-3559`) writes `chart_markers` and tags it. `ChartMarkersLoaded` (`:3546-3553`) writes the same slot and clears the tag.
+  - `build_tooltip_view` (`:4624`) reads `chart_markers` raw.
+  - `run_mirror.rs:93` dispatches only a non-empty run's fills.
+
+**Root cause.** The Lab has two producers of fills and one slot. One producer is the live ledger, with its seeds; the other is a completed run. ADR-0055 D10.9 (`#275`) tagged the slot with the run's id, which tells the gate whether the slot's fills belong to the result on screen, but it kept one slot. So each producer destroyed the other's fills (`#338`). An untagged slot was drawn whatever was on screen, because the gate asked "are these an earlier run's?" and not "are these the on-screen run's?" (`#337`). The dispatch's empty-run skip is not the root. Dispatching an empty list into the shared slot would hide the ledger's fills, but it would also destroy them.
+
+**Fix (landed in `f29791c93771`).** The design (`bug-designs/337.md`, round 2), implemented as written, plus one test-code edit for clippy (§ Deviations).
+- **`crates/ui/src/state.rs`**: 14 code lines added and 16 removed, comments stripped; +70 / −58 with docs (+68 / −58 before the review round's R5 doc edit).
+  - The field `Cockpit::chart_run_markers: Option<(LabRunId, Vec<FillView>)>` (`:1094`) replaces `chart_markers_run`. A run's fills are never loading or failed, so the slot is an `Option`, not a `PanelState`.
+  - The `LabRunMarkersLoaded` arm (`:3572`) writes the run slot alone. `ChartMarkersLoaded` (`:3560`) writes `chart_markers` alone and clears nothing.
+  - `chart_markers_on_screen` (`:1822-1833`) is the strict gate:
+    - while `last_run_on_screen()` returns a result: the run slot's fills when the slot holds that result's id, otherwise `&[]`;
+    - with no result on screen: the ledger's `Ready` slot.
+  - `build_tooltip_view` (`:4642`) reads `chart_markers_on_screen()`, so a hover indexes the fills the Lab draws.
+  - `LabRunRequested`, `SelectSymbol` and the nine tuple writers leave the run slot alone:
+    - after a tuple change, no result carries the dropped run's id again;
+    - after a failed or no-data re-run, the earlier result stays on screen, and so do its own fills (N6).
+- **`crates/ui/src/lab/run_mirror.rs`**: doc only. `store_result`'s non-empty condition stays: under the strict gate an empty run draws nothing, with or without a message.
+- **Tests.** `tests/lab_run_mirror_keying.rs` goes from 57 to 63 tests on both legs, and `tests/lab_run_mirror_render.rs` from 34 to 37 on macOS (§ Pins). `tests/lab_run_real_engine.rs` changes in comments only: its module doc said the run's fills are written to `chart_markers`. `tests/lab_custom_range_render.rs` gains a dated comment on F6's measures (the review round's R6, comment-only).
+- **CI accounting** (`#190`): `scripts/ci_test_target_counts.py` rows `lab_run_mirror_keying` 63/63 and `lab_run_mirror_render` 37/0. No new row; `MIN_DECLARED` unchanged; no `ci.yml` change.
+- **AD-18.**
+  - ADR-0055 gains D10.11 in its own amendment section (2026-12-15: what it found, the decision, "Enforced by").
+  - Dated notes go on D10.9's dispatch, `ChartMarkersLoaded`, gate and residual bullets, and on D10.10's `#338` sentence.
+  - The Changelog gets a bullet, and the front matter `updated: 2026-12-15`.
+  - In the decisions README, row 0055 gains the `#337, #338` clause, and the `updated:` marker chains `#341`'s.
+- **`docs/dev-notes/iced-ui-render-verification.md`**: the D10.9 bullet is rewritten for the two slots and the strict gate.
+
+**Operator-visible change** (REASONED from the code; the pixel half is MEASURED in § AD-10).
+- **Only `cockpit_live` changes, and the filing's repro is corrected (C6).** Only `cockpit_live` stores a run's result: it alone holds a `LabRunMirror` (`bin/cockpit.rs` has none). The fixtures `cockpit` therefore never draws its seed beside a run's KPIs, and it draws the seed as before. The repro is `cockpit_live`:
+  1. Pick a coin.
+  2. Click its chip so that the ledger's fills load.
+  3. Run a strategy that trades nothing.
+  - At HEAD, the ledger's triangles, Buys/Sells figures and volume bars were drawn beside that run's KPIs. Now the chart's fill layer is empty.
+- **The late fetch.** A ledger fetch that lands after a run's completion no longer replaces the run's triangles under its KPIs (`#338`, `#328`'s race).
+- **The ledger's fills come back.** Choosing another strategy, range or source after a run, or editing its SMA windows, draws the ledger's fills from the last chip click again (keying N3 and N5; render L35, a strategy change). A pair change is F2's: the ledger's fills are of the chip's coin, so they are filtered off another coin's chart, and the binary refetches on it; no pin here claims it. At HEAD they were gone until the next chip click. They return unlabelled and as a snapshot, and the Buys/Sells card counts fills outside the bars' window. That is `#350`, filed here.
+- **The frame before the markers message.** Between a run's completion and its markers message (one iced turn), the run's chart draws no triangles. At HEAD it drew the ledger's in that frame.
+- **After a failed, stopped or no-data re-run of the same tuple**, the earlier result and its own fills stay drawn together (N6). The rest of that state is `#336`.
+
+**Pins.**
+- **`tests/lab_run_mirror_keying.rs` (57 → 63, both legs).** Each new test is a two-sided pair whose expected values are derived from the messages sent, not measured off the subject:
+  - N1: a run with no fills draws none of the ledger's or a seed's fills; the same messages with no run draw them.
+  - N2: a ledger message after a completed run (a fetch of 3, a failed fetch, a `SelectSymbol`) leaves the run's 2 drawn. A control row sends the ledger message before the run, and a clause covers the moment before the markers message.
+  - N3: every tuple writer (strategy, range, source, Open in Lab, Inspect, a Compare press) draws the ledger's 3 again. Its partner, with no fetch, draws none.
+  - N4: a hovered fill is read from the fills the Lab draws.
+  - N5: an SMA edit that hides a run draws the ledger's fills until its windows come back.
+  - N6: a failed or no-data re-run keeps the earlier run's fills drawn with its result.
+  - W6's `state.rs` needle is `("chart_run_markers=", 1)` over the comment- and string-stripped code: the one assignment, the arm's, so no other arm writes or clears the run slot. Its walk still forbids `LabRunMarkersLoaded` and `chart_run_markers` outside `state.rs` and `run_mirror.rs`.
+  - W7 adds `("chart_run_markers", 0)` in `screens/lab.rs`: the view reads the gate, not a slot.
+  - M1, M6, M2-M5 and F4 (b) state both slots where they stated the shared one.
+- **`tests/lab_run_mirror_render.rs` (34 → 37 on macOS, AD-10).**
+  - Six new frames, 76 in all:
+    - QZ: the ledger's 2, then an empty run;
+    - RL: a run of 2, then a late fetch of 4;
+    - R4: a run of 4;
+    - QL: a fetch of 4, then a run of 2, then a strategy change (`pairs_mr_h1`);
+    - SE: an SMA edit with no run;
+    - SW: a run of 2, then an SMA edit.
+  - L7 is rewritten: RL = RZ, with the R4/RL detector on `FILLS_DIFF_FLOOR` (4622).
+  - L34: R0, RD and QZ = Z0, with the RZ/QZ detector.
+  - L35: QL = ES, with the QL/RS detector.
+  - L36: SW = SE, with the SW/RW detector.
+  - Each test also checks its frames' slots on the model each frame was drawn from. L23-L26, L29 and `harness_276` read the slot helpers where they read the shared slot.
+  - Four floors, each half of a pair the fix does not move, measured on HEAD's src at E1 and written by `fill_e1.py`:
+    - `LEDGER_BACK_FILLS_FLOOR` 56509 and `LEDGER_BACK_HIST_FLOOR` 998 (ES vs ZS: BELOW_RUN 113019, HISTOGRAM 1996);
+    - `SMA_HIDDEN_FILLS_FLOOR` 56509 and `SMA_HIDDEN_HIST_FLOOR` 998 (SE vs WE: 113019, 1996).
+
+**AD-10** (MEASURED; the PNGs are in `bug-designs/337-drafts/final/png-head/` and `png-fix/`, 76 each, with F6's three under `f6/`).
+- **E1, HEAD's src** (the fix's test files, with three helper bodies shimmed to HEAD's single slot):
+  - `measure`: 76 PNGs and 80 pair lines, exit 0.
+  - The bug's twins, each BODY 0: R4 vs RL, RZ vs QZ, QL vs RS, SW vs RW. At HEAD, a late fetch drew the ledger's 4 under the run, an empty run drew the ledger's 2, the ledger's fills stayed gone after a strategy change, and an SMA hide drew none.
+  - Fills beside a run with none: R0 vs Z0 BODY 126268, RD vs Z0 125081, QZ vs Z0 125081.
+  - RL vs RZ: 9245 (BELOW_RUN 9245, HISTOGRAM 2883).
+  - The floors' sources: ES vs ZS BODY 113019 (KPI 48394, CHART 52877, HISTOGRAM 1996), and SE vs WE 113019 (HISTOGRAM 1996).
+- **S1, the fix** (`s1_check.py`: 19 ok, 0 STOP):
+  - **R4 vs RL = 9245**, the value HEAD's R0 vs RD held.
+  - R0, RD and QZ vs Z0, RL vs RZ, QL vs ES and SW vs SE: 0 each.
+  - QL vs RS and SW vs RW: BELOW_RUN 113019 and HISTOGRAM 1996 each, equal to ES vs ZS and SE vs WE on both trees.
+  - The 70 pairs of unchanged frames print identical lines on both trees.
+- **`cmp_frames.sh`:**
+  - Exactly r0, rd, qz, rl, ql and sw differ, head against fix; 70 of 76 are byte-identical.
+  - The cross-tree identities hold: fix R4 = HEAD R0, fix RL = HEAD RD, fix QL = fix ES, fix SW = fix SE, fix RL = fix RZ.
+- **The second harness, `lab_custom_range_render` F6**, which sets `last_run_report` directly over the seed:
+  - HEAD: `run band A vs C = 0, D vs C = 7711; ACCENT C = 3264, D = 2786`.
+  - The fix: `A vs C = 0, D vs C = 104561; ACCENT C = 2862, D = 2786`.
+  - C and A lose the seed's triangles, because no run's fills are stored for that result, and D keeps them. Its assertion (`ac == 0 && dc > 0`) holds on both trees.
+- **Read by eye** (MEASURED, the fix session): HEAD's `r0` draws 4 triangles beside S0's KPIs, with 4 volume bars and the card reading "+8,000.20 USDT (2 trades)" / "-8,000.40 USDT (2 trades)". The fix's `r0` draws no triangle and an empty histogram, and the card reads "0.00 USDT (0 trades)" for both.
+- **The frames that prove it** (`lab_run_mirror_246_<frame>.png`):
+  - head/fix `r0` (the seed's 4 beside an empty run's KPIs, then none, = `z0`);
+  - head/fix `qz` (the ledger's 2 beside an empty run, then none);
+  - head/fix `rl` (a late fetch's 4 under the run, then the run's 2, = `rz`);
+  - head/fix `ql` (no fills after a strategy change, then the ledger's 4, = `es`);
+  - head/fix `sw` (none while an SMA edit hides the run, then the seed's 4, = `se`);
+  - F6's `lab_custom_230_f6_c` on both trees.
+
+**Red first** (MEASURED 2026-12-15 at E1, on HEAD's src with the fix's two test files; `gate-logs/e1/e1b.log`). Exit 101 in 8 s. Keying failed 8 of 63 and render 4 of 36 run (1 ignored). These are exactly the declared tests, and each failed at its declared clauses:
+- **keying:**
+  - M1 and M6: only the run-slot clause ("run Some(2), ledger Some(2)").
+  - F4: only (b)'s slot clause.
+  - W6: only "`chart_run_markers=` 0, want 1". Its walk (140 files) is green.
+  - N1: the 3 rows with a run. The rows without one are green.
+  - N2: the 3 late rows' drawn and slot clauses, the control's ledger clause (`Ready(2)`) and the moment-before clause (drawn 3). The after-markers clause is green.
+  - N3: the drawn clause of the 6 fetched rows and the ledger clause of all 12. The not-fetched drawn clauses are green.
+  - N5: the hidden-drawn clause of the 2 fetched rows and the hidden-ledger clause of all 4. The windows-back and not-fetched drawn clauses are green.
+  - N4 and N6 are green at HEAD, as declared. They pin the split's reader and the request arm, and probes T338-P4 and T338-P6 redden them.
+- **render:**
+  - L7: all 4 clauses. RL vs RZ 9245 px; R4 vs RL 0 < 4622; RL's slots `(Some(4), None)`; R4's ledger slot `Some(4)`. The design's note on RL's slots said `(4, 4)`. The late fetch had cleared HEAD's tag, which the shim reads, so the clause is red as declared, with another value.
+  - L34: the 3 equalities (R0 126268, RD 125081, QZ 125081 px) and both RZ/QZ detector bands (0). The 3 slot clauses are green.
+  - L35: QL vs ES 113019 px, both QL/RS bands (0), and both slot clauses.
+  - L36: SW vs SE 113019 px, both SW/RW bands (0), and both slot clauses. The windows clauses are green.
+
+**Probes** (MEASURED 2026-12-15; declared in `bug-designs/337-drafts/final/PROBES_DECLARED.md` before the first one ran; logs in `gate-logs/probes/`).
+- **Method.** Each probe is one or more exact-once old → new edits on the fixed tree, with every test written.
+  - Each old text's count is asserted to be 1 on the live file. The edits are the design's (`count_probes.py`, round 2).
+  - Each probe ran its row's targets in one `cargo test -p ui … --no-fail-fast`, with `TRADING_SESSION_LOG=0` and both XDG homes in scratch, serially, after the full suite.
+  - After each probe, every edited file was restored with `cp -p` from the fix copy (HEAD's copy for `screens/lab.rs`), checked with `cmp`, and touched so that the next build re-reads it.
+  - After the last probe, all nine paths matched their saved sha256, and `screens/lab.rs` was clean.
+  - The runner mapped each failing test to its doc tag across the two binaries, but it captured stdout and stderr apart, so the mapping lost which binary each failure came from. `probe_analyze.py` re-read the saved logs, pairing stdout's `running N tests` sections with stderr's `Running tests/<target>.rs` lines in order. The table is its output.
+- **Result.** 16 probes, every one red at its declared tests. 12 reddened exactly the declared set. 4 reddened a declared superset, each extra explained below the table.
+
+| probe | mutation | declared red (at least) | observed red |
+|---|---|---|---|
+| T337-R0 | the loose gate: a result on screen falls through to the ledger when the run slot does not hold its id | N1, N2; L34 | as declared |
+| T337-P1 | the gate's id check dropped | F5, F6, S7, N6; L26 | as declared |
+| T337-P2 | the gate keys on the stored result, not the one on screen | S1, S2, S3, N5; L2, L27, L29, L33, L36 | as declared |
+| T337-P3 | `run_mirror.rs`: a run with no fills dispatches an empty list | F5, F6, S7, N1; L23, L26, L34 (slot and HARNESS clauses; no pixel moves) | as declared |
+| T337-P4 | `screens/lab.rs`: the view reads the raw ledger slot | W7; L7, L23, L34 | as declared, plus L18, L26, L27 |
+| T338-P1 | the run arm also writes the ledger slot | M1, M6, N2, N3, N5; L7, L24, L35, L36 | as declared, plus F2, F3, F7, S1, S2, S3, S7; L27, L29, L33 |
+| T338-P2 | the ledger arm clears the run slot | W6, F4, N2; L7 | as declared |
+| T338-P3 | `SelectSymbol` clears the run slot | W6, N2 | as declared |
+| T338-R0 | P1 + P2 + P3: HEAD's sharing on the split | W6, M1, M6, F4, N2, N3, N5; L7, L24, L35, L36 | as declared, plus P1's ten |
+| T338-P4 | the hover reads the raw ledger slot | N4 | as declared |
+| T338-P5 | the gate draws none while a hidden result of the selection is stored (HEAD's `#338`(d)) | N5; L36 | as declared |
+| T338-P6 | `LabRunRequested` clears the run slot | W6, N6, F6, F7, S7 | as declared, plus F5; L26 (its HARNESS) |
+| TH1 | QZ without its ledger message | L34 | as declared |
+| TH2 | RL's fetch of 4 becomes the ledger's 2 | L7 | as declared |
+| TH3 | QL without its fetch | L35 | as declared |
+| TK1 | N2's fetch of 3 becomes 2, with its label kept at 3 | N2 | as declared |
+
+The extras, each REASONED from its red clause lines (MEASURED):
+- **T337-P4** (a view that bypasses the gate) loses every run's own fills, so every frame that needs a run's fills drawn goes red:
+  - L18: PF vs PFN, 0 px against its 62401 floor;
+  - L26: RF vs ZZ, 0 against 62384 and 486;
+  - L27: RK vs RW, 29201 against 64292.
+  - The declaration named only the frames where it draws another source's fills.
+- **T338-P1 and T338-R0** (the run arm writes the ledger's slot too). Once a run's result goes, or an SMA edit hides it, the strict gate's no-result branch draws the ledger's slot, which now holds the run's fills. So the run's fills are drawn without its KPIs, and `#275`'s and `#276`'s hide pins see it:
+  - at the event layer, F2, F3, F7, S1, S2, S3 and S7 each report "drawn 2, want 0";
+  - at the pixel layer, L27 (RW vs WE), L29 (MW vs WE) and L33 (WZ vs ZA) each differ by 111809 px.
+  - The sharing that `#338` names is caught well beyond its own pins.
+- **T338-P6** (the request clears the run slot):
+  - F5 and F6 assert the slot still holds run 1's fills after a later request; it holds none.
+  - L26's HARNESS states that RF's slot holds S's 2. It panicked before its pixel clauses.
+  - Under the strict gate a cleared slot draws what a mismatched id draws, so these are slot-state reds. The visible regression is N6's: after a failed or a no-data re-run, the earlier result stays on screen with 0 of its 2 fills.
+
+**Gates** (MEASURED 2026-12-15, each gate alone and serially, on the final tree; logs in `bug-designs/337-drafts/final/gate-logs/gates/` and `full/`).
+- **The run.** This is the second gate run. The first stopped after its clippy line (§ Deviations; `gate-logs/gates-run1-stopped.txt`).
+- **The tree.** Before and after the list, all nine paths matched their saved sha256.
+- **fmt.** `cargo fmt -p ui -- --check` and `cargo fmt --all -- --check` (CI's): exit 0 each, no output.
+- **clippy**:
+  - `cargo clippy -p ui --all-targets -- -D warnings`: exit 0, one `Checking ui`, 0 warning or error lines. All five changed Rust files were touched first, so each was re-linted.
+  - `cargo clippy -p ui --bin cockpit --features fixtures -- -D warnings`: exit 0, 0 warnings.
+- **The minimal build.** `cargo check -p ui --no-default-features --features fixtures --lib --bins`: exit 0, 0 warnings.
+- **The touched targets**, in one `cargo test --no-fail-fast`: exit 0, 12 result lines, none not ok.
+  - The lib: 814 passed.
+  - The `cockpit_live` bin: 2 passed.
+  - The tests: `lab_run_mirror_keying` 63, `lab_run_mirror_render` 36 (+1 ignored), `lab_run_real_engine` 3, `lab_custom_range_render` 10 (+1 ignored), `compare_cell_run_render` 4 (+1 ignored), `chart_tooltip_integration` 7, `chart_markers_from_audit_query` 1, `chart_marker_click_opens_modal` 2, `lab_buy_sell_overlay_render` 10 and `lab_run_request_guard` 25.
+- **The full ui suite, alone, on the final tree**, as CI's macOS step runs it: `ci_run_annotated.sh "ui-macos" cargo test -p ui --no-fail-fast`, with the session log ON and both XDG homes in scratch.
+  - Exit 0 in 118 s, at load 11.1 (desktop apps; no other cargo).
+  - 140 result lines (the lib, 2 bins, 136 integration targets and the doc-tests), none not ok.
+  - 1848 passed, 0 failed, 49 ignored: the 1895 listed tests plus 2 doc-tests. 0 annotations.
+  - The `#259` check on that log and the scratch state home (`check_no_session_log_from_ui_tests.sh`): `PASS (bug-log #259): nothing under <scratch>/state after 140 ui test result line(s)`, with the fallback `crates/ui/.local/state` checked. Its `--self-test`: `SELF-TEST PASS`.
+  - The scratch state and config homes held 0 entries, and there were 0 `*.snap.new`. No baseline or snapshot file changed.
+- **CI's macOS counts step**, as written:
+  - `ci_run_annotated.sh "ui-list-macos" cargo test -p ui --tests --no-fail-fast -- --list`, then `python3 scripts/ci_test_target_counts.py --os macos` on its log, then `--self-test`.
+  - Result: `ci-test-target-counts: PASS (37/37 declared targets list exactly their declared count on macos)`, over 139 test binaries and 1895 tests.
+  - `lab_run_mirror_keying` lists 63 and `lab_run_mirror_render` 37 (36 tests and `measure`).
+  - The self-test: `SELF-TEST PASS`.
+- **The Windows leg's list, built here.**
+  - `ci_run_annotated.sh "ui-list-windows" cargo test -p ui --tests --features fixtures --no-fail-fast -- --list`, then `--os windows` on its log.
+  - 25 targets are OK, `lab_run_mirror_keying` at 63 among them.
+  - The 12 violations are exactly the 12 targets whose two rows differ, `lab_run_mirror_render` (declared 0, listed 37) among them, as a macOS build must give (`gate-logs/gates/counts-windows-analysis.txt`).
+- **Render ×3.** `cargo test -p ui --test lab_run_mirror_render` three times: 36 passed, 1 ignored, each time.
+  - `measure` ran three times with `UI_DUMP_PNG`, giving 76 PNGs each.
+  - 0 PNGs differ between runs 1 and 2, or between runs 1 and 3. 0 differ from S1's dump.
+  - The 80 pair lines are identical across the three runs, and identical to S1's.
+- **The repository's checks**, each with its self-test:
+  - `check_no_clocks_in_ui_tests.sh`: `CLOCKS PASS (82 file(s) read [floor 60] …)`; its self-test 11/11.
+  - `ci_ceilings_check.py`: exit 0; its self-test 44 fixtures.
+  - `spec_lint.py`: `PASS (0 violations)`; its self-test, all 9 functions ran.
+  - `feature_gated_targets_check.py`: `PASS (0 violations)`; its self-test `SELF-TEST PASS`.
+- **AD-18.**
+  - `adr_registry_check.py --ci`: PASS, 104 ADR files and 104 rows, 161 commits checked. Since `#341` it reads HEAD's tree, so it judges the landed history, not this change.
+  - `--self-test`: PASS, 65 cases [floor 65].
+  - `--pre-commit` on a scratch index of HEAD plus exactly the nine paths: `(staged index): PASS — 104 ADR files, 104 Registry rows: (a) (c) (d) hold; (b) 1 staged ADR path(s), README staged`.
+  - The negative control, ADR-0055 staged alone: exit 1, `(b) updated-not-bumped … README.md not staged`.
+  - The tracked hook on the nine-path index: exit 0 in 28 s. It reported "scratch index hook: 9 staged path(s)", and spec-lint, the anchors, feature-gated targets, the namespace collapse, the SHA mirror census, the ADR check and the secrets scan all PASS.
+  - The scratch index shared objects through `GIT_ALTERNATE_OBJECT_DIRECTORIES`. `.git/index` was byte-equal before and after the list (sha256 prefix `d1080c231133faa2`). At hand-off its bytes differed (`df088b1d75d08e5b`, written 01:43:31, while the probes ran, which run no git), but `git diff --cached` was empty: a stat-cache refresh by a process outside this run, with nothing staged.
+- **The anchors.** `ANCHORS PASS (119 / 119) [declared 119 · floor 119]`.
+- **The quiet paths.** `git diff --quiet HEAD -- evidence vendor` gave exit 0, and `git status` lists nothing under `evidence/`, `vendor/`, `crates/ui/tests/visual-baselines` or `crates/ui/tests/snapshots`.
+- **Disk.** `target/debug/deps` grew from 127,748 to 196,161 entries after the probes, under the ~220k prune line. No prune was needed.
+
+**Deviations from the design.**
+- **The clippy alias.**
+  - The first gate run failed `cargo clippy -p ui --all-targets -- -D warnings` on N3's writer table, `[(&str, fn() -> Message); 6]` (`clippy::type_complexity`).
+  - N3 now declares `type TupleWriter = (&'static str, fn() -> Message);`, after the file's own `WindowsRow`. It is two hunks, test code only.
+  - E1's red-first ran before the alias. A type alias changes no behaviour, so the red set stands.
+  - The stopped gate run was discarded. Every gate in § Gates is from the second run, on the final tree.
+- **The anchors before the first edit were not measured.** Step 0 skipped them. The fix touches no path under `evidence/` or `vendor/`, and both were quiet throughout. The anchors after the fix are in § Gates.
+- **L7's slot values at E1** differ from the design's note on RL. The design said `(4, 4)`; the run printed `(Some(4), None)`. The clause was red as declared (§ Red first).
+- **Dates and base.**
+  - The design's ADR notes were dated 2026-12-14. They landed dated 2026-12-15, with ADR-0055's front matter `updated: 2026-12-15`.
+  - The render file's measured-table note names the base it was measured on, `b1c819b6`, not the design's `dc47eed0`.
+- **The siblings** are `#350` and `#351`, not the design's `#349` and `#350` (§ History).
+
+**Not done** (each its own change).
+- `#350`: the ledger's fills, drawn with no result on screen, are unlabelled and a stale snapshot, and the card counts fills outside the bars' window. Filed here.
+- `#351`: the ghost-signal layer has no result gate. Filed here.
+- `#336`: the KPI strip, bars, position curve and the missing label after a failed or no-data re-run. Only its marker half is consistent now (note there).
+- `#328`: the signal layer's coin filter and the refetch on every pair change (note there).
+- The `cockpit-smoke` skill is orchestrator-only and was not run here.
+- Only CI measures the Windows leg: `lab_run_mirror_keying` at 63, and `lab_run_mirror_render` at 0.
+
+**Review round** (2026-12-15, the orchestrator; no blocker; every decision final). This round changed no behaviour: its Rust edits are comments only (MEASURED: `diff` of the fix copies before and after shows doc-comment lines alone).
+- **Found clean**, in the reviewer's list, in brief:
+  - Readers and writers: one assignment of the run slot, and the view and the hover read the gate alone.
+  - The stale slot: a dropped result's fills stay under an id no result carries again, never drawn.
+  - The `#276` interaction: an SMA hide shows the ledger's fills, and the windows coming back show the run's.
+  - R0 is transient in the real app for a run with fills: `cockpit_live.rs:1872-1874` returns the markers as the next task, so the empty frame lasts one turn, and only an empty run stays there.
+  - The tests (two-sided pairs, values derived), the counts, the ADR and docs, and the drafts.
+- **The orchestrator's checks on the fix tree**, all green:
+  - It read the PNGs r0, rl, ql, sw and F6's c, HEAD against the fix. Each shows what § AD-10 says.
+  - The gates: fmt; clippy, including the fixtures `cockpit`; the minimal build; 23 targets plus the lib.
+  - The full ui suite: 1848 passed, 0 failed, 49 ignored. The `#259` check.
+  - The counts: 37/37 and the self-test. The `cockpit-smoke` skill: 0 panics.
+  - clocks; ceilings; render ×3 at 36 + 1; spec_lint; the ADR self-test (65 cases) and `--ci`.
+  - `--pre-commit` on a scratch index of the nine paths: rc 0. Its negative (ADR-0055 without the README): rc 1.
+  - feature-gated targets; the anchors 119/119; the operator's directory unchanged; evidence and baselines 0.
+- **O1, the orchestrator's probe `run_markers_only_when_on_screen`**, declared before it ran: the `LabRunMarkersLoaded` arm stores the fills only if `last_run_on_screen()`'s id equals `run`.
+  - Declared: S3 (`a_mid_run_sma_edit_stores_the_run_under_its_windows_and_keeps_its_fills_for_their_return`) as the lower bound. Possible extras: `a_run_hidden_by_an_sma_edit_draws_the_ledgers_fills_until_its_windows_come_back` (N5), and render frames that complete hidden.
+  - Observed: keying red at exactly S3 and N5; render red at `a_mid_run_sma_edit_draws_the_run_only_under_the_windows_it_ran` (L29). Everything else stayed green, and the restored tree passed 1233/0.
+  - So the arm must store a hidden run's fills: S3, N5 and L29 pin it.
+- **R1 (draft error).** QL's last step is `to_pairs_mr()`, a `LabSelectPrimaryStrategy`, not a pair change. § Pins, § AD-10 and `#338`'s § Fixed with `#337` now say "a strategy change". N3 leaves the pair writer to F2, so no pin is claimed for a pair change: § Operator-visible change names strategy, range and source, and says why the pair is F2's.
+- **R2 (filed).** `#352`: the "Open position" tile (`screens/lab.rs:620-622`, `:673`: `position_mirror(position_for_symbol(...))` over `model.positions`, the paper loop's) sits beside a run's result ungated, in the strip whose Buys/Sells card D10.11 gates. Every fix frame with a run shows the harness's "Open position BTCUSDT 0.45 … +225.00 USDT". It is its own design and is not folded in.
+- **R3.** `#350`'s repro now names the cold path: with no result on screen, `route_equity_overlay` (`lab/equity_loader.rs:1483-1487`) draws a saved Lab report's curve, the ledger's triangles and card go over it, and the KPIs are blank. It is marked REASONED (not measured).
+- **R4 (`#191`).** ADR-0055 D10.11's "Enforced by" said "M1-M6, F1-F7 and S1-S8 read the two slots". S4, S5, S6 and S8 read neither. It now names exactly the tests whose bodies read a slot: "M1-M6, F1-F7, S1-S3 and S7", through `markers_len`, `run_len`, `run_tag` or `run_clauses`. MEASURED by a scan of the test bodies, closed over the helpers they call. The decisions README is unchanged by this round, so its chain stays byte-intact.
+- **R5.** The doc of `Cockpit::chart_run_markers` (`state.rs:1085-1093`) said the next run's fills replace them. It now says that only the next run that has fills and whose selection is on screen at its completion replaces them (`store_result`); a run with no fills, or one completed off its selection, leaves them.
+- **R6.**
+  - `tests/lab_custom_range_render.rs` gains a dated note under its results table: F6's 7711 px is HEAD `b1c819b6`'s measure, and the fix measures 104561 px, with A vs C still 0. This is the tenth path, comment-only.
+  - `#336`'s note now covers a Stop: it completes with an `Err`, so it stores nothing, as a failure does.
+  - `tests/lab_run_real_engine.rs` keeps the names `e2e_btc_sma_last30d_renders_triangles` and `e2e_eth_sma_last30d_renders_triangles`, because the bug-log cites them. Its module doc now says they are historical.
+- **Probes.** None new. R4-R6 change no code, so the 16 were not re-run. `count_probes.py` still finds each probe's old text exactly once on the final copies.
+- **The fix session's re-gate on the final tree** (MEASURED 2026-12-15, serial; `gate-logs/regate/`). `target/debug/deps` had reached 227,001 entries. With no cargo running, `prune_stale_objects.py --apply` deleted 115,049 unreferenced objects (111,952 left), and the whole list ran again:
+  - all ten paths matched their saved sha256 before and after;
+  - fmt (ui and all); clippy `--all-targets` with the six Rust files touched, and the fixtures `cockpit`; the minimal build: 0 warnings each;
+  - the touched targets, the lib and the `cockpit_live` bin: 12 result lines, all ok;
+  - the macOS counts: 37/37 and the self-test;
+  - render ×3 at 36 + 1. The 76 `measure` PNGs are byte-identical across the runs and to S1's dump, and the 80 pair lines are identical to S1's;
+  - spec_lint and its self-test; the ADR check's `--ci` and self-test (65 cases);
+  - `--pre-commit` on a scratch index of all ten paths: PASS. Its negative (ADR-0055 alone): rc 1, `(b) updated-not-bumped`;
+  - the tracked hook on that index: rc 0 in 28 s, "10 staged path(s)";
+  - `.git/index` byte-equal across the list;
+  - the anchors 119/119; evidence, vendor, baselines and snapshots quiet;
+  - the bug-log schema on the assembled copy: PASS, 164 entries gated, `#189`-`#352` (the live file's 161 plus `#350`-`#352`), 71 fixed and 93 open.
+- **The orchestrator's re-check of the final 10-path tree** (MEASURED 2026-12-15, serial): `state.rs` differs from the copy the orchestrator's gates and O1 ran on in doc-comment lines only (0 other lines), and `lab_custom_range_render.rs` and `lab_run_real_engine.rs` differ from HEAD in comment lines only. fmt; `clippy -p ui --all-targets -D warnings` (the six Rust files touched) and the fixtures cockpit: 0 warnings; `--lib` with the keying, render, real-engine and custom-range targets: 926 passed, 0 failed, 2 ignored; counts 37/37 on macOS; `--pre-commit` on a scratch index of the 10 paths rc 0, ADR-0055 staged without the README rc 1; `--ci` PASS; spec-lint, feature-gated and anchors 119/119 pass; `evidence/` and `vendor/` clean.
+
 ### `#338` — a Lab run's fills and the live ledger's share one marker slot: a completed run replaces the ledger's markers until the next chip click, and a ledger fetch that lands after a completion replaces the run's under its own KPIs
 
-**Status**: **`open`** 2026-12-14. Filed by the `#275` fix (its design's sibling 2). Read on the `#275` fix tree (HEAD `4075e17a` plus the fix). Pre-existing: the slot has been shared since `#246` routed a run's fills into it. `#275` tags the slot with the run's id but does not split it. The late-fetch half is `#328`'s race. Anchor-impacting: **no**. Paper/sim only. Severity: low.
+**Status**: **`fixed` 2026-12-15 — `f29791c93771`** (folded into `#337` and fixed by the same commit. A Lab run's fills have their own slot, `Cockpit::chart_run_markers`, written only by `LabRunMarkersLoaded`. `chart_markers` is the live ledger's slot alone, so neither producer replaces the other's fills. `Cockpit::chart_markers_on_screen` draws a run's own fills beside its result, and the ledger's when no result is on screen. So a ledger fetch that lands after a run's completion leaves the run's fills drawn under its KPIs, and the ledger's fills come back without a chip click when a run's result goes or an SMA edit hides it. Pinned by keying N2, N3, N5 and W6, and by render L7, L35 and L36 (AD-10, macOS). ADR-0055 amended (D10.11). The design, the measurements, the probes and the gates are recorded once, in `#337`.)
 
-Every claim below is tagged. **MEASURED** = read off the `#275` fix tree (line numbers its); **REASONED** = inferred, not run. Nothing was built or run for this entry.
+History:
+- **Filed** **`open`** 2026-12-14 by the `#275` fix (its design's sibling 2), on the `#275` fix tree (HEAD `4075e17a` plus the fix). Pre-existing since `#246`. Anchor-impacting: **no**. Paper/sim only. Severity low.
+  - The filing paragraphs are kept below as filed, with the `#276` note.
+- **Designed** 2026-12-14 at HEAD `dc47eed0`, folded into `#337`'s design (`bug-designs/337.md`). The split this entry proposed is the only fix of `#337` that does not destroy the ledger's fills.
+  - The proposal is taken with one change: the strict gate.
+    - The proposal drew the run slot while its run's result is on screen, and the ledger's otherwise.
+    - The strict gate draws, beside a result, its run's fills or none.
+    - So an empty run, and the frame before a run's markers message, draw none of the ledger's fills (`#337` § History).
+- **Fixed** 2026-12-15 in the `#337` commit, on HEAD `b1c819b6`.
+- **Review round**: recorded once, in `#337` § Review round.
+
+Every claim below is tagged. **MEASURED** = read off the tree or produced by a run in the `#337` fix session (HEAD `b1c819b6` plus the fix); **REASONED** = inferred, not run. The filing's own tag line read: nothing was built or run for it.
 
 **The code** (MEASURED, read).
 - `crates/ui/src/state.rs`: `Cockpit::chart_markers` (`:1079`) is one `PanelState<Vec<FillView>>` with two writers:
@@ -18367,6 +18695,18 @@ Every claim below is tagged. **MEASURED** = read off the `#275` fix tree (line n
 The split keeps `#275`'s variant, the gate method, its W6/W7 source guards and the step helpers. It moves `#246`'s M1/M6 raw-slot clauses to the run slot, and it makes `#328`'s proposed race guard unnecessary. Pin: the late-fetch order at the event layer (a completion, then a `ChartMarkersLoaded`: the run's fills still drawn), and an AD-10 frame of the same order against the completion alone.
 
 *(2026-12-14, bug-log `#276`: the mirror now dispatches a completed run's fills when its selection is on screen, whatever SMA windows it ran (`LabTuple::same_selection`, ADR-0055 D10.4 as amended by D10.10). So a run whose windows were edited while it ran also stores its fills in this one slot, tagged with its id, replacing the ledger's fills exactly as the four-field comparison did before in that sequence: the slot behaviour above is unchanged. What the screen shows does change. HEAD drew that run's fills under the edited windows, a label they were not computed with; the fix hides them (`chart_markers_on_screen`) until the run's windows come back, so the live ledger's fills the slot held are no longer drawn either, and the chart shows no fills in the meantime. The split proposed above would give that run's fills the run slot and keep the ledger's on screen.)*
+
+**Fixed with `#337`** (MEASURED in the `#337` fix session; the runs, the frames and the probes are in `#337`).
+- **A completed run no longer replaces the ledger's fills.** The run arm writes only the run slot. W6 counts one assignment of it, and probes T338-P1 and T338-R0 re-create the sharing.
+  - After a run, every tuple writer but the pair draws the ledger's fills again (keying N3; the pair writer is F2's, whose chart filters the chip coin's fills off).
+  - At the pixel layer, a strategy change does (render L35: QL = ES). At HEAD, QL = ZS, no fills at all.
+- **A late fetch no longer replaces the run's fills.**
+  - At the event layer, a fetch of 3, a failed fetch or a `SelectSymbol` after the completion leaves the run's 2 drawn (keying N2).
+  - At the pixel layer, render L7: RL = RZ. At HEAD, RL drew the fetch's 4 under the run's KPIs, 9245 px off RZ.
+  - These are the proposal's two pins: the late-fetch order at the event layer, and an AD-10 frame of that order against the completion alone.
+- **The `#276` note's sequence.** While an SMA edit hides a run, the Lab now draws the ledger's fills, and the windows coming back draw the run's again (keying N5; render L36: SW = SE). At HEAD, SW = RW, no fills: the run's fills had replaced the ledger's.
+- **Kept, as the proposal said:** `#275`'s variant, the gate method, W6/W7 and the step helpers. M1 and M6 state both slots where they stated the shared one.
+- **`#328`'s race guard is unnecessary.** A dated note there says so.
 
 ### `#339` — four docs in `ui::state` claim work at `BarClose`: those of `chart_signals`, `ChartMarkersLoaded` and `ChartSignalsLoaded` say the binary refetches the chart's markers and signals "after `BarClose` for the active symbol", and `StrategiesRefreshed`'s says it is a refresh "at `BarClose`"; no binary does either, `cockpit_live` refetches the markers and signals on `SelectSymbol` and `LabSelectPair` only, and no production code sends `StrategiesRefreshed`
 
@@ -18808,3 +19148,63 @@ Every claim below is tagged. **MEASURED** = read or run; **REASONED** = inferred
 - **Detect the amend in pre-commit.** Read the parent process's arguments (`--amend` on the `git commit` command line), or compare with the reflog. The reflog only records `commit (amend)` once the commit is made, so it fits a `post-commit` warning, not a refusal.
 - **Leave it to `--ci`,** and say so in the hook's AD-18 comment. `#341`'s review round already did that.
 - Whichever is chosen, it needs the S1b/S1c pair as cases: each must flip, and S1a must not.
+
+### `#350` — with no run's result on screen the Lab chart draws the live ledger's fills unlabelled: a snapshot of the hour before the last chip click, drawn under whatever strategy the Lab has selected, with Buys/Sells figures that count fills outside the bars' window
+
+**Status**: **`open`** 2026-12-15. Filed by the `#337` fix (its design's sibling 1, widened by the design's verifier, C8). Read on the `#337` fix tree (HEAD `b1c819b6` plus the fix). Pre-existing since the Charts screen became the Lab. `#337`/`#338` (ADR-0055 D10.11) make the state more frequent: the ledger's fills now come back whenever a run's result goes or an SMA edit hides it, and before the fix they were gone until the next chip click. Anchor-impacting: **no**. Paper/sim only. Severity: low.
+
+Every claim below is tagged. **MEASURED** = read off the `#337` fix tree (line numbers its); **REASONED** = inferred, not run. Nothing was built or run for this entry.
+
+**The code** (MEASURED, read).
+- `crates/ui/src/state.rs` `Cockpit::chart_markers_on_screen`: with no run's result on screen it returns the live ledger's `Ready` slot, `chart_markers` (D10.11).
+- `crates/ui/src/bin/cockpit_live.rs:1891-1919`: the slot is filled by `audit::query::recent_fills_filtered` over the hour before the request (`since_ms = now_ms - 60 * 60 * 1_000`, `:1891`). The request is made on a chip click (`SelectSymbol`, `LabSelectPair`) and at no other time, so the fills are a snapshot of the hour before the last chip click (`#328`, `#339`).
+- `crates/ui/src/strings.rs:899-900`: the card's labels are "Buys in window" and "Sells in window". No `screens/lab.rs` or `strings.rs` line names the paper loop or the ledger as the source of the chart's fills.
+- `crates/ui/src/screens/lab.rs:1120` `compute_window_volume` counts every marker it is given, with no window filter. Its caller (`:669`) passes all of the coin's fills, while the chart skips a fill outside the drawn bars (`widgets/chart.rs:704-706`, `anchor_for_ts`). So the card can show counts with no triangle drawn.
+- A first run that fails, is stopped or finds no data stores no result (R2.3), so the ledger's fills are drawn beside its outcome line (REASONED from `last_run_on_screen`, `lab/state.rs:665`).
+- The cold path (REASONED from the code, not measured; the reviewer's R3): with no result on screen, `route_equity_overlay` (`lab/equity_loader.rs:1483-1487`) draws a saved Lab report's equity curve when one matches the tuple (ADR-0055 D9), and the KPI strip shows em-dashes. So the ledger's triangles and Buys/Sells card can be drawn over a saved report's curve, under blank KPIs.
+
+**What the operator sees** (REASONED from the code). In `cockpit_live`, click the BTCUSDT chip and select `v1.momentum` with no run, or run it and then change the range, or restart with a saved report of that selection (the cold path). The chart draws the paper loop's BTCUSDT fills from the hour before the click, under "v1.momentum", with "Buys in window" / "Sells in window" figures. An operator can read them as that strategy's trades, and on the cold path as the trades of the saved run whose curve they sit on. If the bars cover another period, the card still counts the fills and no triangle is drawn.
+
+**Fix (proposed; its own change).** Do one or more of these:
+- Label the layer, e.g. "Paper loop fills, as of 14:02" on the Buys/Sells card.
+- Filter the card to the bars' window.
+- Draw the ledger's fills only where they are the subject.
+
+Pin: an AD-10 pair (the ledger's fills with and without the label's text band) and an event-layer pair on the card's counts (a fill inside the bars' window against one outside, the counts derived).
+
+### `#351` — the Lab chart's ghost-signal layer has no result gate: the live strategy's signals (`chart_signals`) are drawn beside any run's result whose bars cover the last hour, as if they were the run's intents
+
+**Status**: **`open`** 2026-12-15. Filed by the `#337` fix (its design's verifier, C5: `#337`'s shape for the ghost layer, kept out of the fold because its producer is another owner). Read on the `#337` fix tree (HEAD `b1c819b6` plus the fix). Pre-existing: the ghost layer has drawn every `Ready` signal since it was added. `#328` covers its coin filter, not this. Anchor-impacting: **no**. Paper/sim only. Severity: low.
+
+Every claim below is tagged. **MEASURED** = read off the `#337` fix tree (line numbers its); **REASONED** = inferred, not run. Nothing was built or run for this entry.
+
+**The code** (MEASURED, read).
+- `crates/ui/src/screens/lab.rs:616-619`: `active_signals` is every signal of a `Ready` `chart_signals`, whatever result is on screen. It is not passed through `chart_markers_on_screen` or `last_run_on_screen`.
+- `crates/ui/src/widgets/chart.rs:677-681`: a signal is skipped only when its timestamp falls outside the drawn bars (`anchor_for_ts`).
+- `crates/ui/src/bin/cockpit_live.rs:1927`: `chart_signals` is filled by `audit::query::recent_signals` over the hour before the last chip click, the live strategy's intents.
+- Since `#337`/`#338` (ADR-0055 D10.11), the fills beside a run's result are only that run's. The signals beside it are not gated at all.
+
+**What the operator sees** (REASONED from the code). In `cockpit_live`, click the BTCUSDT chip, then run a strategy over a range whose bars include the last hour. The chart draws the run's own triangles and, at 60 % alpha, the paper loop's ghost signals. They read as the run's intents.
+
+**Fix (proposed; its own change, with its own design).** Decide what "a run's signals" means: a run has no signal stream in `RunReportMirror` today. Then either gate the ghost layer like the fills (none beside a run's result, the ledger's otherwise) or carry a run's own intents. Pin: an AD-10 pair (a run's result over `Ready` signals in the last hour, against the same run with no signals, = once gated) and an event-layer pair on the slice the view reads.
+
+### `#352` — the Lab's "Open position" tile is not gated by the result on screen: beside a run's KPIs it draws the paper loop's open position for the coin, in the same strip as the Buys/Sells card that, since `#337`, shows the run's own fills
+
+**Status**: **`open`** 2026-12-15. Filed by the `#337` review round (the reviewer's R2). Read on the `#337` fix tree (HEAD `b1c819b6` plus the fix). Pre-existing: the tile has read the paper loop's positions since the status strip was added. ADR-0055 D10.11 (`#337`, `#338`) gates the strip's other tile, so the strip now mixes two sources. Anchor-impacting: **no**. Paper/sim only. Severity: low.
+
+Every claim below is tagged. **MEASURED** = read off the `#337` fix tree (line numbers its) or seen in its render dumps; **REASONED** = inferred, not run. Nothing was built or run for this entry.
+
+**The code** (MEASURED, read).
+- `crates/ui/src/screens/lab.rs:620-622`: `active_position` is `position_for_symbol(model, sym)` for the chart's coin, whatever result is on screen.
+- `:1143-1152` `position_for_symbol` returns the coin's first non-zero row of `model.positions`, if that is `Ready`.
+- `Cockpit::positions` (`state.rs:931`) is written only by `Message::PositionsRefreshed` (`state.rs:3330-3347`). The live bus stream yields it (`live.rs:183-198`): the paper loop's open positions.
+- `:670-674`: the status strip is `volume_tile(&totals, …)` and `position_mirror(active_position.as_ref(), …)`. The first reads `chart_markers_on_screen()`, gated since D10.11. The second is not gated.
+- The fix session's render dumps (MEASURED, read by eye): every frame with a run's result shows "Open position BTCUSDT 0.45 18,000.00 40,500.00 +225.00 USDT 1.25%" beside the run's KPIs, from the harness's base model. Examples are `png-fix/lab_run_mirror_246_rz.png`, and `_r0.png`, whose Buys/Sells card beside it reads "0.00 USDT (0 trades)".
+
+**What the operator sees** (REASONED from the code). In `cockpit_live`, with the paper loop holding a BTCUSDT position, run a strategy on BTCUSDT. Beside the run's KPIs and its own Buys/Sells figures, "Open position" shows the paper loop's position and unrealized P&L. It reads as the run's ending position. A run that traded nothing shows a zero card next to an open position.
+
+**Fix (proposed; its own change, with its own design).** Gate the tile like the fills:
+- With a run's result on screen, show the run's own ending position or none. `RunReportMirror` holds the run's `position_curve` (`lab/runner.rs:114`), a size series, but no ending position row (entry price, mark, P&L) today.
+- With no result on screen, show the paper loop's position, labelled as such (see `#350`).
+
+Pin: an AD-10 pair (a run's result with and without a `Ready` position for its coin, = once gated) and an event-layer pair on the row the view reads.
