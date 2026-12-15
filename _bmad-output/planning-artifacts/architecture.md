@@ -419,9 +419,12 @@ neither mandated nor forbidden — the code owns them, subject to rules (a)–(e
     match the stale clause. (Standing instance: ADR-0063 §D4 and the rustdoc say XOR;
     `derive_master_seed` ships `wrapping_add`.)
 - **ADR:** `_bmad-output/planning-artifacts/architecture/decisions/README.md` (format + numbering rules). **Enforced by:**
-  `scripts/adr_registry_check.py --pre-commit` in `.githooks/pre-commit` (the commit being made:
-  (b) off the staged index; (a) (c) (d) off the working tree) and
-  `scripts/adr_registry_check.py --ci` in `ci.yml`'s AD-18 step ((a) (c) (d) at HEAD; per commit
+  `scripts/adr_registry_check.py --pre-commit` in `.githooks/pre-commit` (all four off the index
+  the hook is handed: (a) (c) (d) on the commit being made, the decisions directory as the index
+  holds it; (b) on the staged diff, the index against HEAD, so under `git commit --amend` against
+  the commit being replaced, bug-log `#349`) and
+  `scripts/adr_registry_check.py --ci` in `ci.yml`'s AD-18 step ((a) (c) (d) in HEAD's own tree,
+  neither mode reading the working tree, bug-log `#341`; per commit
   after its `ENFORCED_FROM` mark, (b), and (a) and (d) in the tree of each commit that touches the
   decisions directory; bug-log `#335`, recorded in the decisions README § Changelog).
 

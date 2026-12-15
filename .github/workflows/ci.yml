@@ -342,8 +342,8 @@ jobs:
           # still unwired on 2026-11-10, when ADR-0102's missing Registry row was
           # caught only because somebody ran the script by hand. All six are pure
           # stdlib Python or bash over source; together they cost ~9 s (measured for
-          # #190; bug-log #335 added ~18 s here: AD-18's self-test now builds throwaway
-          # repositories) on a leg that takes an hour.
+          # #190; bug-log #335 added ~18 s here and #341 ~6 s more, estimated:
+          # AD-18's self-test builds throwaway repositories) on a leg that takes an hour.
           #
           # bug-log #335: this step ran the DEFAULT mode, which reads invariant (b) — an
           # ADR changed => README.md changed in the same commit — off the STAGED index. A

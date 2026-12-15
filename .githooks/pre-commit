@@ -109,9 +109,9 @@ fi
 #
 # Split by WHERE the invariant can still be saved, not by runtime:
 #   - here AND in ci.yml: the four sub-second gates, plus the secrets scan. AD-18's
-#     self-test has not been sub-second since bug-log #335 (17.6-19.4 s idle, up to 43 s
-#     loaded; 49 cases over throwaway repositories); here it runs only when its script or
-#     this hook is staged.
+#     self-test has not been sub-second since bug-log #335 (65 cases over throwaway
+#     repositories since bug-log #341: 14-19 s run alone, 14-17 s inside this hook,
+#     up to 34 s loaded); here it runs only when its script or this hook is staged.
 #     The secrets scan costs 2.95 s, which is the most expensive thing in this
 #     hook after `verify_anchors.sh` — and it belongs here anyway, because
 #     "No secrets in git" (AD-19) is unsaveable once a commit is pushed. A
@@ -128,20 +128,27 @@ fi
 # `--self-test` (it answers `--self-test` with "unknown flag"), so it is the one
 # gate below whose teeth are unmeasured. Its probe is its own task.
 
-# AD-18, the commit being made: an ADR without its Registry row, or a row without its ADR, is
-# drift; so is an ADR changed without README.md in the SAME commit (invariant (b), read off the
-# STAGED index). CI runs `--ci` instead, which reads (b), and (a) and (d) in each commit's own
-# tree, off every commit after the script's ENFORCED_FROM mark: a checkout's index equals HEAD
-# (bug-log #335).
+# AD-18: an ADR without its Registry row, or a row without its ADR, is drift; so is an ADR
+# changed without README.md in the SAME commit. All four are read off the INDEX this hook is
+# handed (GIT_INDEX_FILE: index.lock under `commit -a`, a next-index lock under
+# `commit <paths>`), never the working tree, so a row left unstaged is a missing row and an
+# unstaged draft ADR is no ADR (bug-log #341). (a) (c) (d) judge the commit being made. (b)
+# compares the index with HEAD, so under `git commit --amend` it judges the change against the
+# commit being replaced, not the new commit's parent (bug-log #349). CI runs `--ci` instead:
+# (a) (c) (d) in HEAD's tree, and (b), and (a) and (d) in each commit's own tree, for every
+# commit after the script's ENFORCED_FROM mark, each against its parent: a checkout's index
+# equals HEAD (bug-log #335, #341).
 if command -v uv >/dev/null 2>&1; then
   uv run --quiet "$root/scripts/adr_registry_check.py" --pre-commit
 else
   python3 "$root/scripts/adr_registry_check.py" --pre-commit
 fi
-# Its self-test builds throwaway repositories: measured 17.6-19.4 s idle and up to 43 s on a
-# loaded machine, 49 cases (bug-log #335), against 0.01 s before. It protects the gate's CODE, so
-# it runs when this commit touches the script or this hook, and CI runs it on every push: the
-# split `#195` made below.
+# Its self-test builds throwaway repositories: 65 cases (bug-log #341), measured 14-19 s run
+# alone, 14-17 s here and up to 34 s on a loaded machine. It puts git's exec-path first
+# on PATH, as git does for this hook, so its ~1,300 git runs skip the /usr/bin/git shim (35-39 s
+# alone with it). #335's 49 took 17.6-19.4 s idle and up to 43 s loaded, against 0.01 s before.
+# It protects the gate's CODE, so it runs when this commit touches the script or this hook, and
+# CI runs it on every push: the split `#195` made below.
 # An assignment, not `| grep -q`: under pipefail a grep that exits first can fail the pipe
 # (SC2337), and a failing git then aborts the hook (set -e) rather than skip the self-test.
 adr_gate_staged=$(git diff --cached --name-only -- scripts/adr_registry_check.py .githooks/pre-commit)

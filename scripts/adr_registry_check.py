@@ -10,12 +10,22 @@ Invariants:
   (c) every ADR's status: is in the enum;
   (d) every Registry row has its ADR file.
 
-  --pre-commit (the default; .githooks/pre-commit): (a) (c) (d) off the working
-               tree, (b) off the STAGED index (the commit being made).  The staged
-               read keeps git's environment on purpose: under `git commit -a` the
-               hook is handed GIT_INDEX_FILE.
-  --ci         (.github/workflows/ci.yml): (a) (c) (d) off the working tree (in CI,
-               HEAD), and the PER-COMMIT rules off each commit's own content, for every
+  --pre-commit (the default; .githooks/pre-commit): all four off the INDEX
+               (bug-log #341; until then (a) (c) (d) read the working tree, so a row
+               written to disk but left unstaged passed, and an unstaged draft ADR
+               failed every commit): (a) (c) (d) on the commit being made, the
+               decisions directory as `git diff --cached` against the empty tree lists
+               it, so an intent-to-add entry is left out as the commit leaves it out;
+               (b) on the staged diff, the index against HEAD.  Under
+               `git commit --amend` HEAD is the commit being replaced, not the new
+               commit's parent, so (b) judges the change against it (bug-log #349;
+               --ci judges the landed commit against its parent).  The staged reads
+               keep git's environment on purpose: under `git commit -a` or
+               `git commit <paths>` the hook is handed GIT_INDEX_FILE.
+  --ci         (.github/workflows/ci.yml): (a) (c) (d) in HEAD's own tree, through the
+               view and reader the staged mode uses (bug-log #341; until then they read
+               the working tree, so a local --ci judged the disk), and the PER-COMMIT
+               rules off each commit's own content, for every
                non-merge commit in ENFORCED_FROM..HEAD: (b); and, at every such commit
                that touches the decisions directory, (a) and (d) read in THAT commit's
                tree and README.  So an ADR lands with its row, a row lands with its
@@ -27,8 +37,11 @@ Invariants:
                that breaks a per-commit rule is waived only in WAIVED_COMMITS.
 
 Both modes classify a change set through ONE filter (_classify), read from
-`--name-status -z` through ONE parser (_z_pairs), which refuses an odd token count
-rather than drop a path.  Q-ADR-WHEN, ratified
+`--raw -z` through ONE parser (_z_pairs), which refuses an odd token count rather
+than drop a path.  Both views of a commit's content (_tree_view: the index, or HEAD's
+tree) go through the same parser, and ONE file rule (_is_file_entry: not a tree, not a
+submodule) decides what is an ADR file for every read.  No CLI path reads the working
+tree (bug-log #341).  Q-ADR-WHEN, ratified
 (a) pre-commit with this mode deferred to "an opt-in --ci flag", is in
 `git show 79721ced^:spec/adr-registry-atomic-lint/feature.md`; the decisions README
 § Changelog records its implementation (bug-log #335).
@@ -38,10 +51,11 @@ Exit codes:
      until then a pass printed nothing, R2.3, and read the same as a step that never
      ran the check, #187).
   1  One or more drift(s) detected.  Markdown table on stderr.
-  2  Cannot measure: README unreadable, not a repository or git failing, git output
-     it did not ask for (an odd `-z` token count), a shallow clone, the mark missing
-     or not an ancestor of HEAD, waivers without refs/remotes/origin/main, the
-     staged mode under GITHUB_ACTIONS.
+  2  Cannot measure: README unreadable (for the staged mode: not in the index, or
+     not readable there), not a repository or git failing, git output it did not
+     ask for (an odd `-z` token count), an unmerged index entry, a shallow clone,
+     the mark missing or not an ancestor of HEAD, waivers without
+     refs/remotes/origin/main, the staged mode under GITHUB_ACTIONS.
 
 Usage:
   python3 scripts/adr_registry_check.py               # default --pre-commit
@@ -56,6 +70,7 @@ import contextlib
 import inspect
 import io
 import os
+import posixpath
 import re
 import shutil
 import subprocess
@@ -69,11 +84,8 @@ from unittest import mock
 REPO_ROOT = Path(__file__).resolve().parent.parent
 # BMAD migration Phase 4 (2026-07-25): the ADR corpus `git mv`d from
 # spec/architecture/adr/ to this path, atomically with this repoint
-# (AD-18 one-atomic-commit rule: "the lint defines the home").
-ADR_DIR = REPO_ROOT / "_bmad-output" / "planning-artifacts" / "architecture" / "decisions"
-README_PATH = ADR_DIR / "README.md"
-# Repo-relative form, used in invariant (d) drift rows where there is no real
-# file to report a path for (the whole point of (d) is that it is missing).
+# (AD-18 one-atomic-commit rule: "the lint defines the home").  Repo-relative: every
+# read goes through git (bug-log #341), and (d)'s drift rows name a file that is missing.
 ADR_DIR_NAME = "_bmad-output/planning-artifacts/architecture/decisions"
 README_NAME = f"{ADR_DIR_NAME}/README.md"
 # [0-9], not \d: \d also matches non-ASCII digits, which the on-disk glob
@@ -129,19 +141,27 @@ def _classify(pairs: list[tuple[str, str]]) -> tuple[list[str], list[str], bool]
     """(numbered ADR paths changed ACMRT, numbered ADR paths ADDED, README.md changed).
 
     ONE filter for the staged index and for every commit --ci reads, so the two
-    modes cannot disagree about what a change set holds.  Paths come from `-z`
-    output, so a non-ASCII name is not quoted out of the match.  No rename
-    detection: a renamed ADR is an A on its new path.  A type change (T: an ADR
-    swapped for a symlink, or back) is a change (bug-log #335 review, N2).  README
-    counts in any status.
+    modes cannot disagree about what a change set holds.  Pairs are `--raw -z`
+    entries, (":<mode> <mode> <oid> <oid> <status>", path), so a non-ASCII name is not
+    quoted out of the match.  No rename detection: a renamed ADR is an A on its new
+    path.  A type change (T: an ADR swapped for a symlink, or back) is a change
+    (bug-log #335 review, N2).  An entry is an ADR change only where one side of it
+    is a file by the ONE rule, so a submodule named like an ADR is not one, and an
+    ADR swapped for a submodule is (bug-log #341).  README counts in any status.
     """
     changed: list[str] = []
     added: list[str] = []
     readme = False
-    for status, path in pairs:
+    for meta, path in pairs:
+        f = meta.split(" ")
+        if len(f) != 5 or not f[0].startswith(":"):
+            raise RuntimeError(f"a `--raw -z` entry is {meta!r} for {path!r}, not "
+                               "`:<mode> <mode> <oid> <oid> <status>`")
+        status = f[4]
         if path == README_NAME:
             readme = True
-        elif status[:1] in "ACMRT" and _ADR_PATH_RE.match(path):
+        elif (status[:1] in "ACMRT" and _ADR_PATH_RE.match(path)
+              and any(m != "000000" and _is_file_entry(m) for m in (f[0][1:], f[1]))):
             changed.append(path)
             if status[:1] == "A":
                 added.append(path)
@@ -149,7 +169,7 @@ def _classify(pairs: list[tuple[str, str]]) -> tuple[list[str], list[str], bool]
 
 
 def _z_pairs(out: str) -> list[tuple[str, str]]:
-    """`--name-status -z` output as (status, path) pairs, for both modes.
+    """`--raw -z` output as (meta, path) pairs, for every read in both modes.
 
     Without rename detection every entry is two tokens.  An odd count means an entry
     of another shape (a rename or copy is three), and pairing it off would drop or
@@ -161,14 +181,14 @@ def _z_pairs(out: str) -> list[tuple[str, str]]:
         tokens.pop()
     if len(tokens) % 2:
         raise RuntimeError(
-            f"`--name-status -z` gave an odd token count ({len(tokens)}), so an entry is not "
-            "(status, path), such as a rename; no change set is judged from it"
+            f"a `-z` listing gave an odd token count ({len(tokens)}), so an entry is not "
+            "(meta, path), such as a rename; nothing is judged from it"
         )
     return list(zip(tokens[0::2], tokens[1::2]))
 
 
 def _staged_changes(repo_root: Path = REPO_ROOT) -> list[tuple[str, str]]:
-    """The staged index's (status, path) pairs under the decisions directory.
+    """The staged index's `--raw` (meta, path) pairs under the decisions directory.
 
     Ambient environment ON PURPOSE: under `git commit -a` the hook's GIT_INDEX_FILE
     names the index being committed (pinned by the self-test's c17).
@@ -176,8 +196,8 @@ def _staged_changes(repo_root: Path = REPO_ROOT) -> list[tuple[str, str]]:
     """
     try:
         result = subprocess.run(
-            ["git", "diff", "--cached", "--no-color", "--no-renames", "--name-status", "-z",
-             "--", ADR_DIR_NAME],
+            ["git", "diff", "--cached", "--no-color", "--no-renames", "--ignore-submodules=none", "--raw",
+             "--no-abbrev", "-z", "--", ADR_DIR_NAME],
             cwd=repo_root, capture_output=True, text=True, encoding="utf-8",
             errors="surrogateescape", check=False,
         )
@@ -188,6 +208,131 @@ def _staged_changes(repo_root: Path = REPO_ROOT) -> list[tuple[str, str]]:
             f"git diff --cached failed (rc={result.returncode}): {result.stderr.strip()}"
         )
     return _z_pairs(result.stdout)
+
+
+def _is_file_entry(mode: str) -> bool:
+    """Whether a tree's or the index's entry counts as an ADR file: not a tree (40000) or a
+    submodule (160000); a symlink counts.  ONE rule for every reader of a commit's own
+    content: _tree_view (both modes' (a) (c) (d)), _trees_at (--ci's per-commit (a) (d)) and
+    _classify ((b) in both modes) (bug-log #341).
+    """
+    return mode.lstrip("0") not in ("40000", "160000")
+
+
+def _git_bytes(repo_root: Path, *args: str, stdin: bytes = b"", ambient: bool) -> bytes:
+    """`git <args>`, bytes out.  `ambient`: the hook's environment, ON PURPOSE, for the staged
+    reads (under `git commit -a` or `git commit <paths>` it names the index being committed,
+    see _staged_changes); otherwise _clean_env(), for a commit's tree (--ci)."""
+    try:
+        proc = subprocess.run(["git", *args], cwd=repo_root, input=stdin, capture_output=True,
+                              env=None if ambient else _clean_env(), check=False)
+    except FileNotFoundError as exc:
+        raise RuntimeError("git not found on PATH") from exc
+    if proc.returncode != 0:
+        sub = next((a for a in args if not a.startswith("-") and "=" not in a), "")
+        raise RuntimeError(
+            f"git {sub} failed (rc={proc.returncode}): {proc.stderr.decode('utf-8', 'replace').strip()}"
+        )
+    return proc.stdout
+
+
+def _universal_newlines(text: str) -> str:
+    """CRLF and a lone CR read as LF, as Python's text mode reads a file: the disk read
+    (`Path.read_text`) gave the lint its text that way until bug-log #341, so a CRLF ADR's
+    frontmatter parses (pinned by c40; bug-log #341 review, R3)."""
+    return text.replace("\r\n", "\n").replace("\r", "\n")
+
+
+# git's own limit: 2.50.1 resolves a chain of 40 symlinks in a tree and refuses 41
+# (`cat-file --batch-check --follow-symlinks`, measured for bug-log #341).
+_SYMLINK_HOPS = 40
+
+# The listing options both views share.  git's config can change what a listing shows:
+# diff.ignoreSubmodules hides a gitlink from the index's, submodule.<name>.ignore from both
+# (measured, bug-log #341), so the flag puts every entry in front of the ONE file rule.  The
+# (b) reads pass it too (_staged_changes, _commit_changes), for the same reason.
+_VIEW_OPTS = ("--no-color", "--no-renames", "--ignore-submodules=none", "--raw", "--no-abbrev", "-z")
+
+
+def _tree_view(repo_root: Path, commit: str | None) -> tuple[list[Path], Callable[[Path], str], set[str]] | None:
+    """The decisions directory as a commit holds it: its numbered ADR files, a reader of each
+    one's text, and README.md's Registry ids (bug-log #341).  `commit` None: the COMMIT BEING
+    MADE, off the index (the staged mode); a commit id: that commit's tree (--ci, at HEAD).
+
+    The listing is a diff against the empty tree.  For the index, `git diff --cached`: an
+    intent-to-add entry (`git add -N`) is not listed, because the commit leaves it out; an
+    unmerged entry is `U`, which is refused; a sparse index is expanded in memory
+    (index.sparse=false: a sparse index lists the decisions directory as one 040000 entry,
+    and nothing in it).  The ambient environment is kept ON PURPOSE (pinned by c30).  For a
+    commit, the plumbing `git diff-tree -r` in _clean_env().  Both go through _z_pairs, one
+    `git cat-file --batch` by object id, the ONE file rule, and one reader: a symlink is
+    followed inside the decisions directory as that commit holds it; one that leaves it,
+    dangles or loops reads as (c) "cannot read file".  A blob's text is UTF-8 with universal
+    newlines, as the disk read gave it (_universal_newlines).  Returns None (error printed) if
+    README.md is not there or cannot be read; raises RuntimeError if git fails or answers
+    what it was not asked.
+    """
+    ambient = commit is None
+    where = "in the index" if ambient else f"at HEAD {commit[:12]}"
+    empty = _git_bytes(repo_root, "hash-object", "-t", "tree", "--stdin", ambient=ambient).decode("ascii").strip()
+    if ambient:
+        raw = _git_bytes(repo_root, "-c", "index.sparse=false", "-c", "advice.sparseIndexExpanded=false",
+                         "diff", "--cached", *_VIEW_OPTS, empty, "--", ADR_DIR_NAME, ambient=True)
+    else:
+        raw = _git_bytes(repo_root, "diff-tree", "-r", *_VIEW_OPTS, empty, commit, "--", ADR_DIR_NAME,
+                         ambient=False)
+    entries: dict[str, tuple[str, str]] = {}
+    for meta, path in _z_pairs(raw.decode("utf-8", "surrogateescape")):
+        f = meta.split(" ")
+        if len(f) != 5 or f[4] not in (("A", "U") if ambient else ("A",)):
+            raise RuntimeError(f"a listing against the empty tree gave {meta!r} for {path!r} ({where})")
+        if f[4] == "U":
+            raise RuntimeError(f"{path} is unmerged in the index, so the commit being made has no one version of it")
+        entries[path] = (f[1], f[3])
+    want = sorted({oid for mode, oid in entries.values() if _is_file_entry(mode)})
+    blobs: dict[str, bytes] = {}
+    if want:
+        out = _git_bytes(repo_root, "cat-file", "--batch", stdin="".join(o + "\n" for o in want).encode("ascii"),
+                         ambient=ambient)
+        pos = 0
+        for oid in want:
+            nl = out.index(b"\n", pos)
+            header = out[pos:nl].split()
+            pos = nl + 1
+            if len(header) != 3 or header[0].decode("ascii") != oid or header[1] != b"blob":
+                raise RuntimeError(f"git cat-file --batch gave {b' '.join(header)!r} for object {oid} ({where})")
+            size = int(header[2])
+            blobs[oid] = out[pos:pos + size]
+            pos += size + 1
+
+    def text(path: str) -> str:
+        """What the commit holds at `path`, symlinks followed; OSError where it holds no text."""
+        at = path
+        for _ in range(_SYMLINK_HOPS + 1):
+            if at not in entries or not _is_file_entry(entries[at][0]):
+                via = f" (the target of {path})" if at != path else ""
+                raise OSError(f"{at} is not a file {where}{via}")
+            mode, oid = entries[at]
+            if mode != "120000":
+                try:
+                    return _universal_newlines(blobs[oid].decode("utf-8"))
+                except UnicodeDecodeError as exc:
+                    raise OSError(f"{at} is not UTF-8 {where}: {exc}") from exc
+            target = blobs[oid].decode("utf-8", "surrogateescape")
+            at = target if target.startswith("/") else posixpath.normpath(posixpath.join(posixpath.dirname(at), target))
+        raise OSError(f"{path}: more than {_SYMLINK_HOPS} symlinks")
+
+    try:
+        readme = text(README_NAME)
+    except OSError as exc:
+        if README_NAME not in entries:
+            print(f"adr-registry-check: error: {README_NAME} not found {where} "
+                  f"({'the commit being made' if ambient else 'that commit'} has none)", file=sys.stderr)
+        else:
+            print(f"adr-registry-check: error: cannot read README {where}: {exc}", file=sys.stderr)
+        return None
+    paths = {repo_root / p: p for p in sorted(entries) if _ADR_PATH_RE.match(p) and _is_file_entry(entries[p][0])}
+    return list(paths), lambda adr: text(paths[adr]), _parse_registered_ids(readme)
 
 
 # ---------------------------------------------------------------------------
@@ -222,16 +367,6 @@ def _parse_registered_ids(readme_text: str) -> set[str]:
 # ---------------------------------------------------------------------------
 # ADR file discovery + frontmatter parse (D-ADR-4).
 # ---------------------------------------------------------------------------
-
-def _discover_adr_files(adr_dir: Path = ADR_DIR) -> list[Path]:
-    """Glob _bmad-output/planning-artifacts/architecture/decisions/[0-9][0-9][0-9][0-9]-*.md.
-
-    The pattern structurally excludes README.md and TEMPLATE.md (R1.3).
-    """
-    files = sorted(adr_dir.glob("[0-9][0-9][0-9][0-9]-*.md"))
-    # Belt-and-suspenders guard (SHOULD per D-ADR-4).
-    return [f for f in files if f.name not in {"README.md", "TEMPLATE.md"}]
-
 
 def _adr_number(path: Path) -> str:
     """Extract the zero-padded 4-digit ADR number from the filename."""
@@ -301,6 +436,7 @@ def _check_invariants(
     staged_adr_paths: list[str] | None,   # None = (b) not read here (--ci reads it per commit)
     readme_is_staged: bool,
     repo_root: Path = REPO_ROOT,
+    read_text: Callable[[Path], str] | None = None,   # None = the disk: _SelfTest's fixtures only; the CLI passes _tree_view's
 ) -> list[DriftRow]:
     """Run invariants (a), (b), (c), (d).  Returns a list of drift rows (empty = clean).
 
@@ -321,6 +457,7 @@ def _check_invariants(
         staged_adr_paths=staged_adr_paths,
         readme_is_staged=readme_is_staged,
         repo_root=repo_root,
+        read_text=read_text,
     )
 
 
@@ -328,22 +465,11 @@ def _check_invariants(
 # Main logic.
 # ---------------------------------------------------------------------------
 
-def _read_tree(repo_root: Path) -> tuple[list[Path], set[str]] | None:
-    """The working tree's ADR files and Registry ids, or None (error printed) if unreadable."""
-    readme = repo_root / README_NAME
-    if not readme.exists():
-        print(f"adr-registry-check: error: {readme} not found", file=sys.stderr)
-        return None
-    try:
-        readme_text = readme.read_text(encoding="utf-8")
-    except OSError as exc:
-        print(f"adr-registry-check: error: cannot read README: {exc}", file=sys.stderr)
-        return None
-    return _discover_adr_files(repo_root / ADR_DIR_NAME), _parse_registered_ids(readme_text)
-
-
 def _run_pre_commit(repo_root: Path = REPO_ROOT) -> int:
-    """Run all invariants in pre-commit (staged-diff) mode.  Returns exit code."""
+    """Run all invariants off the INDEX (bug-log #341): (a) (c) (d) on the commit being made, the
+    decisions directory as the index holds it; (b) on the staged diff, the index against HEAD,
+    which under `git commit --amend` is the commit being replaced (bug-log #349).  Returns exit
+    code."""
     if os.environ.get("GITHUB_ACTIONS") == "true":
         print(
             "adr-registry-check: error: the staged mode reads the index, and a CI checkout "
@@ -351,19 +477,19 @@ def _run_pre_commit(repo_root: Path = REPO_ROOT) -> int:
             file=sys.stderr,
         )
         return 2
-    tree = _read_tree(repo_root)
-    if tree is None:
-        return 2
-    adr_files, registered_ids = tree
     try:
+        tree = _tree_view(repo_root, None)
+        if tree is None:
+            return 2
         staged_adr_paths, _, readme_is_staged = _classify(_staged_changes(repo_root))
     except RuntimeError as exc:
         print(
-            f"adr-registry-check: error: cannot read the staged index; (b) same-commit check "
-            f"cannot run: {exc}",
+            f"adr-registry-check: error: cannot read the staged index, so no invariant can be "
+            f"checked: {exc}",
             file=sys.stderr,
         )
         return 2
+    adr_files, read_text, registered_ids = tree
 
     drifts = _check_invariants(
         adr_files=adr_files,
@@ -371,9 +497,12 @@ def _run_pre_commit(repo_root: Path = REPO_ROOT) -> int:
         staged_adr_paths=staged_adr_paths,
         readme_is_staged=readme_is_staged,
         repo_root=repo_root,
+        read_text=read_text,
     )
     if drifts:
         _emit_drift_table(drifts)
+        print("adr-registry-check: read off the index, the commit being made: a change on disk "
+              "that is not staged is not in it (bug-log #341)", file=sys.stderr)
         return 1
     b = (
         f"{len(staged_adr_paths)} staged ADR path(s), README staged"
@@ -419,8 +548,8 @@ def _commit_changes(
 
     Per commit: (sha, ADR paths changed, ADR paths added, README changed, the decisions
     directory touched), through _z_pairs and _classify.  Plumbing only (rev-list,
-    diff-tree), -z, no rename detection, limited to the decisions directory.  A merge
-    commit is counted, not checked.
+    diff-tree), --raw -z, no rename detection, limited to the decisions directory.  A
+    merge commit is counted, not checked.
     """
     rl = _git_ci(repo_root, "rev-list", "--reverse", "--no-merges", f"{mark}..HEAD")
     mg = _git_ci(repo_root, "rev-list", "--count", "--merges", f"{mark}..HEAD")
@@ -429,8 +558,9 @@ def _commit_changes(
     shas = rl.stdout.split()
     if not shas:
         return [], int(mg.stdout.strip())
-    dt = _git_ci(repo_root, "diff-tree", "--stdin", "--root", "-r", "--name-status",
-                 "--no-renames", "-z", "--", ADR_DIR_NAME, stdin="\n".join(shas) + "\n")
+    dt = _git_ci(repo_root, "diff-tree", "--stdin", "--root", "-r", "--raw", "--no-abbrev",
+                 "--no-renames", "--ignore-submodules=none", "-z", "--", ADR_DIR_NAME,
+                 stdin="\n".join(shas) + "\n")
     if dt.returncode != 0:
         raise RuntimeError(f"git diff-tree failed: {dt.stderr.strip()}")
     blocks: dict[str, list[str]] = {s: [] for s in shas}
@@ -453,7 +583,7 @@ def _trees_at(repo_root: Path, shas: list[str]) -> dict[str, tuple[dict[str, lis
     One `git cat-file --batch` over `<sha>:<decisions dir>` (a tree object) and
     `<sha>:<README>`.  A missing directory or README reads as empty, so its absence is
     drift, not a skip.  A top-level entry that is not a tree or a submodule is a file
-    (a symlink too, as the on-disk glob sees it), named through _ADR_PATH_RE.
+    (a symlink too), by the ONE rule, named through _ADR_PATH_RE.
     """
     req = "".join(f"{s}:{ADR_DIR_NAME}\n{s}:{README_NAME}\n" for s in shas)
     try:
@@ -493,7 +623,7 @@ def _trees_at(repo_root: Path, shas: list[str]) -> dict[str, tuple[dict[str, lis
                 i = nul + 1 + width
                 path = f"{ADR_DIR_NAME}/{name}"
                 m = _ADR_PATH_RE.match(path)
-                if m and mode not in (b"40000", b"160000"):
+                if m and _is_file_entry(mode.decode("ascii")):
                     files.setdefault(m.group(1), []).append(path)
         ids = (_parse_registered_ids(readme[2].decode("utf-8", "replace"))
                if readme is not None and readme[1] == b"blob" else set())
@@ -512,12 +642,9 @@ def _run_ci(
     mark: str = ENFORCED_FROM,
     waivers: dict[str, str] | None = None,
 ) -> int:
-    """(a) (c) (d) on the tree; per commit in mark..HEAD: (b), and (a) and (d) in its own tree."""
+    """(a) (c) (d) in HEAD's tree (bug-log #341); per commit in mark..HEAD: (b), and (a) and
+    (d) in its own tree."""
     waivers = WAIVED_COMMITS if waivers is None else waivers
-    tree = _read_tree(repo_root)
-    if tree is None:
-        return 2
-    adr_files, registered_ids = tree
     err = "adr-registry-check: error: cannot measure:"
     try:
         sh = _git_ci(repo_root, "rev-parse", "--is-shallow-repository")
@@ -540,6 +667,10 @@ def _run_ci(
                   "waiver can be shown to be on main", file=sys.stderr)
             return 2
         head = _git_ci(repo_root, "rev-parse", "HEAD").stdout.strip()
+        tree = _tree_view(repo_root, head)   # (a) (c) (d) at HEAD: its tree, not the disk (bug-log #341)
+        if tree is None:
+            return 2
+        adr_files, read_text, registered_ids = tree
         commits, merges = _commit_changes(repo_root, mark)
         snap = [sha for sha, _, _, _, touched_dir in commits if touched_dir]
         trees = _trees_at(repo_root, snap) if snap else {}
@@ -550,7 +681,7 @@ def _run_ci(
 
     drifts = _check_invariants(
         adr_files=adr_files, registered_ids=registered_ids,
-        staged_adr_paths=None, readme_is_staged=False, repo_root=repo_root,
+        staged_adr_paths=None, readme_is_staged=False, repo_root=repo_root, read_text=read_text,
     )
     waive = "main is not amended: waive it in WAIVED_COMMITS with its bug-log id"
     breaking: dict[str, list[DriftRow]] = {}
@@ -816,7 +947,8 @@ _FIXTURE_ENV = {"GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1",
                 "GIT_COMMITTER_DATE": "2026-01-01T00:00:00+0000"}
 
 # The cases that must run: a case renamed off the `test_` prefix, or deleted, fails the run.
-_SELF_TEST_FLOOR = 49
+# 65 = the `test_` methods of both classes: _SelfTest's 7 and _ModeSelfTest's 58.
+_SELF_TEST_FLOOR = 65
 
 
 class _ModeSelfTest(unittest.TestCase):
@@ -870,10 +1002,11 @@ class _ModeSelfTest(unittest.TestCase):
     def dir(self) -> Path:
         return self.root / ADR_DIR_NAME
 
-    def g(self, *a: str, env: dict[str, str] | None = None, root: Path | None = None) -> str:
+    def g(self, *a: str, env: dict[str, str] | None = None, root: Path | None = None,
+          stdin: str | None = None) -> str:
         p = subprocess.run(
             ["git", "-C", str(root or self.root), *_PIN, *a], capture_output=True, text=True,
-            env={**_clean_env(), **_FIXTURE_ENV, **(env or {})},
+            env={**_clean_env(), **_FIXTURE_ENV, **(env or {})}, input=stdin,
         )
         if p.returncode != 0:
             raise AssertionError(f"fixture: git {' '.join(a)} failed: {p.stderr.strip()}")
@@ -906,9 +1039,6 @@ class _ModeSelfTest(unittest.TestCase):
     def push(self) -> None:
         self.g("update-ref", ORIGIN_MAIN, "HEAD")
 
-    def n_files(self, root: Path | None = None) -> int:
-        return len(list(((root or self.root) / ADR_DIR_NAME).glob("[0-9][0-9][0-9][0-9]-*.md")))
-
     def ci(self, mark: str | None = None, waivers: dict[str, str] | None = None,
            root: Path | None = None) -> tuple[int, str, str]:
         out, err = io.StringIO(), io.StringIO()
@@ -937,7 +1067,7 @@ class _ModeSelfTest(unittest.TestCase):
         self.commit("adr + readme", "0001-a.md", "README.md")
         rc, out, err = self.ci()
         self.assertEqual(rc, 0, out + err)
-        self.assertIn(f"(ci, {self.mark[:12]}..{self.head()[:12]}): PASS — {self.n_files()} ADR files, "
+        self.assertIn(f"(ci, {self.mark[:12]}..{self.head()[:12]}): PASS — 1 ADR files, "
                       "1 Registry rows: (a) (c) (d) hold", out)
         self.assertIn("1 commit(s) checked: 1 changed 1 ADR path(s), 0 ADR(s) added; (a) and (d) read at "
                       "1 commit(s) that touch the decisions directory; 0 waived; 0 merge(s) counted, not checked",
@@ -1078,20 +1208,44 @@ class _ModeSelfTest(unittest.TestCase):
 
     def test_c08d_readme_missing_both_modes(self) -> None:
         (self.dir / "README.md").unlink()
+        # Gone from disk only: HEAD's tree (--ci) and the index (the staged mode) still hold it
+        # (bug-log #341).
         for name, run in (("ci", self.ci), ("staged", self.staged)):
-            with self.subTest(mode=name):
+            with self.subTest(mode=name, gone="disk"):
                 rc, out, err = run()
-                self.assertEqual(rc, 2, out + err)
-                self.assertIn("not found", err)
+                self.assertEqual(rc, 0, out + err)
+                self.assertIn("PASS — 1 ADR files, 1 Registry rows", out)
+        self.g("rm", "-q", "--cached", README_NAME)      # gone from the index too, not from HEAD
+        rc, out, err = self.staged()
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("not found in the index", err)
+        rc, out, err = self.ci()
+        self.assertEqual(rc, 0, out + err)
+        self.g("commit", "-qm", "README gone")          # gone from HEAD
+        self.mark = self.head()
+        rc, out, err = self.ci()
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn(f"not found at HEAD {self.mark[:12]}", err)
 
     def test_c08g_readme_unreadable_both_modes(self) -> None:
         (self.dir / "README.md").unlink()
         (self.dir / "README.md").mkdir()
-        for name, run in (("ci", self.ci), ("staged", self.staged)):
-            with self.subTest(mode=name):
+        for name, run in (("ci", self.ci), ("staged", self.staged)):   # unreadable on disk only
+            with self.subTest(mode=name, where="disk"):
                 rc, out, err = run()
-                self.assertEqual(rc, 2, out + err)
-                self.assertIn("cannot read README", err)
+                self.assertEqual(rc, 0, out + err)
+        (self.dir / "README.md").rmdir()
+        (self.dir / "README.md").write_bytes(b"\xff\xfe not UTF-8\n")
+        self.g("add", README_NAME)     # unreadable IN the index, not at HEAD
+        rc, out, err = self.staged()
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("cannot read README in the index", err)
+        self.assertEqual(self.ci()[0], 0)
+        self.g("commit", "-qm", "README not UTF-8")     # unreadable AT HEAD
+        self.mark = self.head()
+        rc, out, err = self.ci()
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn(f"cannot read README at HEAD {self.mark[:12]}", err)
 
     def test_c08e_not_a_repository_both_modes(self) -> None:
         plain = self.tmp / "plain"
@@ -1125,15 +1279,12 @@ class _ModeSelfTest(unittest.TestCase):
     def test_c10a_staged_pass_line(self) -> None:
         rc, out, err = self.staged()
         self.assertEqual(rc, 0, out + err)
-        self.assertIn(f"(staged index): PASS — {self.n_files()} ADR files, 1 Registry rows: (a) (c) (d) hold; "
+        self.assertIn("(staged index): PASS — 1 ADR files, 1 Registry rows: (a) (c) (d) hold; "
                       "(b) no numbered ADR staged, so it did not apply", out)
 
     def test_c10b_staged_refuses_in_ci(self) -> None:
-        os.environ["GITHUB_ACTIONS"] = "true"
-        try:
+        with mock.patch.dict(os.environ, {"GITHUB_ACTIONS": "true"}):   # restored, not deleted
             rc, out, err = self.staged()
-        finally:
-            del os.environ["GITHUB_ACTIONS"]
         self.assertEqual(rc, 2, out + err)
         self.assertIn("run --ci", err)
 
@@ -1148,7 +1299,7 @@ class _ModeSelfTest(unittest.TestCase):
         self.stage("0001-a.md", "0002-a.md", "README.md")
         rc, out, err = self.staged()
         self.assertEqual(rc, 0, out + err)
-        self.assertIn(f"PASS — {self.n_files()} ADR files, 2 Registry rows", out)
+        self.assertIn("PASS — 2 ADR files, 2 Registry rows", out)
         self.assertIn("(b) 2 staged ADR path(s), README staged", out)
 
     # --- c11 the CLI: --ci reaches _run_ci with the declared defaults ---
@@ -1191,7 +1342,7 @@ class _ModeSelfTest(unittest.TestCase):
         self.commit("both + readme", "0001-a.md", "0002-a.md", "README.md")
         rc, out, err = self.ci()
         self.assertEqual(rc, 0, out + err)
-        self.assertIn(f"(ci, {self.mark[:12]}..{self.head()[:12]}): PASS — {self.n_files()} ADR files, "
+        self.assertIn(f"(ci, {self.mark[:12]}..{self.head()[:12]}): PASS — 2 ADR files, "
                       "2 Registry rows", out)
         self.assertIn("1 commit(s) checked: 1 changed 2 ADR path(s), 0 ADR(s) added", out)
 
@@ -1237,11 +1388,8 @@ class _ModeSelfTest(unittest.TestCase):
         self.touch("0001-a.md")
         self.g("add", f"{ADR_DIR_NAME}/0001-a.md", env={"GIT_INDEX_FILE": str(alt)})
         self.assertEqual(self.g("diff", "--cached", "--name-only"), "", "premise: .git/index is clean")
-        os.environ["GIT_INDEX_FILE"] = str(alt)
-        try:
+        with mock.patch.dict(os.environ, {"GIT_INDEX_FILE": str(alt)}):   # restored, not deleted
             rc, out, err = self.staged()
-        finally:
-            del os.environ["GIT_INDEX_FILE"]
         self.assertEqual(rc, 1, out + err)
         self.assertIn("README.md not staged in this commit", err)
         rc, out, err = self.staged()
@@ -1257,12 +1405,9 @@ class _ModeSelfTest(unittest.TestCase):
         self.g("add", "v.txt", root=victim)
         vidx = victim / ".git" / "index"
         before = vidx.read_bytes()
-        os.environ.update(GIT_DIR=str(victim / ".git"), GIT_INDEX_FILE=str(vidx))
-        try:
+        with mock.patch.dict(os.environ, {"GIT_DIR": str(victim / ".git"), "GIT_INDEX_FILE": str(vidx)}):
             sha = self.commit("adr only", "0001-a.md")
             rc, out, err = self.ci()
-        finally:
-            del os.environ["GIT_DIR"], os.environ["GIT_INDEX_FILE"]
         self.assertEqual(rc, 1, out + err)
         self.assertIn(f"commit {sha[:12]}", err)
         self.assertEqual(vidx.read_bytes(), before, "the victim index was written")
@@ -1317,6 +1462,8 @@ class _ModeSelfTest(unittest.TestCase):
         self.assertEqual(_z_pairs("M\0a\0A\0b\0"), [("M", "a"), ("A", "b")])
         with self.assertRaises(RuntimeError):
             _z_pairs("R100\0a\0b\0M\0c\0")
+        with self.assertRaises(RuntimeError):     # a --name-status entry is not a --raw one
+            _classify([("M", f"{ADR_DIR_NAME}/0001-a.md")])
         self.commit("adr + readme", "0001-a.md", "README.md")
         self.stage("0001-a.md", "README.md")
         real = _z_pairs
@@ -1328,6 +1475,9 @@ class _ModeSelfTest(unittest.TestCase):
                     rc, out, err = run()
                 self.assertEqual(rc, 2, out + err)
                 self.assertIn("odd token count", err)
+        with mock.patch.object(sys.modules[__name__], "_z_pairs", side_effect=real) as zp:
+            rc, out, err = self.staged()
+        self.assertEqual((rc, zp.call_count), (0, 2), "both staged reads go through the ONE parser (bug-log #341)")
 
     # --- c21 a type change is a change: an ADR swapped for a symlink needs the README (review N2) ---
     def test_c21_type_change_counts(self) -> None:
@@ -1411,6 +1561,294 @@ class _ModeSelfTest(unittest.TestCase):
         rc, out, err = self.ci()
         self.assertEqual(rc, 0, out + err)
 
+    # --- c26-c35 the staged mode reads the COMMIT BEING MADE, not the disk (bug-log #341) ---
+    def test_c26_unstaged_drift_is_not_in_the_commit(self) -> None:   # partner: c16, the same drift staged
+        for name, make, _ in self._tree_drifts():
+            with self.subTest(invariant=name):
+                self.fresh(["0001"])
+                make()                      # on disk only
+                rc, out, err = self.staged()
+                self.assertEqual(rc, 0, out + err)
+                self.assertIn("(staged index): PASS — 1 ADR files, 1 Registry rows", out)
+
+    def _staged_drift_then_disk_repair(self) -> list[tuple[str, Callable[[], None], str, int]]:
+        def a() -> None:            # the #341 W2 shape: the row on disk only
+            self.write_adr("0002")
+            self.touch("README.md")
+            self.g("add", "-A")
+            self.write_readme(["0001", "0002"])
+        def c() -> None:
+            self.write_adr("0001", status="in-progress")
+            self.touch("README.md")
+            self.g("add", "-A")
+            self.write_adr("0001")
+        def d() -> None:
+            self.write_readme(["0001", "0009"])
+            self.g("add", "-A")
+            self.write_adr("0009")
+        # the last field: the ADR files and Registry rows once the repair is staged too
+        return [("a", a, "(a) registry-row-missing", 2), ("c", c, "(c) status-out-of-enum", 1),
+                ("d", d, "(d) decision-file-missing", 2)]
+
+    def test_c27_a_drift_repaired_on_disk_only_is_in_the_commit(self) -> None:
+        for name, make, invariant, _ in self._staged_drift_then_disk_repair():
+            with self.subTest(invariant=name):
+                self.fresh(["0001"])
+                make()
+                rc, out, err = self.staged()
+                self.assertEqual(rc, 1, out + err)
+                self.assertIn(invariant, err)
+                self.assertIn("a change on disk that is not staged is not in it", err)
+
+    def test_c28_the_repair_staged_too(self) -> None:                 # partner of c27
+        for name, make, _, n in self._staged_drift_then_disk_repair():
+            with self.subTest(invariant=name):
+                self.fresh(["0001"])
+                make()
+                self.g("add", "-A")
+                rc, out, err = self.staged()
+                self.assertEqual(rc, 0, out + err)
+                self.assertIn(f"(staged index): PASS — {n} ADR files, {n} Registry rows", out)
+                self.assertNotIn("a change on disk that is not staged is not in it", out + err)
+
+    def test_c29_the_pass_line_counts_the_index(self) -> None:        # partner: c28's (a), the same pair staged
+        self.write_adr("0003")
+        self.write_readme(["0001", "0003"])      # an ADR and its row, consistent, on disk only
+        rc, out, err = self.staged()
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("(staged index): PASS — 1 ADR files, 1 Registry rows", out)
+
+    def test_c30_index_reads_follow_git_index_file(self) -> None:
+        alt = self.root / ".git" / "alt-index"
+        alt.write_bytes((self.root / ".git" / "index").read_bytes())
+        self.write_adr("0002")
+        self.write_readme(["0001", "0002"])
+        self.g("add", "-A", env={"GIT_INDEX_FILE": str(alt)})
+        self.assertEqual(self.g("diff", "--cached", "--name-only"), "", "premise: .git/index is clean")
+        with mock.patch.dict(os.environ, {"GIT_INDEX_FILE": str(alt)}):   # as `git commit -a` hands it over
+            rc, out, err = self.staged()
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("(staged index): PASS — 2 ADR files, 2 Registry rows", out)
+        rc, out, err = self.staged()
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("(staged index): PASS — 1 ADR files, 1 Registry rows", out)
+
+    def test_c31_a_symlinked_adr_reads_its_target_in_the_index(self) -> None:
+        def chain(n: int) -> list[tuple[str, str]]:   # 0001-a.md -> l2 -> ... -> l<n> -> body.txt: n links
+            names = ["0001-a.md", *[f"l{i}" for i in range(2, n + 1)]]
+            return list(zip(names, [*names[1:], "body.txt"]))
+        # 40 and 41 are git's, not the subject's: git 2.50.1 resolves a chain of 40 links in a
+        # tree and refuses 41 (cat-file --follow-symlinks, measured for bug-log #341).
+        cases = [  # (label, links, the body's path, the body staged, rc, stderr says)
+            ("the target on disk only", chain(1), "body.txt", False, 1, "is not a file in the index (the target of"),
+            ("the target staged", chain(1), "body.txt", True, 0, None),
+            ("a loop, both staged", [("0001-a.md", "loop.md"), ("loop.md", "0001-a.md")], None, False, 1, "symlinks"),
+            ("40 links", chain(40), "body.txt", True, 0, None),
+            ("41 links", chain(41), "body.txt", True, 1, "more than 40 symlinks"),
+            ("a target outside the directory, staged", [("0001-a.md", "../outside.md")], "../outside.md", True, 1,
+             "is not a file in the index (the target of"),
+        ]
+        for label, links, body, staged, want, says in cases:
+            with self.subTest(case=label):
+                self.fresh(["0001"])
+                (self.dir / "0001-a.md").unlink()
+                if body is not None:
+                    (self.dir / body).write_text(_SelfTest._make_adr("0001"), encoding="utf-8")
+                for name, target in links:
+                    os.symlink(target, self.dir / name)
+                self.g("add", *[f"{ADR_DIR_NAME}/{name}" for name, _ in links])
+                self.stage("README.md")
+                if staged:
+                    self.g("add", posixpath.normpath(f"{ADR_DIR_NAME}/{body}"))
+                rc, out, err = self.staged()
+                self.assertEqual(rc, want, out + err)
+                if says:
+                    self.assertIn(says, err)
+
+    def test_c32_an_unmerged_entry_is_exit_2(self) -> None:
+        mode, oid, _ = self.g("ls-files", "-s", README_NAME).split("\t")[0].split(" ")
+        self.g("update-index", "--index-info", stdin=(
+            f"0 {'0' * 40}\t{README_NAME}\n{mode} {oid} 1\t{README_NAME}\n{mode} {oid} 2\t{README_NAME}\n"))
+        rc, out, err = self.staged()
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("is unmerged in the index", err)
+        self.g("add", README_NAME)     # resolved
+        rc, out, err = self.staged()
+        self.assertEqual(rc, 0, out + err)
+
+    def _submodule_cases(self, *, hiding: bool) -> None:
+        cases = [  # (label, path, a gitlink, README touched, (staged rc, ci rc), a (b) row)
+            ("a gitlink, no row, README touched", "0002-sub.md", True, True, (0, 0), False),
+            ("a file, no row, README touched", "0002-sub.md", False, True, (1, 1), False),
+            ("a gitlink, no row, README untouched", "0002-sub.md", True, False, (0, 0), False),
+            ("an ADR swapped for a gitlink, README untouched", "0001-a.md", True, False, (1, 1), True),
+        ]
+        for label, name, gitlink, touch, want, b_row in cases:
+            with self.subTest(case=label):
+                self.fresh(["0001"])
+                path = f"{ADR_DIR_NAME}/{name}"
+                if hiding:
+                    self.g("config", "diff.ignoreSubmodules", "all")
+                    (self.root / ".gitmodules").write_text(
+                        f'[submodule "s"]\n\tpath = {path}\n\turl = ./s\n\tignore = all\n', encoding="utf-8")
+                    self.g("add", ".gitmodules")
+                if gitlink:
+                    self.g("update-index", "--add", "--cacheinfo", f"160000,{self.mark},{path}")
+                else:
+                    self.write_adr("0002", name=name)
+                    self.g("add", path)
+                if touch:
+                    self.stage("README.md")
+                st = self.staged()
+                self.g("commit", "-qm", label)
+                ci = self.ci()
+                self.assertEqual((st[0], ci[0]), want, st[1] + st[2] + ci[1] + ci[2])
+                self.assertEqual(("(b) updated-not-bumped" in st[2], "(b) updated-not-bumped" in ci[2]),
+                                 (b_row, b_row), st[2] + ci[2])
+
+    def test_c33_a_submodule_is_not_an_adr_file_in_either_mode(self) -> None:   # partner: c33b
+        self._submodule_cases(hiding=False)
+
+    def test_c33b_the_rule_not_the_config_leaves_a_submodule_out(self) -> None:
+        # diff.ignoreSubmodules hides a gitlink from the index's listing and a .gitmodules
+        # `ignore = all` from every listing; each read passes --ignore-submodules=none, so the
+        # four outcomes are c33's and the ONE file rule, not the config, leaves a gitlink out
+        # (bug-log #341).
+        self._submodule_cases(hiding=True)
+
+    def test_c34_an_intent_to_add_adr_is_not_in_the_commit(self) -> None:
+        self.write_adr("0002")                                    # a draft with no row
+        self.g("add", "-N", f"{ADR_DIR_NAME}/0002-a.md")          # `git commit` leaves it out
+        rc, out, err = self.staged()
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn("(staged index): PASS — 1 ADR files, 1 Registry rows", out)
+        self.g("add", f"{ADR_DIR_NAME}/0002-a.md")                # staged: now it is in the commit
+        rc, out, err = self.staged()
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("(a) registry-row-missing", err)
+
+    def test_c35_an_index_entry_with_no_object_is_exit_2(self) -> None:
+        path = f"{ADR_DIR_NAME}/0002-a.md"
+        self.g("update-index", "--add", "--info-only", "--cacheinfo", f"100644,{'1' * 40},{path}")
+        rc, out, err = self.staged()
+        self.assertEqual(rc, 2, out + err)
+        self.assertIn("cannot read the staged index", err)
+        self.assertIn("missing", err)
+        self.g("update-index", "--add", "--cacheinfo", f"100644,{self.g('rev-parse', 'HEAD^{tree}')},{path}")
+        rc, out, err = self.staged()               # an object, but a tree, not a blob
+        self.assertEqual(rc, 2, out + err)
+        self.assertRegex(err, r"cannot read the staged index.*gave b'[0-9a-f]+ tree [0-9]+'")
+        self.write_adr("0002")
+        self.write_readme(["0001", "0002"])
+        self.g("add", "-A")                                       # the object written: readable
+        rc, out, err = self.staged()
+        self.assertEqual(rc, 0, out + err)
+
+    # --- c36/c37 --ci's (a) (c) (d) at HEAD read HEAD's tree: not the disk, not the index (bug-log #341) ---
+    def test_c36_ci_a_drift_off_head_is_not_at_head(self) -> None:     # partner: c15, the same drifts committed
+        for name, make, _ in self._tree_drifts():
+            for where in ("disk", "index"):
+                with self.subTest(invariant=name, where=where):
+                    self.fresh(["0001"])
+                    make()
+                    if where == "index":
+                        self.g("add", "-A")
+                    rc, out, err = self.ci()
+                    self.assertEqual(rc, 0, out + err)
+                    self.assertIn(f"(ci, {self.mark[:12]}..{self.mark[:12]}): PASS — 1 ADR files, "
+                                  "1 Registry rows", out)
+
+    def test_c37_ci_a_drift_at_head_repaired_off_head(self) -> None:   # partner: c36
+        for name, make, invariant, _ in self._staged_drift_then_disk_repair():
+            for repair in ("disk", "index"):
+                with self.subTest(invariant=name, repair=repair):
+                    self.fresh(["0001"])
+                    make()                                  # the drift staged, its repair on disk
+                    self.g("commit", "-qm", f"drift {name}")
+                    self.mark = self.head()                 # only the HEAD check can see it
+                    if repair == "index":
+                        self.g("add", "-A")
+                    rc, out, err = self.ci()
+                    self.assertEqual(rc, 1, out + err)
+                    self.assertIn(invariant, err)
+
+    # --- c38 a sparse index is read in full: the decisions directory is not one 040000 entry ---
+    def test_c38_a_sparse_index_is_read_in_full(self) -> None:
+        for drift in (False, True):
+            with self.subTest(drift=drift):
+                self.fresh(["0001"])
+                if drift:                                   # in the commit: an ADR with no row
+                    self.write_adr("0002")
+                    self.touch("README.md")
+                    self.g("add", "-A")
+                    self.g("commit", "-qm", "an ADR with no row")
+                (self.root / "other").mkdir()
+                (self.root / "other" / "x.txt").write_text("outside the cone\n", encoding="utf-8")
+                self.g("add", "other/x.txt")
+                self.g("commit", "-qm", "a directory for the cone")
+                self.g("sparse-checkout", "set", "--cone", "--sparse-index", "other")
+                self.assertIn(f"040000 ", self.g("ls-files", "--sparse", "-s", "--", ADR_DIR_NAME.split("/")[0] + "/"),
+                              "premise: the index holds a sparse-directory entry")
+                self.assertFalse(self.dir.exists(), "premise: the decisions directory is not on disk")
+                rc, out, err = self.staged()
+                self.assertEqual(rc, 1 if drift else 0, out + err)
+                if drift:
+                    self.assertIn("(a) registry-row-missing", err)
+                else:
+                    self.assertIn("(staged index): PASS — 1 ADR files, 1 Registry rows", out)
+
+    # --- c39 --ci reads (c) at HEAD, after the mark: per commit it reads only (b), (a) and (d) ---
+    def test_c39_ci_a_status_drift_after_the_mark(self) -> None:   # the orchestrator's O1 gap
+        self.write_adr("0001", status="in-progress")             # (c) only: the README changes too, for (b)
+        self.touch("README.md")
+        self.g("add", "-A")
+        self.g("commit", "-qm", "a status out of the enum")
+        self.assertNotEqual(self.head(), self.mark, "premise: the drift is after the mark")
+        rc, out, err = self.ci()
+        self.assertEqual(rc, 1, out + err)
+        self.assertIn("(c) status-out-of-enum", err)
+        self.assertIn("status: in-progress", err)
+        for other in ("(a) ", "(b) ", "(d) "):
+            self.assertNotIn(other, err)
+        self.write_adr("0001")                                   # its repair, a later commit
+        self.touch("README.md")
+        self.g("add", "-A")
+        self.g("commit", "-qm", "the status repaired")
+        rc, out, err = self.ci()
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(f"(ci, {self.mark[:12]}..{self.head()[:12]}): PASS — 1 ADR files, 1 Registry rows", out)
+        self.assertIn("2 commit(s) checked", out)
+
+    # --- c40 a CRLF or CR-only ADR blob reads as the disk read gave it (universal newlines) ---
+    def test_c40_crlf_and_cr_adr_blobs_parse_in_both_modes(self) -> None:
+        for bogus in (False, True):
+            with self.subTest(bogus=bogus):
+                self.fresh(["0001"])
+                ids = ["0001", "0002"] + (["0003"] if bogus else [])
+                self.write_readme(ids)
+                ends = {"0001": "\r\n", "0002": "\r", "0003": "\r\n"}
+                for num in ids:
+                    text = _SelfTest._make_adr(num, "bogus" if num == "0003" else "accepted")
+                    raw = text.replace("\n", ends[num]).encode("utf-8")
+                    (self.dir / f"{num}-a.md").write_bytes(raw)
+                    self.g("add", f"{ADR_DIR_NAME}/{num}-a.md")
+                    self.assertEqual(int(self.g("cat-file", "-s", f":{ADR_DIR_NAME}/{num}-a.md")), len(raw),
+                                     "premise: the blob holds the bytes written, its line ends unconverted")
+                self.g("add", f"{ADR_DIR_NAME}/README.md")
+                for mode in ("staged", "ci"):
+                    if mode == "ci":
+                        self.g("commit", "-qm", "ADRs with CRLF and CR line ends")
+                    rc, out, err = self.staged() if mode == "staged" else self.ci()
+                    with self.subTest(mode=mode):
+                        if bogus:                        # read, not skipped: the status is parsed
+                            self.assertEqual(rc, 1, out + err)
+                            self.assertEqual(err.count("(c) status-out-of-enum"), 1, err)
+                            self.assertIn("0003-a.md", err)
+                            self.assertIn("status: bogus", err)
+                        else:
+                            self.assertEqual(rc, 0, out + err)
+                            self.assertIn("PASS — 2 ADR files, 2 Registry rows", out)
+
 
 def _b_drift(adr_paths: list[str], readme_changed: bool, *, observed: str, expected: str) -> DriftRow | None:
     """Invariant (b) for ONE change set (the staged index, or one commit)."""
@@ -1426,6 +1864,7 @@ def _check_invariants_raw(
     staged_adr_paths: list[str] | None,
     readme_is_staged: bool,
     repo_root: Path,
+    read_text: Callable[[Path], str] | None = None,
 ) -> list[DriftRow]:
     """Like _check_invariants but accepts an arbitrary repo_root for relative paths.
 
@@ -1465,7 +1904,7 @@ def _check_invariants_raw(
         except ValueError:
             rel = adr_path.name
         try:
-            text = adr_path.read_text(encoding="utf-8")
+            text = adr_path.read_text(encoding="utf-8") if read_text is None else read_text(adr_path)
         except OSError as exc:
             drifts.append(DriftRow(
                 invariant="(c) status-out-of-enum",
@@ -1518,13 +1957,21 @@ def _run_self_test() -> int:
     and the staged read under test honours it on purpose, so every GIT_* goes for the
     run; GITHUB_ACTIONS goes too, or the staged-mode cases would meet the CI refusal.
     GIT_CEILING_DIRECTORIES is set to the temp root, so a fixture that is not a
-    repository cannot discover one above it.
+    repository cannot discover one above it.  PATH gets git's exec-path first, as a hook
+    gets it from git: the same git, minus macOS's /usr/bin/git shim on each of the run's
+    ~1,300 git starts (bug-log #341: 35-39 s run alone without it, 15 s with it).
     """
     saved = dict(os.environ)
     try:
         for key in [k for k in os.environ if k.startswith("GIT_") or k == "GITHUB_ACTIONS"]:
             del os.environ[key]
         os.environ["GIT_CEILING_DIRECTORIES"] = str(Path(tempfile.gettempdir()).resolve())
+        try:
+            exec_path = subprocess.run(["git", "--exec-path"], capture_output=True, text=True).stdout.strip()
+        except OSError:
+            exec_path = ""
+        if exec_path and shutil.which("git", path=exec_path):
+            os.environ["PATH"] = exec_path + os.pathsep + os.environ.get("PATH", "")
         loader = unittest.TestLoader()
         suite = unittest.TestSuite(
             [loader.loadTestsFromTestCase(_SelfTest), loader.loadTestsFromTestCase(_ModeSelfTest)]
@@ -1558,8 +2005,10 @@ def main(argv: list[str]) -> int:
         action="store_true",
         default=False,
         help=(
-            "Pre-commit hook mode (default): read staged index via "
-            "`git diff --cached`.  No-arg invocation also uses this mode."
+            "Pre-commit hook mode (default): all four invariants off the index via "
+            "`git diff --cached` (bug-log #341): (a) (c) (d) on the commit being made; "
+            "(b) on the index against HEAD, which under `git commit --amend` is the "
+            "commit being replaced (bug-log #349).  No-arg invocation also uses this mode."
         ),
     )
     mode.add_argument(
@@ -1571,9 +2020,9 @@ def main(argv: list[str]) -> int:
         "--ci",
         action="store_true",
         help=(
-            "CI mode: every non-merge commit in ENFORCED_FROM..HEAD, one commit at a "
-            "time: (b), and (a) and (d) in the tree of each commit that touches the "
-            "decisions directory (bug-log #335)."
+            "CI mode: (a) (c) (d) in HEAD's tree (bug-log #341), and every non-merge "
+            "commit in ENFORCED_FROM..HEAD, one commit at a time: (b), and (a) and (d) "
+            "in the tree of each commit that touches the decisions directory (bug-log #335)."
         ),
     )
     args = parser.parse_args(argv)

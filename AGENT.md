@@ -122,9 +122,17 @@ one who ticks.
 2. **Gates before every commit** — run them yourself, in the same session:
    `bash scripts/verify_anchors.sh` (**119/119**), `python3
    scripts/spec_lint.py` (**PASS (0 violations)**), `python3
-   scripts/adr_registry_check.py --pre-commit` when `decisions/` changed,
+   scripts/adr_registry_check.py --pre-commit` when `decisions/` changed, after
+   staging it (the gate reads the index being committed, bug-log `#341`),
    plus `cargo fmt --check` / `clippy -D warnings` / affected tests when code
-   changed.
+   changed. To check a draft ADR or row without staging it, hand the gate a
+   scratch copy of the index, from the repository root; `.git/index` is never
+   written:
+   ```sh
+   idx=$(mktemp -d)/idx && cp .git/index "$idx"
+   GIT_INDEX_FILE="$idx" git add <draft>
+   GIT_INDEX_FILE="$idx" python3 scripts/adr_registry_check.py --pre-commit
+   ```
 3. **Independent verification.** Sub-agent PASS/FAIL claims are hypotheses:
    re-run the gate before routing on it (force a fresh clippy pass — its
    cache lies both ways; `#[ignore]`'d-test failures are not gated — call
