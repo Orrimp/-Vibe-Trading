@@ -95,6 +95,11 @@
 //! | F7 | RED: badge A ≠ B (A fell back to now − 90 d both ends: "1m") | A vs B 0 px ("1h"); B vs C 163 px ("1m") |
 //! | F8 | n/a (new) | the `Z`: 44 px; the 25th character: 66 px; identical builds: 0; ink 863 px |
 //!
+//! *(2026-12-15, bug-logs `#337` and `#338`: F6's D vs C 7711 px is HEAD `b1c819b6`'s measure.
+//! Since ADR-0055 D10.11 the Lab draws beside a result only its run's own fills, and F6 sets
+//! `last_run_report` with no run's fills stored, so C and A lose the seed's triangles and D keeps
+//! them: the fix measures D vs C = 104561 px, A vs C still 0.)*
+//!
 //! ## Tests
 //!
 //! | test | what it pins |

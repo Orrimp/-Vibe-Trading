@@ -13,8 +13,14 @@
 //! `#264`) → state mutation → asserts that
 //! last_run_report.bars + chart_markers contain a non-empty payload.
 //!
-//! If the operator's "no triangles / no chart" bug is real on main, ONE of
-//! these asserts will fail and pinpoint the exact gap.
+//! The asserts read the engine's payload: the mirror's bars, and the live ledger's slot
+//! (`chart_markers`), which this copy feeds the run's fills through the pre-`#275`
+//! `ChartMarkersLoaded`. They do not read what the Lab draws: since bug-logs `#337` and `#338`
+//! (ADR-0055 D10.11) the Lab draws beside a run's result only the run's own slot
+//! (`chart_run_markers`, which `LabRunMarkersLoaded` fills), so this copy's cockpit draws no
+//! triangles while they pass. Keying F1 and N1 and render L23 and L34 pin the drawing.
+//! The names `e2e_btc_sma_last30d_renders_triangles` and `e2e_eth_sma_last30d_renders_triangles`
+//! are historical (the bug-log cites them), so they are kept: the tests assert the payload.
 
 #![cfg(feature = "live")]
 
@@ -136,14 +142,16 @@ async fn e2e_btc_sma_last30d_renders_triangles() {
     ui::state::update(&mut cockpit, Message::LabRunCompleted(Ok(summary.clone())));
     apply_wrapper(&mut cockpit, &summary);
     // The pre-bug-log-#275 shape, kept with `apply_wrapper` (#264: pins nothing of the binary):
-    // cockpit_live now dispatches LabRunMarkersLoaded from LabRunMirror::observe. The asserts
-    // below read the raw slot only, not what the Lab draws (keying F1, render L23 pin that).
+    // cockpit_live now dispatches LabRunMarkersLoaded from LabRunMirror::observe, into the run's
+    // own slot (`chart_run_markers`, bug-log #338). ChartMarkersLoaded writes the live ledger's
+    // slot, which the Lab does not draw beside a run's result (#337). The asserts below read
+    // that raw slot only, not what the Lab draws (keying F1 and N1, render L23 and L34 pin that).
     ui::state::update(
         &mut cockpit,
         Message::ChartMarkersLoaded(Ok(summary.fills.clone())),
     );
 
-    // The chart will render correctly only if BOTH of these hold:
+    // The run's payload reached the cockpit only if BOTH of these hold:
     let mirror = cockpit
         .lab_state
         .last_run_report

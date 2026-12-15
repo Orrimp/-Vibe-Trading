@@ -5,7 +5,7 @@ status: accepted
 date: 2026-06-12
 supersedes: none
 superseded-by: none
-updated: 2026-12-14
+updated: 2026-12-15
 ---
 
 # ADR-0055: Lab run persistence topology & anchor-safety
@@ -962,7 +962,9 @@ screen. The tag names the run, not its tuple.
   `run` is the `LabRunId` of the result it stored. `store_result` mints the id with the result
   (`RunReportMirror::run_id`). Its arm sets `chart_markers` to the fills and
   `Cockpit::chart_markers_run` to the id. The mirror is the variant's only producer, and the arm
-  is the only writer of a tag.
+  is the only writer of a tag. *(2026-12-15, bug-log `#338`: since D10.11 the arm writes
+  `Cockpit::chart_run_markers` alone, the run's id and fills, and `chart_markers` is the live
+  ledger's.)*
 - `LabRunId::mint` draws from one process-wide counter, so an id is unique for the life of any
   Cockpit. No `LabState` holds it (its `Clone` drops the mirrors, the `#215` trap, and a session
   restore builds it afresh), no `Cockpit` (`observe` sees only the `LabState`) and no
@@ -977,13 +979,15 @@ screen. The tag names the run, not its tuple.
 - `ChartMarkersLoaded` (the live ledger's fetch, the fixtures reseed) clears the tag. Those fills
   belong to no run and are drawn whatever run is on screen, as is a seed written into the slot
   while the tag is `None` (the boot seed). Fills written into the slot after a run's markers keep
-  that run's tag.
+  that run's tag. *(2026-12-15, bug-log `#338`: superseded by D10.11, which gives the ledger's
+  fills and a run's a slot each; there is no tag to clear.)*
 - `Cockpit::chart_markers_on_screen()` is the one definition the Lab draws from: the `Ready`
   slot, except a tagged slot whose run is not the result `LabState::last_run_on_screen()`
   returns (none, or another id), which draws nothing. It reads the result on screen, not
   `last_run_report`, which holds a re-run completed off screen while another tuple is on screen.
   `screens::lab::view` reads the markers only through it. The coin filter (D10.7), the Buys/Sells
-  card and the volume histogram follow.
+  card and the volume histogram follow. *(2026-12-15, bug-log `#337`: D10.11 draws, while a
+  result is on screen, its run's fills or none, never an untagged slot's.)*
 - So the markers go and come with the KPIs (D10.5). A tuple writer hides them with the result.
   The tuple coming back brings neither back. *(2026-12-14, bug-log `#276`: an SMA window edit
   clears nothing, so the windows coming back bring both back, D10.10.)* A Custom draft keystroke and a screen switch keep
@@ -998,7 +1002,7 @@ screen. The tag names the run, not its tuple.
   a completion replaces the ledger's, and a ledger fetch that lands after a completion replaces
   the run's under its own KPIs (`#328`'s race; `#338`). A run with no fills dispatches none, so
   the slot's untagged markers stay drawn under its KPIs (`#337`); an earlier run's tagged ones do
-  not.
+  not. *(2026-12-15: both residuals are closed by D10.11.)*
 
 **Enforced by.**
 
@@ -1050,6 +1054,8 @@ a restart the newest report drew under the default windows. And the editor was d
   range, source) is on screen at completion. A run completed under other windows of its selection
   holds the slot under its id, hidden by D10.9's gate until its windows come back. That replaces
   the slot as the four-field tuple did before in that sequence (`#338`'s shared slot, unchanged).
+  *(2026-12-15, bug-log `#338`: D10.11 gives a run's fills a slot of their own, so they no
+  longer replace the ledger's.)*
 - The SMA arms clear nothing. An edit that changes the windows takes the run's result, outcome
   and fills off screen, and the windows coming back bring them back. A keystroke is no verdict on
   a run, and the A/B the editor was built for survives.
@@ -1077,8 +1083,76 @@ a restart the newest report drew under the default windows. And the editor was d
 The probes and their measured red sets are in bug-log `#276`. D1-D8 and D10.1-D10.9 are unchanged
 apart from the notes above. Anchor-neutral, 119/119; no report, engine or session-schema change.
 
+## Amendment 2026-12-15 (bug-logs `#337` and `#338`: a Lab run's fills have their own slot, and only they are drawn beside its result)
+
+**What it found.** D10.9 tagged the marker slot with a run's id but kept one slot for two
+owners. A run that traded nothing dispatches no markers, so the gate drew the slot's untagged
+fills beside its KPIs, as if they were the run's (`#337`): in `cockpit_live` the live ledger's,
+after a chip click, and in tests a seed (the fixtures `cockpit` stores no run result, so it
+never shows one). A completion replaced the ledger's fills, so after a tuple change, or while
+an SMA edit hid the result (D10.10), the Lab drew none until the next chip click, and a ledger
+fetch that landed after a completion replaced the run's fills under its KPIs and cleared the
+tag (`#338`, the late-fetch half of `#328`). `SelectSymbol` (which no widget sends, `#329`)
+emptied the slot, so the run's fills went while its KPIs stayed.
+
+**D10.11** *(bug-logs `#337`, `#338`)* A Lab run's fills have their own slot, and while a run's
+result is on screen only that run's own fills are drawn.
+
+- `Cockpit::chart_run_markers: Option<(LabRunId, Vec<FillView>)>` replaces `chart_markers_run`.
+  Only the `LabRunMarkersLoaded` arm writes it. `chart_markers` is the live ledger's:
+  `ChartMarkersLoaded`, `SelectSymbol` and a boot seed write it, and a run never does. So
+  neither producer replaces the other's fills.
+- `Cockpit::chart_markers_on_screen()`: while `LabState::last_run_on_screen()` returns a result,
+  the run slot's fills when it holds that result's id, else none; with no result on screen, the
+  `Ready` ledger slot. Another source's fills are never drawn beside a run's result: not the
+  ledger's or a seed's (`#337`), not an earlier run's (D10.9), and not in the moment between a
+  completion and its markers message.
+- Why not "the run slot when it holds the result's id, else the ledger's", with a run that has
+  no fills dispatching an empty list (the entries' first proposal): it draws the ledger's fills
+  in that moment and beside any result whose fills never arrive, so it rests on every completion
+  dispatching. The gate above needs no dispatch for an empty run, so `store_result`'s condition
+  stays and no producer changes.
+- Why not the fills inside `RunReportMirror`, deleting the variant and the slot: it would unwind
+  D10.9's dispatch, the binary's markers return and their source guards for the same drawing.
+- So the ledger's fills come back when a run's result goes (D10.3's tuple writers; an SMA edit
+  that hides the result, D10.10), and a ledger message while a result is on screen changes
+  nothing drawn. The hover tooltip (`build_tooltip_view`) reads the same slice.
+- Pure state: `cockpit_live`, the one binary that stores a run's result (it alone holds a
+  `LabRunMirror`), gets it through `update`, and neither binary's code changes. The fixtures
+  `cockpit` stores no result, so it draws only the ledger's slot (its seed). The field is on
+  `Cockpit`, not `LabState`, so the session file is unchanged.
+
+**Enforced by.**
+
+- `cargo test -p ui --test lab_run_mirror_keying` (both legs): N1 (a run with no fills draws
+  none of the ledger's or a seed's), N2 (a ledger message after a run leaves its fills drawn;
+  the moment before its markers message draws none), N3 (the ledger's fills come back with every
+  tuple writer), N4 (the hover reads what is drawn), N5 (and while an SMA edit hides the result,
+  until the windows come back), N6 (a failed re-run keeps the earlier run's fills with its
+  result); M1-M6, F1-F7, S1-S3 and S7 read the slots (through `markers_len`, `run_len`,
+  `run_tag` or `run_clauses`; S4-S6 and S8 read neither); W6 (only `state.rs` and
+  `lab/run_mirror.rs` name the variant or the run slot, and `state.rs` assigns the run slot
+  once); W7.
+- `cargo test -p ui --test lab_run_mirror_render` (macOS, AD-10): L7 (a ledger fetch after a run
+  leaves its fills drawn: RL = RZ, against R4), L34 (a run with no fills draws none of a seed's
+  or the ledger's: R0, RD and QZ = Z0), L35 (the ledger's fills come back: QL = ES), L36 (and
+  while an SMA edit hides the run: SW = SE). The floors of L35 and L36 are derived from frames
+  this change does not move (ES vs ZS, SE vs WE), measured on the tree before it.
+
+The probes and their measured red sets are in bug-log `#337`. D1-D9 and D10.1-D10.10 are
+unchanged apart from the notes above. Anchor-neutral, 119/119; no report, engine or
+session-schema change.
+
 ## Changelog
 
+- 2026-12-15 (orchestrator, bug-logs `#337` and `#338` fix): **D10.11, a Lab run's fills have
+  their own slot, and only they are drawn beside its result.** `Cockpit::chart_run_markers`
+  (the run's id and fills, written only by `LabRunMarkersLoaded`) replaces `chart_markers_run`,
+  and `chart_markers` is the live ledger's alone. `chart_markers_on_screen` draws the run slot's
+  fills while their result is on screen, none while another result is (a run with no fills,
+  `#337`), and the ledger's with no result on screen, so the ledger's fills come back when the
+  result goes and a late fetch no longer replaces the run's (`#338`, `#328`'s race). The hover
+  tooltip reads the same slice. Pinned by keying N1-N6 and render L7 and L34-L36.
 - 2026-12-14 (orchestrator, bug-log `#276` fix): **D10.10, a Lab run's SMA windows are part of its
   tuple.** `LabTuple::sma` holds the windows the run reads (`LabState::sma_windows`, the committed
   lengths with the 20/50 defaults; `None` for a strategy whose run reads none, `SmaWindows::read_by`,

@@ -407,8 +407,8 @@ DECLARED: dict[str, dict] = {
     },
     # ── bug-log #246 (a Lab run's result is keyed to its requested tuple; ADR-0055 D10); #274 (D10.8) ──
     "lab_run_mirror_keying": {
-        "macos": 57,
-        "windows": 57,
+        "macos": 63,
+        "windows": 63,
         "why": "M1-M11 + W1, W2: the production `ui::lab::run_mirror::LabRunMirror` in the "
                "binary's order on a `Cockpit`; a run is keyed to the tuple it was requested "
                "for and drawn only under it, for each of strategy, pair, range and source "
@@ -437,11 +437,16 @@ DECLARED: dict[str, dict] = {
                "under the windows it ran and keeps its fills for their return, a strategy that "
                "reads none is not keyed by them, Run runs the windows the key holds, the badge "
                "pairs an SMA A/B, the engine arm that reads them is the one keyed, and the key, "
-               "the run, the view and the arms read one definition (46 -> 57). "
+               "the run, the view and the arms read one definition (46 -> 57); N1-N6 "
+               "(bug-logs #337, #338): a run's fills and the live ledger's keep their own "
+               "slots, a run with no fills draws none of the ledger's or a seed's, a late "
+               "ledger message leaves a run's fills drawn, the ledger's come back when the "
+               "result goes or an SMA edit hides it, a failed re-run keeps the earlier run's "
+               "fills, and a hovered fill is read from what the Lab draws (57 -> 63). "
                "No cfg on any item, so both legs list the same.",
     },
     "lab_run_mirror_render": {
-        "macos": 34,
+        "macos": 37,
         "windows": 0,
         "why": "L1-L7, the AD-10 pixel proof that a run completed under its own tuple draws "
                "its KPI strip, curve, Re-run and fills, and that the same run after a mid-run "
@@ -464,6 +469,10 @@ DECLARED: dict[str, dict] = {
                "run only under its windows and with its fills, the badge pairs an SMA A/B, a "
                "cold report draws only under its windows, the editor shows for every strategy "
                "that reads them, and only an empty field resets a window (27 -> 34); "
+               "L34-L36 (bug-logs #337, #338): a run with no fills draws none of a seed's or "
+               "the ledger's fills, and the ledger's come back when the run's result goes or an "
+               "SMA edit hides it; L7 rewritten: a late ledger fetch leaves the run's own fills "
+               "drawn (34 -> 37); "
                "+ the `#[ignore]` `measure`, which `--list` includes. "
                "`#![cfg(target_os = \"macos\")]` (ADR-0057 D2), so Windows lists 0 by design.",
     },

@@ -183,16 +183,17 @@ TEMPORARY diagnostic build — revert before shipping.
   nothing. Where nothing is drawn, a "draws the error" assert fails while a "draws no error"
   assert passes vacuously.
 - A Lab run's fills are drawn only while that run's result is the one on screen
-  (`Cockpit::chart_markers_on_screen`, bug-log `#275`, ADR-0055 D10.9): the slot is tagged with
-  the id of the result they came from (`LabRunId`), not its tuple. A frame that completes a run
-  and then changes the tuple, or re-runs the same tuple with no fills, draws none of its
-  triangles, Buys/Sells figures or volume bars. Fills sent as `ChartMarkersLoaded` carry no run
-  and are always drawn, and so are fills seeded straight into `chart_markers` while the tag is
-  `None` (on a fresh cockpit, or after `ChartMarkersLoaded`). Seeded after a run's markers, they
-  keep that run's tag and are drawn only with its result. So a seeded fixture cannot stand in for
-  a run's markers: to draw a run's fills, drive `lab::run_mirror::LabRunMirror::observe` as the
-  binary does, and to test the gate, compare against a frame whose slot holds the same fills
-  from `ChartMarkersLoaded` (`tests/lab_run_mirror_render.rs` RS against QS).
+  (`Cockpit::chart_markers_on_screen`, bug-log `#275`, ADR-0055 D10.9): their slot,
+  `Cockpit::chart_run_markers`, holds the id of the result they came from (`LabRunId`), not its
+  tuple. A frame that completes a run and then changes the tuple, or re-runs the same tuple with
+  no fills, draws none of its triangles, Buys/Sells figures or volume bars. Since bug-logs
+  `#337` and `#338` (D10.11) the live ledger's fills (`ChartMarkersLoaded`) and a seed written
+  straight into `chart_markers` have a slot of their own and are drawn only while no run's result
+  is on screen: beside a result the Lab draws its run's own fills or none. So a seeded fixture
+  with a run on screen draws no triangles, and neither does a run with no fills. To draw a run's
+  fills, drive `lab::run_mirror::LabRunMirror::observe` as the binary does; to test the gate,
+  compare against a frame whose ledger slot holds the same fills (`tests/lab_run_mirror_render.rs`
+  RS against QS with no result on screen, QZ against RZ beside one).
 - A Lab run's result, outcome and fills are drawn only under the SMA windows it ran
   (bug-log `#276`, ADR-0055 D10.10), so a frame that types another window after a run draws
   none of them, and one that types the window in force (`20`) draws them all

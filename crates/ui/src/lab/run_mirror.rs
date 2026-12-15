@@ -69,8 +69,10 @@ impl LabRunMirror {
 /// return its fills with that id as `LabRunMarkersLoaded` when it has some and `tuple`'s
 /// selection is on screen (bug-log `#275`; `#276`: an SMA window edit made while the run was in
 /// flight hides the result but does not lose its fills, which the run-id gate hides with it and
-/// shows again when the windows come back, the slot they replace being the one HEAD's
-/// four-field tuple replaced in the same sequence).
+/// shows again when the windows come back). The fills go to the run's own slot and leave the
+/// live ledger's (`Cockpit::chart_run_markers`, bug-log `#338`). A run with no fills returns
+/// nothing: while its result is on screen the gate draws no fills, not the ledger's and not an
+/// earlier run's (`Cockpit::chart_markers_on_screen`, bug-log `#337`, ADR-0055 D10.11).
 fn store_result(
     lab: &mut LabState,
     summary: &RunSummary,

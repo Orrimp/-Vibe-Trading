@@ -800,14 +800,18 @@ pub enum ChartTooltipKind {
 /// `ChartProgram::update` on hit-rect transitions; carried by
 /// `Message::ChartMarkerHovered`.
 ///
-/// `Fill(usize)` indexes into the active symbol's `chart_markers`
-/// `Vec<FillView>`. `Signal(usize)` indexes into the active symbol's
+/// `Fill(usize)` indexes into the fills the Lab draws, before its coin filter
+/// ([`Cockpit::chart_markers_on_screen`], bug-log `#338`). The canvas publishes an index into
+/// its coin-filtered markers; the drawn tooltip is the canvas's own, so the mismatch, which
+/// predates `#338`, draws nothing wrong (bug-log `#278`).
+/// `Signal(usize)` indexes into the active symbol's
 /// `chart_signals` `Vec<SignalView>`. The cockpit binary's update wrapper
 /// uses the index to build a `ChartTooltipView` and dispatch it (no extra
 /// async work — pure state lookup).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ChartMarkerIndex {
-    /// Index into `Cockpit.chart_markers` (executed-fill layer).
+    /// Index into [`Cockpit::chart_markers_on_screen`], before its coin filter (executed-fill
+    /// layer).
     Fill(usize),
     /// Index into `Cockpit.chart_signals` (strategy-intended ghost layer).
     Signal(usize),
@@ -1068,23 +1072,26 @@ pub struct Cockpit {
     /// `Message::BarReceived` arm.
     pub chart_buffer: ChartBuffer,
 
-    /// Marker layer for the Charts screen — fills filtered to the active
+    /// The live ledger's marker layer for the Lab chart — fills filtered to the active
     /// `(venue, symbol, window)` triple. `Loading` until the first async
-    /// fetch returns; `Ready(fills)` after; `Error(msg)` on query failure. It may hold a
-    /// completed Lab run's fills instead, tagged by `chart_markers_run`; the Lab draws it through
-    /// [`Cockpit::chart_markers_on_screen`] (bug-log `#275`). A write straight into this field
-    /// leaves the tag as it is: production's only one, the boot seed (`bin/cockpit.rs`), runs
-    /// while the tag is `None`, so its fills belong to no run, but fills written after a run's
-    /// markers inherit that run's tag and are drawn only with its result.
+    /// fetch returns; `Ready(fills)` after; `Error(msg)` on query failure. Its writers are
+    /// `ChartMarkersLoaded` (the live ledger's fetch, the fixtures reseed), `SelectSymbol`
+    /// (`Loading`) and a boot seed written straight into it (`bin/cockpit.rs`); a Lab run's
+    /// fills never land here, they go to `chart_run_markers` (bug-log `#338`, ADR-0055 D10.11).
+    /// The Lab draws it through [`Cockpit::chart_markers_on_screen`] only while no run's result
+    /// is on screen (bug-log `#337`).
     pub chart_markers: PanelState<Vec<FillView>>,
 
-    /// The id of the Lab run result whose fills `chart_markers` holds
-    /// ([`LabRunId`](crate::lab::runner::LabRunId), minted when the result was stored;
-    /// `Message::LabRunMarkersLoaded`, from `lab::run_mirror::LabRunMirror`; bug-log `#275`,
-    /// ADR-0055 D10.9). `None` when they came from the live ledger (`ChartMarkersLoaded`, which
-    /// clears it) or before any run sent its fills. [`Cockpit::chart_markers_on_screen`] reads
-    /// it.
-    pub chart_markers_run: Option<crate::lab::runner::LabRunId>,
+    /// A completed Lab run's fills, with the id of the result they came from
+    /// ([`LabRunId`](crate::lab::runner::LabRunId), minted when the result was stored), set by
+    /// `Message::LabRunMarkersLoaded` from `lab::run_mirror::LabRunMirror` (bug-log `#275`,
+    /// ADR-0055 D10.9). Only that message's arm writes it, so the live ledger's fetch and
+    /// `SelectSymbol` leave a run's fills as they are and a run leaves the ledger's (bug-log
+    /// `#338`, D10.11). `None` until a run sends its fills. Only the next run that has fills and
+    /// whose selection is on screen at its completion replaces them (`store_result`): a run with
+    /// no fills, or one completed off its selection, leaves them. Not persisted.
+    /// [`Cockpit::chart_markers_on_screen`] reads it.
+    pub chart_run_markers: Option<(crate::lab::runner::LabRunId, Vec<FillView>)>,
 
     /// Ghost-marker layer for the Charts screen — strategy-intended
     /// signals filtered to the active `(venue, symbol, window)` triple
@@ -1473,7 +1480,7 @@ impl std::fmt::Debug for Cockpit {
             .field("selected_symbol", &self.selected_symbol)
             .field("chart_buffer", &self.chart_buffer)
             .field("chart_markers", &self.chart_markers)
-            .field("chart_markers_run", &self.chart_markers_run)
+            .field("chart_run_markers", &self.chart_run_markers)
             .field("chart_signals", &self.chart_signals)
             .field("chart_tooltip", &self.chart_tooltip)
             .field("selected_strategy", &self.selected_strategy)
@@ -1551,7 +1558,7 @@ impl Default for Cockpit {
             selected_symbol: None,
             chart_buffer: ChartBuffer::default(),
             chart_markers: PanelState::Loading,
-            chart_markers_run: None,
+            chart_run_markers: None,
             chart_signals: PanelState::Loading,
             chart_tooltip: None,
             selected_strategy: None,
@@ -1722,7 +1729,7 @@ impl Cockpit {
             selected_symbol: None,
             chart_buffer: ChartBuffer::default(),
             chart_markers: PanelState::Loading,
-            chart_markers_run: None,
+            chart_run_markers: None,
             chart_signals: PanelState::Loading,
             chart_tooltip: None,
             selected_strategy: None,
@@ -1797,27 +1804,31 @@ impl Cockpit {
         })
     }
 
-    /// The chart markers the Lab draws, before its coin filter (bug-log `#275`, ADR-0055 D10.9):
-    /// `chart_markers` when `Ready`, except a Lab run's fills (`chart_markers_run` holds the id
-    /// of the result they came from) while the result on screen
-    /// ([`LabState::last_run_on_screen`]) is not that one: none, another tuple's, or a later
-    /// run of the same tuple that sent no fills of its own (a re-run after an SMA edit that
-    /// keeps the windows, bug-log `#276`). Every tuple writer but an SMA window edit drops the
-    /// result, so a strategy, pair, range or source change takes the run's triangles,
-    /// Buys/Sells figures and volume histogram with its KPI strip, and the tuple coming back
-    /// does not bring them back, as it does not bring the KPIs. An SMA window edit drops
-    /// nothing (ADR-0055 D10.10): it hides the result and its fills together, and the windows
-    /// coming back show both again. Untagged fills (the live ledger's, and a seed written while the
-    /// tag is `None`) are drawn whatever run is on screen. `screens::lab::view` is the
-    /// production reader.
+    /// The chart markers the Lab draws, before its coin filter (bug-log `#275`, ADR-0055 D10.9,
+    /// amended by D10.11 for bug-logs `#337` and `#338`). While a run's result is on screen
+    /// ([`LabState::last_run_on_screen`]): that run's own fills, which `chart_run_markers` holds
+    /// under its id, or none, whatever the live ledger's slot holds: none for a run that traded
+    /// nothing (`#337`), for an earlier run's fills (another tuple's, or those of a run of the
+    /// same tuple before a re-run that sent none: a re-run after an SMA edit that keeps the
+    /// windows, bug-log `#276`), and between a run's completion and its markers message. With no
+    /// result on screen: the live ledger's `chart_markers` when `Ready` (`#338`). Every tuple
+    /// writer but an SMA window edit drops the result, so a strategy, pair, range or source
+    /// change takes the run's triangles, Buys/Sells figures and volume histogram with its KPI
+    /// strip and draws the ledger's, and the tuple coming back does not bring the run's back, as
+    /// it does not bring the KPIs. An SMA window edit drops nothing (ADR-0055 D10.10): it hides
+    /// the result and its fills together, and the windows coming back show both again.
+    /// `screens::lab::view` and the hover tooltip (`build_tooltip_view`) are the readers.
     #[must_use]
     pub fn chart_markers_on_screen(&self) -> &[FillView] {
-        let PanelState::Ready(fills) = &self.chart_markers else {
-            return &[];
-        };
-        match self.chart_markers_run {
-            Some(run) if self.lab_state.last_run_on_screen().map(|m| m.run_id) != Some(run) => &[],
-            _ => fills.as_slice(),
+        if let Some(result) = self.lab_state.last_run_on_screen() {
+            return match &self.chart_run_markers {
+                Some((run, fills)) if *run == result.run_id => fills.as_slice(),
+                _ => &[],
+            };
+        }
+        match &self.chart_markers {
+            PanelState::Ready(fills) => fills.as_slice(),
+            _ => &[],
         }
     }
 
@@ -2215,7 +2226,8 @@ pub enum Message {
     /// `Cockpit::settings_active_tab`; no I/O.
     SwitchSettingsTab(SettingsTab),
 
-    /// Sets `selected_symbol`, resets the marker and signal panels to `Loading` and clears the
+    /// Sets `selected_symbol`, resets the live ledger's marker panel (`chart_markers`; a Lab
+    /// run's fills stay, bug-log `#338`) and the signal panel to `Loading` and clears the
     /// chart tooltip; the binary's shim then dispatches the re-fetch (R8.3). No widget publishes
     /// it since the Charts screen became the Lab (bug-log `#329`). It changes the Lab chart's
     /// coin only for a Lab with no pair (`screens::lab::chart_pair`, bug-log `#278`); on a Lab
@@ -2225,16 +2237,18 @@ pub enum Message {
     /// Async result of the `recent_fills_filtered` fetch issued after
     /// `SelectSymbol` or after `BarClose` for the active symbol.
     /// `Ok(fills)` flips `chart_markers` to `Ready(fills)`; `Err(msg)`
-    /// flips it to `Error(msg)`. Either way it clears `chart_markers_run`: these fills belong to
-    /// no Lab run, whose fills come as [`Message::LabRunMarkersLoaded`] (bug-log `#275`).
+    /// flips it to `Error(msg)`. It writes the live ledger's slot alone: these fills belong to no
+    /// Lab run, whose fills come as [`Message::LabRunMarkersLoaded`] into `chart_run_markers`
+    /// and stay there (bug-log `#275`, `#338`).
     ChartMarkersLoaded(Result<Vec<FillView>, SmolStr>),
 
     /// A completed Lab run's fills, returned by `lab::run_mirror::LabRunMirror::observe` when
     /// the run's selection is on screen at its completion (its tuple, whatever SMA windows:
     /// ADR-0055 D10.4 as amended by D10.10, bug-log `#276`), with the id of the
-    /// result it stored (bug-log `#275`, ADR-0055 D10.9). Sets `chart_markers` to
-    /// `Ready(fills)` and `chart_markers_run` to that id, so the Lab draws them only while that
-    /// result is the one on screen ([`Cockpit::chart_markers_on_screen`]).
+    /// result it stored (bug-log `#275`, ADR-0055 D10.9). Sets `chart_run_markers` to that id
+    /// and the fills, leaving the live ledger's `chart_markers` as it is (bug-log `#338`,
+    /// D10.11), so the Lab draws them only while that result is the one on screen
+    /// ([`Cockpit::chart_markers_on_screen`]).
     LabRunMarkersLoaded {
         run: crate::lab::runner::LabRunId,
         fills: Vec<FillView>,
@@ -3544,18 +3558,18 @@ fn update_state_machine(model: &mut Cockpit, msg: Message) {
             model.chart_tooltip = None;
         }
         Message::ChartMarkersLoaded(result) => {
+            // bug-log #338 (ADR-0055 D10.11): the live ledger's fills (or the fixtures reseed)
+            // belong to no Lab run and go to their own slot; a run's, in `chart_run_markers`,
+            // stay as they are.
             model.chart_markers = match result {
                 Ok(fills) => PanelState::Ready(fills),
                 Err(msg) => PanelState::Error(msg),
             };
-            // bug-log #275: the live ledger's fills (or a seed) belong to no Lab run.
-            model.chart_markers_run = None;
         }
         // bug-log #275 (ADR-0055 D10.9): a Lab run's fills carry the id of the result they came
-        // from.
+        // from; bug-log #338 (D10.11): they go to the run slot, and the ledger's stay in theirs.
         Message::LabRunMarkersLoaded { run, fills } => {
-            model.chart_markers = PanelState::Ready(fills);
-            model.chart_markers_run = Some(run);
+            model.chart_run_markers = Some((run, fills));
         }
         Message::ChartSignalsLoaded(result) => {
             model.chart_signals = match result {
@@ -3564,8 +3578,8 @@ fn update_state_machine(model: &mut Cockpit, msg: Message) {
             };
         }
         Message::ChartMarkerHovered(idx) => {
-            // Build tooltip view from index against the currently-Ready
-            // marker / signal slices. Out-of-range indices clear the
+            // Build tooltip view from index against the fills the Lab draws (before its coin
+            // filter, bug-log #338) or the Ready signal slice. Out-of-range indices clear the
             // tooltip — the canvas could publish a stale index across an
             // async refresh boundary; defence-in-depth.
             model.chart_tooltip = build_tooltip_view(model, idx);
@@ -4617,17 +4631,15 @@ fn strategy_event_view_from_load_error(ev: &StrategyLoadError) -> StrategyEventV
 }
 
 /// Build a `ChartTooltipView` from a hovered-marker index against the
-/// currently-Ready marker / signal slices. Returns `None` for stale or
+/// fills the Lab draws or the Ready signal slice. Returns `None` for stale or
 /// out-of-range indices — defence-in-depth across the async refresh
 /// boundary (the canvas could publish a hover for an index that has since
-/// been replaced by a `Loading` panel-state).
+/// been replaced by a `Loading` panel-state). A fill is read from the slice the Lab draws,
+/// before its coin filter (`Cockpit::chart_markers_on_screen`, bug-log `#338`).
 fn build_tooltip_view(model: &Cockpit, idx: ChartMarkerIndex) -> Option<ChartTooltipView> {
     match idx {
         ChartMarkerIndex::Fill(i) => {
-            let PanelState::Ready(fills) = &model.chart_markers else {
-                return None;
-            };
-            let fill = fills.get(i)?;
+            let fill = model.chart_markers_on_screen().get(i)?;
             let strategy_id = lookup_strategy_for_fill(model, fill);
             Some(ChartTooltipView {
                 kind: ChartTooltipKind::Fill,

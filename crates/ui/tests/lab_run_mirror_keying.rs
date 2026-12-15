@@ -7,7 +7,9 @@
 //! drawn only under that tuple (O1-O12, W5); since bug-log `#275` (ADR-0055 D10.9), also that a
 //! run's fills are drawn only while its result is (F1-F7, W6, W7); since bug-log `#276`
 //! (ADR-0055 D10.10), also that a run's SMA windows are part of its tuple, so a run, its outcome
-//! and its fills are drawn only under the windows it ran (S1-S8, W8-W10).
+//! and its fills are drawn only under the windows it ran (S1-S8, W8-W10); since bug-logs `#337`
+//! and `#338` (ADR-0055 D10.11), also that a run's result is drawn with its own fills or none,
+//! never the live ledger's, and that the two keep their own slots (N1-N6).
 //!
 //! ## The bug
 //!
@@ -76,8 +78,8 @@
 //! | F5 | a later run on another tuple, with no fills, draws none of an earlier run's |
 //! | F6 | review round: a later run of the SAME tuple with no fills (a plain re-run, a slow-SMA edit that keeps the windows then a re-run, one that changes them then a re-run (another tuple of the selection since `#276`), a re-run through a second `LabRunMirror`) draws none of an earlier run's; run 2's result has an id of its own; F1's `#161` partner in the run dimension (0 against 2) |
 //! | F7 | review round: a re-run of the tuple completed off screen after a strategy change leaves `last_run_report` holding it while another tuple is on screen, and nothing is drawn (the gate reads the result on screen, not the last stored one) |
-//! | W6 | only `lab/run_mirror.rs` builds `LabRunMarkersLoaded`; both binaries still dispatch `ChartMarkersLoaded` (the ledger's fetch, the fixtures reseed); no production source under `crates/ui/src` outside `state.rs` and `lab/run_mirror.rs` names the variant or the tag |
-//! | W7 | the Lab view reads the chart's markers only through `chart_markers_on_screen()` and never reads the tag |
+//! | W6 | only `lab/run_mirror.rs` builds `LabRunMarkersLoaded`; both binaries still dispatch `ChartMarkersLoaded` (the ledger's fetch, the fixtures reseed); no production source under `crates/ui/src` outside `state.rs` and `lab/run_mirror.rs` names the variant or the run slot (`chart_run_markers`, the tag's successor since bug-log `#338`), and `state.rs` assigns the run slot once (`chart_run_markers =`, that arm) |
+//! | W7 | the Lab view reads the chart's markers only through `chart_markers_on_screen()` and never reads the run slot |
 //! | S1 | bug-log `#276` (ADR-0055 D10.10): an SMA edit after a completed run hides it (its trades, fills and "Re-run"; stored, not cleared) exactly when it changes the committed windows; a draft keystroke (`1`, `abc`, `600`) keeps the committed window and `""` resets it, each row's windows declared from its input |
 //! | S2 | the windows coming back redraw the run (the middle step asserted hidden and stored) |
 //! | S3 | a mid-run SMA edit stores the run under the windows it was requested with and hides it, but dispatches its fills (its selection is on screen), tagged and hidden until the windows come back; partner: a mid-run range change dispatches nothing |
@@ -89,6 +91,12 @@
 //! | W8 | the engine arm that reads the windows is the one `SmaWindows::read_by` names: its alias list is `v0.sma`'s dir's, and it is the engine's only reader of `cfg.sma_fast_len`/`cfg.sma_slow_len` |
 //! | W9 | the key and the run read one definition of the windows (`LabState::sma_windows`; `lab_run_config` reads neither raw field) |
 //! | W10 | the view pairs the badge on `same_selection` and draws the editor by `read_by`; each SMA arm goes through `sma_window_after`; the run mirror dispatches on the selection |
+//! | N1 | bug-log `#337` (ADR-0055 D10.11): a completed run with no fills draws none of the ledger's fills (fetched before or after it) or a seed's; partner: the same slot with no run draws them |
+//! | N2 | bug-log `#338`: a ledger message after a completed run (a fetch, a failed fetch, `SelectSymbol`) writes the ledger's slot alone and leaves the run's fills drawn; control: a fetch before the run, outranked (it pins T338-P1; the drawn count's `#161` partner is F4 (b), where a tuple writer after the same late fetch draws the ledger's 3); the moment before the run's markers message draws nothing |
+//! | N3 | bug-log `#338`: every tuple writer after a run draws the ledger's fills again (fetched before the run), the run's kept in their slot; partner: no fetch, none |
+//! | N4 | bug-log `#338`: a hovered fill is read from the fills the Lab draws (the run's while its result is on screen); partner: no run, the ledger's |
+//! | N5 | bug-log `#338` with D10.10: an SMA edit that hides a run (after its completion, or mid-run) draws the ledger's fills until the windows come back, then the run's own; partner: no fetch, none |
+//! | N6 | bug-log `#338` (the `#336` note): a failed or no-data re-run of the same tuple keeps the earlier run's result and its own fills drawn, and its request clears no slot; partner: a re-run with no fills, whose own result draws none (F6) |
 //!
 //! K2-K8 check three things after each message ([`coin_clauses`]): the chart's coin, the Lab's
 //! pair and the run `lab_run_config` builds (venue and symbol), each expected value derived from
@@ -105,15 +113,17 @@
 //!
 //! The F-tests (bug-log `#275`) read what the Lab draws of the chart's markers through the
 //! production gate ([`markers_drawn`]: `Cockpit::chart_markers_on_screen`, before the view's coin
-//! filter, which every fill here passes: they are all BTCUSDT and so is the chart), and the slot
-//! itself ([`markers_len`], `chart_markers_run`, against the stored result's id [`last_run`]),
-//! so a "drawn nothing" clause is not vacuous.
+//! filter, which every fill here passes: they are all BTCUSDT and so is the chart), and the two
+//! slots themselves (since bug-log `#338`: [`markers_len`], the live ledger's `chart_markers`;
+//! [`run_tag`] and [`run_len`], the run's `chart_run_markers`, against the stored result's id
+//! [`last_run`]), so a "drawn nothing" clause is not vacuous.
 //!
 //! The T-T4 probes (T246-P1..P19, H1..H3) and their measured red sets are recorded in bug-log
 //! `#246`; the `#278` probes (T278-R0, P1-P11, HK1) in bug-log `#278`; the `#274` probes (T274-R0,
 //! P2-P14, TH2) in bug-log `#274`; the `#275` probes (T275-R0, P1-P9, H3, the review round's
 //! Q1-Q5 and the orchestrator's O1, O2) in bug-log `#275`; the `#276` probes (T276-R0, P1-P19,
-//! H1) in bug-log `#276`. No cfg on any item: both CI legs list 57
+//! H1) in bug-log `#276`; the `#337`/`#338` probes (T337-R0, P1-P4, T338-R0, P1-P6, TK1) in
+//! bug-log `#337`. No cfg on any item: both CI legs list 63
 //! (`scripts/ci_test_target_counts.py`).
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
@@ -134,7 +144,7 @@ use ui::lab::runner::{LabRunId, RunSummary, preload_notice};
 use ui::lab::state::{DateRange, LabDataSource, LabState, Preset};
 use ui::leaderboard::LeaderboardLookback;
 use ui::screens::lab::run_state;
-use ui::state::{Cockpit, Message, PanelState, Screen, update};
+use ui::state::{ChartMarkerIndex, Cockpit, Message, PanelState, Screen, update};
 use ui::widgets::run_button::RunState;
 
 /// The binaries' sources and the Lab view's, read at compile time (a build input of this target).
@@ -245,12 +255,23 @@ fn ok(trades: usize, fills: usize) -> Message {
     Message::LabRunCompleted(Ok(summary(trades, fills)))
 }
 
-/// `Some(len)` when the chart's markers are `Ready`.
+/// `Some(len)` when the live ledger's slot (`chart_markers`) is `Ready` (bug-log `#338`: a run's
+/// fills are in [`run_len`]'s slot).
 fn markers_len(c: &Cockpit) -> Option<usize> {
     match &c.chart_markers {
         PanelState::Ready(v) => Some(v.len()),
         _ => None,
     }
+}
+
+/// The id the run slot holds its fills under (`chart_run_markers`, bug-log `#338`).
+fn run_tag(c: &Cockpit) -> Option<LabRunId> {
+    c.chart_run_markers.as_ref().map(|(run, _)| *run)
+}
+
+/// `Some(len)` when the run slot holds a run's fills (`chart_run_markers`, bug-log `#338`).
+fn run_len(c: &Cockpit) -> Option<usize> {
+    c.chart_run_markers.as_ref().map(|(_, fills)| fills.len())
 }
 
 fn last_trades(c: &Cockpit) -> Option<usize> {
@@ -338,8 +359,12 @@ fn a_run_completed_under_its_own_tuple_is_drawn_and_its_fills_load() {
         format!("the completion returned the run's 2 fills: {markers:?}"),
     );
     k.check(
-        markers_len(&c) == Some(2),
-        format!("chart_markers holds the 2 fills: {:?}", markers_len(&c)),
+        run_len(&c) == Some(2) && markers_len(&c).is_none(),
+        format!(
+            "the run slot holds the 2 fills, the ledger's none: run {:?}, ledger {:?}",
+            run_len(&c),
+            markers_len(&c)
+        ),
     );
     k.assert("M1 (bug-log #246): a run completed under its own tuple is drawn");
 }
@@ -350,7 +375,7 @@ fn a_mid_run_click_leaves_the_run_keyed_to_its_request(click: Message, name: &st
     let mut m = LabRunMirror::default();
     step(&mut c, &mut m, Message::LabRunRequested);
     step(&mut c, &mut m, click);
-    let markers_before = markers_len(&c);
+    let markers_before = (markers_len(&c), run_len(&c));
     let markers = step(&mut c, &mut m, ok(12, 2));
     let mut k = Clauses::default();
     k.check(
@@ -371,10 +396,11 @@ fn a_mid_run_click_leaves_the_run_keyed_to_its_request(click: Message, name: &st
         format!("the completion returned no markers: {markers:?}"),
     );
     k.check(
-        markers_len(&c) == markers_before,
+        (markers_len(&c), run_len(&c)) == markers_before,
         format!(
-            "chart_markers unchanged by the completion: {:?}, before {markers_before:?}",
-            markers_len(&c)
+            "both slots (ledger, run) unchanged by the completion: {:?}, before \
+             {markers_before:?}",
+            (markers_len(&c), run_len(&c))
         ),
     );
     k.assert(&format!(
@@ -455,8 +481,12 @@ fn a_run_whose_tuple_came_back_before_it_completed_is_drawn() {
         format!("the completion returned the run's 2 fills: {markers:?}"),
     );
     k.check(
-        markers_len(&c) == Some(2),
-        format!("chart_markers holds the 2 fills: {:?}", markers_len(&c)),
+        run_len(&c) == Some(2) && markers_len(&c).is_none(),
+        format!(
+            "the run slot holds the 2 fills, the ledger's none: run {:?}, ledger {:?}",
+            run_len(&c),
+            markers_len(&c)
+        ),
     );
     k.assert("M6 (bug-log #246): a run whose tuple came back before it completed is drawn");
 }
@@ -2021,16 +2051,16 @@ fn custom() -> Cockpit {
 }
 
 /// `c`, then a run requested and completed on screen with 2 fills. HARNESS: the run's 2 fills
-/// reached the chart's slot (D10.4, `#246`'s dispatch; the tag is F1's subject, not asserted
-/// here).
+/// reached the run slot (D10.4, `#246`'s dispatch; D10.11's slot; the id is F1's subject, not
+/// asserted here).
 fn ran_from(mut c: Cockpit) -> (Cockpit, LabRunMirror) {
     let mut m = LabRunMirror::default();
     step(&mut c, &mut m, Message::LabRunRequested);
     let returned = step(&mut c, &mut m, ok(12, 2));
     assert!(
-        returned == Some(2) && markers_len(&c) == Some(2),
-        "HARNESS: the run returned its 2 fills ({returned:?}) and the slot holds them ({:?})",
-        markers_len(&c)
+        returned == Some(2) && run_len(&c) == Some(2),
+        "HARNESS: the run returned its 2 fills ({returned:?}) and the run slot holds them ({:?})",
+        run_len(&c)
     );
     (c, m)
 }
@@ -2047,10 +2077,10 @@ fn a_completed_runs_fills_are_drawn_and_carry_its_run() {
     let (c, _m) = ran();
     let mut k = Clauses::default();
     k.check(
-        c.chart_markers_run.is_some() && c.chart_markers_run == last_run(&c),
+        run_tag(&c).is_some() && run_tag(&c) == last_run(&c),
         format!(
-            "chart_markers_run is the stored result's id: tag {:?}, last {:?}",
-            c.chart_markers_run,
+            "the run slot's id is the stored result's: {:?}, last {:?}",
+            run_tag(&c),
             last_run(&c)
         ),
     );
@@ -2181,12 +2211,12 @@ fn a_tuple_writer_after_a_completed_run_hides_its_fills() {
             format!("{name}: drawn {}, want {want}", markers_drawn(&c)),
         );
         k.check(
-            markers_len(&c) == Some(2) && run1.is_some() && c.chart_markers_run == run1,
+            run_len(&c) == Some(2) && run1.is_some() && run_tag(&c) == run1,
             format!(
                 "{name}: the slot still holds the run's 2 fills under its id: {:?}, tag {:?}, \
                  run {run1:?}",
-                markers_len(&c),
-                c.chart_markers_run
+                run_len(&c),
+                run_tag(&c)
             ),
         );
         k.check(
@@ -2236,12 +2266,12 @@ fn a_runs_tuple_that_comes_back_does_not_redraw_its_fills() {
             format!("{name}: drawn {}, want 0", markers_drawn(&c)),
         );
         k.check(
-            markers_len(&c) == Some(2) && run1.is_some() && c.chart_markers_run == run1,
+            run_len(&c) == Some(2) && run1.is_some() && run_tag(&c) == run1,
             format!(
                 "{name}: the slot holds the run's 2 fills under its id: {:?}, tag {:?}, run \
                  {run1:?}",
-                markers_len(&c),
-                c.chart_markers_run
+                run_len(&c),
+                run_tag(&c)
             ),
         );
         k.check(
@@ -2254,8 +2284,9 @@ fn a_runs_tuple_that_comes_back_does_not_redraw_its_fills() {
 
 /// F4 — bug-log `#275`, F2's `#161` partner in the provenance dimension: the same writer
 /// leaves markers that came from no run drawn. (a) the live ledger's (`ChartMarkersLoaded`)
-/// with no run; (b) the live ledger's after a run (the message clears the tag); (c) a boot
-/// seed written straight into the slot (`bin/cockpit.rs`'s, `test_support`'s).
+/// with no run; (b) the live ledger's after a run (since bug-log `#338` in the ledger's own
+/// slot, the run's 2 kept in theirs; N2 holds what is drawn before the writer); (c) a boot
+/// seed written straight into the ledger's slot (`bin/cockpit.rs`'s, `test_support`'s).
 #[test]
 fn live_ledger_markers_carry_no_run_and_survive_a_tuple_change() {
     let ledger = |n| {
@@ -2271,10 +2302,10 @@ fn live_ledger_markers_carry_no_run_and_survive_a_tuple_change() {
     let (mut c, mut m) = (configured(), LabRunMirror::default());
     step(&mut c, &mut m, ledger(3));
     k.check(
-        c.chart_markers_run.is_none() && markers_drawn(&c) == 3,
+        run_tag(&c).is_none() && markers_drawn(&c) == 3,
         format!(
             "(a) ledger, no run: tag {:?}, drawn {}",
-            c.chart_markers_run,
+            run_tag(&c),
             markers_drawn(&c)
         ),
     );
@@ -2285,13 +2316,18 @@ fn live_ledger_markers_carry_no_run_and_survive_a_tuple_change() {
     );
     // (b)
     let (mut c, mut m) = ran();
+    let run1 = last_run(&c);
     step(&mut c, &mut m, ledger(3));
     k.check(
-        c.chart_markers_run.is_none() && markers_len(&c) == Some(3),
+        markers_len(&c) == Some(3)
+            && run1.is_some()
+            && run_tag(&c) == run1
+            && run_len(&c) == Some(2),
         format!(
-            "(b) ledger after a run: tag {:?}, slot {:?}",
-            c.chart_markers_run,
-            markers_len(&c)
+            "(b) ledger after a run: ledger {:?}; run slot {:?} holding {:?}, run 1 {run1:?}",
+            markers_len(&c),
+            run_tag(&c),
+            run_len(&c)
         ),
     );
     step(&mut c, &mut m, away());
@@ -2308,10 +2344,10 @@ fn live_ledger_markers_carry_no_run_and_survive_a_tuple_change() {
     ));
     step(&mut c, &mut m, away());
     k.check(
-        c.chart_markers_run.is_none() && markers_drawn(&c) == 4,
+        run_tag(&c).is_none() && markers_drawn(&c) == 4,
         format!(
             "(c) a boot seed after the strategy change: tag {:?}, drawn {}",
-            c.chart_markers_run,
+            run_tag(&c),
             markers_drawn(&c)
         ),
     );
@@ -2344,11 +2380,11 @@ fn a_later_run_on_another_tuple_does_not_draw_an_earlier_runs_fills() {
         format!("drawn {}, want 0", markers_drawn(&c)),
     );
     k.check(
-        markers_len(&c) == Some(2) && run1.is_some() && c.chart_markers_run == run1,
+        run_len(&c) == Some(2) && run1.is_some() && run_tag(&c) == run1,
         format!(
             "the slot still holds run 1's 2 fills under its id: {:?}, tag {:?}, run 1 {run1:?}",
-            markers_len(&c),
-            c.chart_markers_run
+            run_len(&c),
+            run_tag(&c)
         ),
     );
     k.assert("F5 (bug-log #275): a later run does not draw an earlier run's fills");
@@ -2422,11 +2458,11 @@ fn a_same_tuple_rerun_with_no_fills_does_not_draw_an_earlier_runs_fills() {
             format!("{name}: drawn {}, want 0", markers_drawn(&c)),
         );
         k.check(
-            markers_len(&c) == Some(2) && c.chart_markers_run == run1,
+            run_len(&c) == Some(2) && run_tag(&c) == run1,
             format!(
                 "{name}: the slot still holds run 1's 2 fills under its id: {:?}, tag {:?}",
-                markers_len(&c),
-                c.chart_markers_run
+                run_len(&c),
+                run_tag(&c)
             ),
         );
     }
@@ -2470,11 +2506,11 @@ fn a_rerun_completed_off_screen_draws_no_fills_under_the_tuple_on_screen() {
         format!("drawn {}, want 0", markers_drawn(&c)),
     );
     k.check(
-        markers_len(&c) == Some(2) && c.chart_markers_run == run1,
+        run_len(&c) == Some(2) && run_tag(&c) == run1,
         format!(
             "the slot still holds run 1's 2 fills under its id: {:?}, tag {:?}",
-            markers_len(&c),
-            c.chart_markers_run
+            run_len(&c),
+            run_tag(&c)
         ),
     );
     k.assert("F7 (bug-log #275): a re-run completed off screen draws no fills");
@@ -2485,8 +2521,10 @@ fn a_rerun_completed_off_screen_draws_no_fills_under_the_tuple_on_screen() {
 /// builds one `LabRunMarkersLoaded` and no `ChartMarkersLoaded`; the live ledger's fetch and
 /// the fixtures reseed still dispatch `ChartMarkersLoaded`; and no production source under
 /// `crates/ui/src` other than `state.rs` (the variant, its arm, the field and the gate) and
-/// `lab/run_mirror.rs` names `LabRunMarkersLoaded` or `chart_markers_run`, the binaries
-/// included (each file cut at its first `mod tests {`).
+/// `lab/run_mirror.rs` names `LabRunMarkersLoaded` or `chart_run_markers` (the run slot, which
+/// replaced the tag in bug-log `#338`), the binaries included (each file cut at its first
+/// `mod tests {`). In `state.rs` the run slot is assigned once (`chart_run_markers =`, the
+/// arm's): no other arm writes or clears it (D10.11).
 #[test]
 fn run_markers_are_tagged_only_by_the_run_mirror() {
     let mut k = Clauses::default();
@@ -2539,18 +2577,18 @@ fn run_markers_are_tagged_only_by_the_run_mirror() {
                 code.truncate(cut);
             }
             if rel == "state.rs" {
-                // The variant and its arm, and the arm is the one writer of a run's tag.
+                // The variant and its arm, and the arm is the one writer of the run slot.
                 k.absorb(needle_report(
                     &code,
                     &lines,
                     &[
                         ("Message::LabRunMarkersLoaded{run,fills}=>", 1),
                         ("LabRunMarkersLoaded", 2),
-                        ("chart_markers_run=Some(", 1),
+                        ("chart_run_markers=", 1),
                     ],
                 ));
             } else if rel != "lab/run_mirror.rs" {
-                for needle in ["LabRunMarkersLoaded", "chart_markers_run"] {
+                for needle in ["LabRunMarkersLoaded", "chart_run_markers"] {
                     for (i, _) in code.match_indices(needle) {
                         offenders.push(format!("src/{rel}:{} `{needle}`", lines[i]));
                     }
@@ -2574,7 +2612,7 @@ fn run_markers_are_tagged_only_by_the_run_mirror() {
         offenders.is_empty(),
         format!(
             "{} production source(s) walked; outside state.rs and lab/run_mirror.rs nothing names \
-             LabRunMarkersLoaded or chart_markers_run: {offenders:?}",
+             LabRunMarkersLoaded or chart_run_markers: {offenders:?}",
             seen.len()
         ),
     );
@@ -2586,7 +2624,7 @@ fn run_markers_are_tagged_only_by_the_run_mirror() {
 
 /// W7 — bug-log `#275` (ADR-0055 D10.9): the Lab view reads the chart's markers only through
 /// `Cockpit::chart_markers_on_screen` (the call is the one `.chart_markers` match) and never
-/// reads the tag. Declared limit, as W2's: a destructuring read has no dot.
+/// reads the run slot (bug-log `#338`). Declared limit, as W2's: a destructuring read has no dot.
 #[test]
 fn the_lab_view_reads_markers_only_through_chart_markers_on_screen() {
     let (production, line_of) = production_flat(LAB_VIEW_SRC, "screens/lab.rs");
@@ -2601,7 +2639,7 @@ fn the_lab_view_reads_markers_only_through_chart_markers_on_screen() {
         &[
             ("model.chart_markers_on_screen()", 1),
             (".chart_markers", 1),
-            ("chart_markers_run", 0),
+            ("chart_run_markers", 0),
         ],
     );
     k.assert(
@@ -2638,7 +2676,7 @@ fn ran_tuned() -> (Cockpit, LabRunMirror) {
 
 /// The run's clauses after `when` (bug-log `#276`): drawn (its 12 trades, its 2 fills,
 /// "Re-run") or hidden (none of them, "Run"), and in either case stored with its 2 fills in the
-/// slot (`#187`: hidden is not cleared).
+/// run slot (`#187`: hidden is not cleared).
 fn run_clauses(k: &mut Clauses, c: &Cockpit, drawn: bool, when: &str) {
     let want_trades = drawn.then_some(12);
     k.check(
@@ -2666,11 +2704,11 @@ fn run_clauses(k: &mut Clauses, c: &Cockpit, drawn: bool, when: &str) {
         format!("{when}: run_state {:?}, want {want_state:?}", run_state(c)),
     );
     k.check(
-        last_trades(c) == Some(12) && markers_len(c) == Some(2),
+        last_trades(c) == Some(12) && run_len(c) == Some(2),
         format!(
-            "{when}: stored, not cleared: last trades {:?}, slot {:?}",
+            "{when}: stored, not cleared: last trades {:?}, run slot {:?}",
             last_trades(c),
-            markers_len(c)
+            run_len(c)
         ),
     );
 }
@@ -2775,10 +2813,10 @@ fn a_mid_run_sma_edit_stores_the_run_under_its_windows_and_keeps_its_fills_for_t
         ),
     );
     k.check(
-        c.chart_markers_run.is_some() && c.chart_markers_run == last_run(&c),
+        run_tag(&c).is_some() && run_tag(&c) == last_run(&c),
         format!(
             "req, fast 10, ok: the slot is tagged with the run's id: {:?} vs {:?}",
-            c.chart_markers_run,
+            run_tag(&c),
             last_run(&c)
         ),
     );
@@ -3098,12 +3136,12 @@ fn an_sma_ab_pairs_two_runs_of_one_selection() {
             .to_owned(),
     );
     k.check(
-        markers_drawn(&c) == 0 && markers_len(&c) == Some(2) && c.chart_markers_run == run1,
+        markers_drawn(&c) == 0 && run_len(&c) == Some(2) && run_tag(&c) == run1,
         format!(
             "the A/B: drawn {}, slot {:?} under {:?} (run 1's {run1:?})",
             markers_drawn(&c),
-            markers_len(&c),
-            c.chart_markers_run
+            run_len(&c),
+            run_tag(&c)
         ),
     );
     step(&mut c, &mut m, slow(""));
@@ -3294,4 +3332,448 @@ fn the_view_the_arms_and_the_dispatch_read_the_selection_and_the_draft_rule() {
         "W10 (bug-log #276): the view, the arms and the dispatch must read the selection and the \
          draft rule",
     );
+}
+
+// ── bug-logs #337, #338: a run's fills have their own slot (ADR-0055 D10.11) ──
+
+/// The live ledger's message with `n` BTCUSDT fills (bug-logs `#337`, `#338`).
+fn ledger_fetch(n: usize) -> Message {
+    Message::ChartMarkersLoaded(Ok(ui::fixtures::synthetic_fills_for(
+        Venue::Binance,
+        &Symbol::new("BTCUSDT"),
+        n,
+    )))
+}
+
+/// The ledger's slot, named (bug-log `#338`): `Ready(n)`, `Loading`, `Empty` or `Error`.
+fn ledger_slot(c: &Cockpit) -> String {
+    match &c.chart_markers {
+        PanelState::Ready(v) => format!("Ready({})", v.len()),
+        PanelState::Loading => "Loading".to_owned(),
+        PanelState::Empty => "Empty".to_owned(),
+        PanelState::Error(_) => "Error".to_owned(),
+    }
+}
+
+/// Where N1's other fills come from (bug-log `#337`).
+#[derive(Clone, Copy, Debug)]
+enum Other {
+    /// The ledger's, fetched before the run.
+    LedgerBefore,
+    /// The ledger's, fetched after the run's completion (`#328`'s late fetch).
+    LedgerAfter,
+    /// A boot seed written straight into the ledger's slot.
+    Seed,
+}
+
+/// N1 — bug-log `#337` (ADR-0055 D10.11), the entry at the event layer: a completed run that
+/// traded nothing draws no fills, whatever the ledger's slot holds: the ledger's 3 fetched
+/// before the run, the ledger's 3 fetched after it, a boot seed of 4. Each row's `#161` partner
+/// is the same slot with no run, which draws its fills: the run's result is the one dimension,
+/// and the drawn count is derived from it. HARNESS per row: the run is on screen (or none is)
+/// and returned no markers message, the ledger's slot holds the row's fills, the run slot none.
+#[test]
+fn a_run_with_no_fills_draws_none_of_the_ledgers_or_a_seeds_fills() {
+    let rows = [
+        (
+            "the ledger's 3, fetched before the run",
+            Other::LedgerBefore,
+            3,
+        ),
+        (
+            "the ledger's 3, fetched after the run",
+            Other::LedgerAfter,
+            3,
+        ),
+        ("a boot seed of 4", Other::Seed, 4),
+    ];
+    let mut k = Clauses::default();
+    for (name, other, n) in rows {
+        for with_run in [true, false] {
+            let (mut c, mut m) = (configured(), LabRunMirror::default());
+            match other {
+                Other::LedgerBefore => {
+                    step(&mut c, &mut m, ledger_fetch(n));
+                }
+                Other::Seed => {
+                    c.chart_markers = PanelState::Ready(ui::fixtures::synthetic_fills_for(
+                        Venue::Binance,
+                        &Symbol::new("BTCUSDT"),
+                        n,
+                    ));
+                }
+                Other::LedgerAfter => {}
+            }
+            let returned = if with_run {
+                step(&mut c, &mut m, Message::LabRunRequested);
+                step(&mut c, &mut m, ok(7, 0))
+            } else {
+                None
+            };
+            if matches!(other, Other::LedgerAfter) {
+                step(&mut c, &mut m, ledger_fetch(n));
+            }
+            assert!(
+                returned.is_none()
+                    && on_screen_trades(&c) == with_run.then_some(7)
+                    && markers_len(&c) == Some(n)
+                    && run_len(&c).is_none(),
+                "HARNESS: {name}, run {with_run}: returned {returned:?}, on screen {:?}, ledger \
+                 {:?}, run slot {:?}",
+                on_screen_trades(&c),
+                markers_len(&c),
+                run_len(&c)
+            );
+            let want = if with_run { 0 } else { n };
+            let when = if with_run {
+                "a run with no fills on screen"
+            } else {
+                "no run"
+            };
+            k.check(
+                markers_drawn(&c) == want,
+                format!("{name}, {when}: drawn {}, want {want}", markers_drawn(&c)),
+            );
+        }
+    }
+    k.assert("N1 (bug-log #337): a run with no fills must draw none of another source's fills");
+}
+
+/// N2 — bug-log `#338` (ADR-0055 D10.11), `#328`'s race at the event layer: a ledger message
+/// that lands after a completed run writes the ledger's slot alone and leaves the run's 2 fills
+/// drawn beside its KPIs: a fetch of 3, a failed fetch, and `SelectSymbol` (its `Loading`; the
+/// Lab keeps its pair, so the result stays, K5). A control (the order; it pins T338-P1): the
+/// fetch before the run, outranked by the run's fills while its result is on screen and kept in
+/// its own slot. The drawn count's `#161` partner is F4 (b): the same late fetch, then a tuple
+/// writer, draws the ledger's 3. And the moment between the completion and its markers message
+/// (iced runs the returned `Task::done` as a later message): nothing drawn, not the ledger's 3;
+/// then the run's 2. Each row's ledger slot is declared from its message.
+#[test]
+fn a_ledger_message_after_a_completed_run_leaves_its_fills_drawn() {
+    let rows: [(&str, Message, &str); 3] = [
+        ("a fetch of 3", ledger_fetch(3), "Ready(3)"),
+        (
+            "a failed fetch",
+            Message::ChartMarkersLoaded(Err(SmolStr::new("audit query failed"))),
+            "Error",
+        ),
+        (
+            "SelectSymbol",
+            Message::SelectSymbol(Venue::Binance, Symbol::new("ETHUSDT")),
+            "Loading",
+        ),
+    ];
+    let mut k = Clauses::default();
+    for (name, msg, want_ledger) in rows {
+        let (mut c, mut m) = ran();
+        let run1 = last_run(&c);
+        step(&mut c, &mut m, msg);
+        k.check(
+            on_screen_trades(&c) == Some(12) && markers_drawn(&c) == 2,
+            format!(
+                "{name} after the run: on screen {:?}, drawn {}, want the run's 2",
+                on_screen_trades(&c),
+                markers_drawn(&c)
+            ),
+        );
+        k.check(
+            ledger_slot(&c) == want_ledger
+                && run1.is_some()
+                && run_tag(&c) == run1
+                && run_len(&c) == Some(2),
+            format!(
+                "{name}: ledger {} (want {want_ledger}); run slot {:?} holding {:?}, run 1 \
+                 {run1:?}",
+                ledger_slot(&c),
+                run_tag(&c),
+                run_len(&c)
+            ),
+        );
+    }
+    // The control: the same fetch before the run (T338-P1).
+    let mut c = configured();
+    step(&mut c, &mut LabRunMirror::default(), ledger_fetch(3));
+    let (c, _m) = ran_from(c);
+    k.check(
+        markers_drawn(&c) == 2 && ledger_slot(&c) == "Ready(3)" && run_len(&c) == Some(2),
+        format!(
+            "a fetch of 3 before the run: drawn {} (want the run's 2), ledger {}, run slot {:?}",
+            markers_drawn(&c),
+            ledger_slot(&c),
+            run_len(&c)
+        ),
+    );
+    // The moment between the completion and its markers message.
+    let (mut c, mut m) = (configured(), LabRunMirror::default());
+    step(&mut c, &mut m, ledger_fetch(3));
+    step(&mut c, &mut m, Message::LabRunRequested);
+    let done = ok(12, 2);
+    let markers = m.observe(&mut c.lab_state, &done, || OffsetDateTime::UNIX_EPOCH);
+    update(&mut c, done);
+    k.check(
+        on_screen_trades(&c) == Some(12) && markers_drawn(&c) == 0,
+        format!(
+            "before its markers message: on screen {:?}, drawn {}, want none (not the ledger's 3)",
+            on_screen_trades(&c),
+            markers_drawn(&c)
+        ),
+    );
+    let Some(markers) = markers else {
+        panic!("HARNESS: the completion on screen returns its markers message");
+    };
+    step(&mut c, &mut m, markers);
+    k.check(
+        markers_drawn(&c) == 2,
+        format!(
+            "after its markers message: drawn {}, want the run's 2",
+            markers_drawn(&c)
+        ),
+    );
+    k.assert(
+        "N2 (bug-log #338): a ledger message after a completed run must leave its fills drawn",
+    );
+}
+
+/// One of N3's tuple writers: its name and the message it sends.
+type TupleWriter = (&'static str, fn() -> Message);
+
+/// N3 — bug-log `#338` (ADR-0055 D10.11): the ledger's fills are drawn again when a run's result
+/// goes. After the ledger's 3 and then a run with 2, every tuple writer (strategy, range,
+/// source, Open in Lab, Inspect, a Compare press) drops the result and draws the ledger's 3
+/// (HEAD drew none: the run's fills had replaced them); the run's 2 stay in their slot under its
+/// id, hidden. Partner (`#161`, the ledger dimension): the same writer with no fetch draws none,
+/// the ledger's slot still `Loading`. The pair writer is F2's alone: the ledger's BTCUSDT fills
+/// are filtered off an ETHUSDT chart, and the binary refetches on it.
+#[test]
+fn the_ledgers_fills_are_drawn_again_when_a_runs_result_goes() {
+    let writers: [TupleWriter; 6] = [
+        ("strategy", || {
+            Message::LabSelectPrimaryStrategy(StrategyId::new("v1.momentum"))
+        }),
+        ("range", || {
+            Message::LabSelectRange(DateRange::Preset(Preset::H2_2024))
+        }),
+        ("source", || {
+            Message::LabSelectDataSource(LabDataSource::YahooCache)
+        }),
+        ("Open in Lab", || {
+            Message::OpenStrategyInLab(StrategyId::new("v1.momentum"))
+        }),
+        ("Inspect", || Message::InspectStrategyFromLeaderboard {
+            strategy: StrategyId::new("v1.momentum"),
+            coin: Symbol::new("BTCUSDT"),
+            lookback: LeaderboardLookback::H2_2024,
+        }),
+        ("Compare press", || Message::OpenLabFromCompare {
+            strategy: StrategyId::new("v1.momentum"),
+            pair: Some((Venue::Binance, Symbol::new("BTCUSDT"))),
+            range: DateRange::Preset(Preset::H1_2024),
+        }),
+    ];
+    let mut k = Clauses::default();
+    for (name, writer) in writers {
+        for fetched in [true, false] {
+            let mut c = configured();
+            if fetched {
+                step(&mut c, &mut LabRunMirror::default(), ledger_fetch(3));
+            }
+            let (mut c, mut m) = ran_from(c);
+            let run1 = last_run(&c);
+            step(&mut c, &mut m, writer());
+            let want = if fetched { 3 } else { 0 };
+            k.check(
+                on_screen_trades(&c).is_none() && markers_drawn(&c) == want,
+                format!(
+                    "{name}, fetched {fetched}: on screen {:?}, drawn {}, want {want}",
+                    on_screen_trades(&c),
+                    markers_drawn(&c)
+                ),
+            );
+            k.check(
+                markers_len(&c) == fetched.then_some(3)
+                    && run1.is_some()
+                    && run_tag(&c) == run1
+                    && run_len(&c) == Some(2),
+                format!(
+                    "{name}, fetched {fetched}: ledger {:?}; run slot {:?} holding {:?}, run 1 \
+                     {run1:?}",
+                    markers_len(&c),
+                    run_tag(&c),
+                    run_len(&c)
+                ),
+            );
+        }
+    }
+    k.assert("N3 (bug-log #338): the ledger's fills must be drawn again when a run's result goes");
+}
+
+/// N4 — bug-log `#338` (ADR-0055 D10.11): a hovered fill is read from the fills the Lab draws
+/// (`build_tooltip_view` through `chart_markers_on_screen`), the run's while its result is on
+/// screen. After the ledger's 3 and then a run with 2, `Fill(1)` reads the run's second fill
+/// (its time is not the ledger's second's: `synthetic_fills_for` spreads `n` fills over the
+/// hour) and `Fill(2)` reads nothing. Partner (`#161`, the result dimension): the ledger's 3
+/// with no run, where `Fill(2)` reads the ledger's third. The times are derived from the
+/// fixture, never read off the subject.
+#[test]
+fn a_hovered_fill_is_read_from_the_fills_the_lab_draws() {
+    let btc = |n| ui::fixtures::synthetic_fills_for(Venue::Binance, &Symbol::new("BTCUSDT"), n);
+    let (run_fills, ledger_fills) = (btc(2), btc(3));
+    assert_ne!(
+        run_fills[1].venue_ts, ledger_fills[1].venue_ts,
+        "HARNESS: the run's second fill and the ledger's are told apart by their time"
+    );
+    let hover = |c: &mut Cockpit, i| {
+        update(c, Message::ChartMarkerHovered(ChartMarkerIndex::Fill(i)));
+        c.chart_tooltip.as_ref().map(|t| t.ts)
+    };
+    let mut k = Clauses::default();
+    let mut c = configured();
+    step(&mut c, &mut LabRunMirror::default(), ledger_fetch(3));
+    let (mut c, _m) = ran_from(c);
+    let (one, two) = (hover(&mut c, 1), hover(&mut c, 2));
+    k.check(
+        one == Some(run_fills[1].venue_ts),
+        format!(
+            "a run on screen, Fill(1): {one:?}, want the run's second fill's {:?}",
+            run_fills[1].venue_ts
+        ),
+    );
+    k.check(
+        two.is_none(),
+        format!("a run on screen, Fill(2): {two:?}, want none (the run has 2)"),
+    );
+    let mut c = configured();
+    step(&mut c, &mut LabRunMirror::default(), ledger_fetch(3));
+    let two = hover(&mut c, 2);
+    k.check(
+        two == Some(ledger_fills[2].venue_ts),
+        format!(
+            "no run, Fill(2): {two:?}, want the ledger's third fill's {:?}",
+            ledger_fills[2].venue_ts
+        ),
+    );
+    k.assert("N4 (bug-log #338): a hovered fill must be read from the fills the Lab draws");
+}
+
+/// N5 — bug-log `#338` (ADR-0055 D10.11 with D10.10): an SMA edit that hides a run's result
+/// draws the ledger's fills until the windows come back, then the run's own again. Rows: the
+/// edit after the completion, and a mid-run edit (the completion lands under the edited windows
+/// and is stored under its own, `#276`), each × the ledger's 3 fetched before the run or not
+/// (`#161`, the ledger dimension: drawn 3 against 0, derived from the fetch). After the edit: no
+/// result on screen, the run still stored (12 trades), the ledger's slot as fetched, the run's 2
+/// in their slot under its id. After `fast("")` (an empty field resets the window, D10.10): the
+/// run on screen and its 2 drawn, fetched or not. HEAD drew none after the edit: the run's
+/// fills had replaced the ledger's. HARNESS per row: the completion returned its 2 fills and
+/// stored a result.
+#[test]
+fn a_run_hidden_by_an_sma_edit_draws_the_ledgers_fills_until_its_windows_come_back() {
+    let mut k = Clauses::default();
+    for mid_run in [false, true] {
+        for fetched in [true, false] {
+            let when = if mid_run {
+                "a mid-run edit"
+            } else {
+                "an edit after the run"
+            };
+            let name = format!("{when}, fetched {fetched}");
+            let (mut c, mut m) = (configured(), LabRunMirror::default());
+            if fetched {
+                step(&mut c, &mut m, ledger_fetch(3));
+            }
+            step(&mut c, &mut m, Message::LabRunRequested);
+            if mid_run {
+                step(&mut c, &mut m, fast("10"));
+            }
+            let returned = step(&mut c, &mut m, ok(12, 2));
+            if !mid_run {
+                step(&mut c, &mut m, fast("10"));
+            }
+            let run1 = last_run(&c);
+            assert!(
+                returned == Some(2) && run1.is_some(),
+                "HARNESS: {name}: the completion returned its 2 fills ({returned:?}) and stored a \
+                 result ({run1:?})"
+            );
+            let want = if fetched { 3 } else { 0 };
+            k.check(
+                on_screen_trades(&c).is_none()
+                    && last_trades(&c) == Some(12)
+                    && markers_drawn(&c) == want,
+                format!(
+                    "{name}, hidden: on screen {:?}, stored {:?}, drawn {}, want {want}",
+                    on_screen_trades(&c),
+                    last_trades(&c),
+                    markers_drawn(&c)
+                ),
+            );
+            k.check(
+                markers_len(&c) == fetched.then_some(3)
+                    && run_tag(&c) == run1
+                    && run_len(&c) == Some(2),
+                format!(
+                    "{name}, hidden: ledger {:?}; run slot {:?} holding {:?}, run 1 {run1:?}",
+                    markers_len(&c),
+                    run_tag(&c),
+                    run_len(&c)
+                ),
+            );
+            step(&mut c, &mut m, fast(""));
+            k.check(
+                on_screen_trades(&c) == Some(12) && markers_drawn(&c) == 2,
+                format!(
+                    "{name}, the windows back: on screen {:?}, drawn {}, want the run's 2",
+                    on_screen_trades(&c),
+                    markers_drawn(&c)
+                ),
+            );
+        }
+    }
+    k.assert(
+        "N5 (bug-log #338): an SMA edit that hides a run must draw the ledger's fills until its \
+         windows come back",
+    );
+}
+
+/// N6 — bug-log `#338` (ADR-0055 D10.11), the `#336` note's claim: a re-run of the same tuple
+/// that fails, or finds no data, stores nothing (R2.3), so the earlier result stays on screen
+/// and so do its own fills, from their slot; the re-run's request clears no slot. Partner
+/// (`#161`, the outcome): a re-run that completes with no fills stores a result of its own,
+/// which draws none (F6).
+#[test]
+fn a_failed_rerun_keeps_the_earlier_runs_fills_drawn_with_its_result() {
+    let mut k = Clauses::default();
+    for (name, outcome) in [
+        ("a failed re-run", failed()),
+        ("a no-data re-run", no_data()),
+    ] {
+        let (mut c, mut m) = ran();
+        let run1 = last_run(&c);
+        step(&mut c, &mut m, Message::LabRunRequested);
+        step(&mut c, &mut m, outcome);
+        k.check(
+            on_screen_trades(&c) == Some(12)
+                && last_run(&c) == run1
+                && markers_drawn(&c) == 2
+                && run_tag(&c) == run1,
+            format!(
+                "{name}: on screen {:?}, drawn {} (want the earlier run's 2), run slot {:?}, \
+                 run 1 {run1:?}",
+                on_screen_trades(&c),
+                markers_drawn(&c),
+                run_tag(&c)
+            ),
+        );
+    }
+    let (mut c, mut m) = ran();
+    step(&mut c, &mut m, Message::LabRunRequested);
+    step(&mut c, &mut m, ok(7, 0));
+    k.check(
+        on_screen_trades(&c) == Some(7) && markers_drawn(&c) == 0,
+        format!(
+            "a re-run with no fills: on screen {:?}, drawn {}, want none",
+            on_screen_trades(&c),
+            markers_drawn(&c)
+        ),
+    );
+    k.assert("N6 (bug-log #338): a failed re-run must keep the earlier run's fills drawn");
 }
