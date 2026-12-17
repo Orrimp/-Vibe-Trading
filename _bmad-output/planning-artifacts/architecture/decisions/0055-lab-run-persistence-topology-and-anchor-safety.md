@@ -5,7 +5,7 @@ status: accepted
 date: 2026-06-12
 supersedes: none
 superseded-by: none
-updated: 2026-12-15
+updated: 2026-12-17
 ---
 
 # ADR-0055: Lab run persistence topology & anchor-safety
@@ -1143,7 +1143,73 @@ The probes and their measured red sets are in bug-log `#337`. D1-D9 and D10.1-D1
 unchanged apart from the notes above. Anchor-neutral, 119/119; no report, engine or
 session-schema change.
 
+## Amendment 2026-12-17 (bug-log `#351`: the live strategy's signals are not drawn beside a Lab run's result)
+
+**What it found.** D10.11 gated the fills and left the ghost layer ungated. `screens::lab::view`
+drew the `Ready` `chart_signals` slot whatever was on screen. That slot holds the live strategy's
+intents (`audit::query::recent_signals` over the hour before a chip click; only `cockpit_live`
+writes signals into it). So beside a run's KPIs, curve and own fills, the Lab drew the paper
+loop's signals as ghost triangles, as if the run had asked for them (`#351`). A run carries no
+signals: `RunReport`, `RunSummary` and `RunReportMirror` hold none, and the backtest engine
+journals no intents.
+
+**D10.12** *(bug-log `#351`)* While a run's result is on screen, the Lab draws no signals.
+
+- `Cockpit::chart_signals_on_screen()`: none while `LabState::last_run_on_screen()` returns a
+  result; with no result on screen, the `Ready` `chart_signals` slot. The Lab view and the hover
+  tooltip (`build_tooltip_view`) read only it. It writes nothing: `ChartSignalsLoaded` and
+  `SelectSymbol` stay the slot's only writers. So the signals are drawn again when the result
+  goes (D10.3's tuple writers) or while an SMA edit hides it (D10.10), as the ledger's fills are
+  (D10.11).
+- Why not a run's own signals (a backtest intent journal carried through `RunReport`,
+  `RunSummary`, the mirror and a new message into a run slot, D10.11's shape): no run produces
+  signals, so carrying them is a feature, not a fix, and new features are out of scope (AD-11:
+  the do-not-build register and the feature-complete close-out). It is not an anchor question:
+  an in-memory `RunReport` field is anchor-additive (`position_curve_raw` is one, never written
+  to a report), and AD-1 binds only the bake-off's robustness and rank. D10.12 leaves the door
+  open: a run's own signals, if one day carried, would be drawn beside its own result here, as
+  D10.11 draws a run's fills.
+- Why not keep the ghosts and label them as the live strategy's: D10.11's rule is that nothing
+  from another source is drawn beside a run's result, and a label beside a result invites the
+  same misreading. With no result on screen the ghosts are still drawn unlabelled, the cold path
+  included (over a saved report's curve under blank KPIs, D9). That is `#350`, which the `#351`
+  fix's bug-log note widens from the ledger's fills to its ghost layer; it stays open.
+- The gate follows the result on screen, not a run's flight or outcome. A first run in flight,
+  or a first run that fails or finds no data, has no result on screen and draws the signals. A
+  re-run keeps the earlier result on screen (`LabRunRequested` keeps `last_run_report`), so a
+  re-run in flight, and one that fails or finds no data (D10.11), draws none.
+- Not filtered to the chart's coin (`#328`, unchanged). Pure state: `cockpit_live` is the only
+  binary that writes signals and stores a run's result, and neither binary's code changes. The
+  slot is on `Cockpit`, so the session file is unchanged.
+
+**Enforced by.**
+
+- `cargo test -p ui --test lab_run_mirror_keying` (both legs): G1 (a run's result draws none of
+  the ledger's signals, fetched before or after it, beside a run with fills or none, and the
+  slot keeps them), G2 (they come back with every tuple writer that drops the result: the
+  strategy, range, source, Open in Lab, Inspect and Compare-press writers, the pair chip, whose
+  old pair's signals are drawn until the refetch lands (`#328`), and a Custom-range commit), G3
+  (and while an SMA edit hides the result, until the windows come back), G4 (the hover reads
+  what is drawn: none beside a result, the ledger's while an SMA edit hides it), G5 (the layer
+  follows the result on screen, not a run's flight or outcome, a re-run in flight included),
+  W11 (the view reads the signals only through `chart_signals_on_screen`).
+- `cargo test -p ui --test lab_run_mirror_render` (macOS, AD-10): L37 (GZ and GL = RZ, G0 = Z0,
+  GI = RI, a re-run in flight; the detector GE vs ZA in the chart band), L38 (a hidden run draws
+  them: GW = GV; the detector GW vs RW in the chart band). Both floors are half of a pair this
+  change does not move (GE vs ZA, GV vs WE), measured on the tree before it, as L35's floors are.
+
+The probes and their measured red sets are in bug-log `#351`. D1-D9 and D10.1-D10.11 are
+unchanged. Anchor-neutral, 119/119; no report, engine or session-schema change.
+
 ## Changelog
+
+- 2026-12-17 (orchestrator, bug-log `#351` fix): **D10.12, the live strategy's signals are not drawn
+  beside a Lab run's result.** `Cockpit::chart_signals_on_screen` draws none while a run's result
+  is on screen (a re-run in flight included) and the `Ready` `chart_signals` slot otherwise. The
+  Lab view and the hover tooltip read only it, and it writes nothing, so the signals come back
+  when the result goes or an SMA edit hides it. Pinned by `lab_run_mirror_keying.rs` G1-G5,
+  W11 (63 → 69) and `lab_run_mirror_render.rs` L37, L38 (37 → 39). No ADR added.
+  Anchor-neutral, 119/119.
 
 - 2026-12-15 (orchestrator, bug-logs `#337` and `#338` fix): **D10.11, a Lab run's fills have
   their own slot, and only they are drawn beside its result.** `Cockpit::chart_run_markers`

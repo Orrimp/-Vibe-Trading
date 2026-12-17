@@ -804,8 +804,9 @@ pub enum ChartTooltipKind {
 /// ([`Cockpit::chart_markers_on_screen`], bug-log `#338`). The canvas publishes an index into
 /// its coin-filtered markers; the drawn tooltip is the canvas's own, so the mismatch, which
 /// predates `#338`, draws nothing wrong (bug-log `#278`).
-/// `Signal(usize)` indexes into the active symbol's
-/// `chart_signals` `Vec<SignalView>`. The cockpit binary's update wrapper
+/// `Signal(usize)` indexes into the signals the Lab draws
+/// ([`Cockpit::chart_signals_on_screen`], bug-log `#351`), which the canvas is handed whole
+/// (no coin filter, bug-log `#328`). The cockpit binary's update wrapper
 /// uses the index to build a `ChartTooltipView` and dispatch it (no extra
 /// async work — pure state lookup).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -813,7 +814,7 @@ pub enum ChartMarkerIndex {
     /// Index into [`Cockpit::chart_markers_on_screen`], before its coin filter (executed-fill
     /// layer).
     Fill(usize),
-    /// Index into `Cockpit.chart_signals` (strategy-intended ghost layer).
+    /// Index into [`Cockpit::chart_signals_on_screen`] (strategy-intended ghost layer).
     Signal(usize),
 }
 
@@ -1099,7 +1100,10 @@ pub struct Cockpit {
     /// `chart_markers`; fed by `audit::query::recent_signals` via the
     /// `cockpit_live` `Task::perform` shim on `SelectSymbol` and after
     /// `BarClose` for the active symbol. `Loading` until the first
-    /// async fetch returns; `Ready(signals)` (possibly empty) after.
+    /// async fetch returns; `Ready(signals)` (possibly empty) after. They are the live
+    /// strategy's intents, never a Lab run's (a run carries no signals): the Lab draws them
+    /// through [`Cockpit::chart_signals_on_screen`] only while no run's result is on screen
+    /// (bug-log `#351`, ADR-0055 D10.12).
     pub chart_signals: PanelState<Vec<SignalView>>,
 
     /// Currently-rendered hover tooltip for the chart canvas — `None` when
@@ -1832,6 +1836,26 @@ impl Cockpit {
         }
     }
 
+    /// The live strategy's signals the Lab draws as its ghost layer (bug-log `#351`, ADR-0055
+    /// D10.12). While a run's result is on screen ([`LabState::last_run_on_screen`]): none,
+    /// whatever `chart_signals` holds, because a Lab run carries no signals of its own and
+    /// these are the paper loop's intents, not the run's. With no result on screen:
+    /// `chart_signals` when `Ready`. It writes nothing, so the slot keeps the ledger's signals
+    /// and they are drawn again when the result goes (a tuple writer drops it) or while an SMA
+    /// edit hides it (D10.10), as the ledger's fills are (D10.11). Not filtered to the chart's
+    /// coin (bug-log `#328`). `screens::lab::view` and the hover tooltip
+    /// (`build_tooltip_view`) are the readers.
+    #[must_use]
+    pub fn chart_signals_on_screen(&self) -> &[SignalView] {
+        if self.lab_state.last_run_on_screen().is_some() {
+            return &[];
+        }
+        match &self.chart_signals {
+            PanelState::Ready(signals) => signals.as_slice(),
+            _ => &[],
+        }
+    }
+
     /// cockpit-live-dashboard-wiring v0.1.0 (D5) — append one live equity
     /// point and rebuild the derived curve + KPI-strip render state.
     ///
@@ -2259,7 +2283,9 @@ pub enum Message {
     /// after `SelectSymbol` or after `BarClose` for the active symbol
     /// (R5.4). Sibling of `ChartMarkersLoaded`. `Ok(signals)` flips
     /// `chart_signals` to `Ready(signals)`; `Err(msg)` flips to
-    /// `Error(msg)`.
+    /// `Error(msg)`. A run's result on screen changes nothing it writes: the Lab draws the
+    /// slot only while no result is on screen ([`Cockpit::chart_signals_on_screen`], bug-log
+    /// `#351`).
     ChartSignalsLoaded(Result<Vec<SignalView>, SmolStr>),
     /// Cursor entered (or moved into) the hit-rect of a chart marker. The
     /// chart canvas program emits this via custom pointer-tracking; the
@@ -3579,8 +3605,8 @@ fn update_state_machine(model: &mut Cockpit, msg: Message) {
         }
         Message::ChartMarkerHovered(idx) => {
             // Build tooltip view from index against the fills the Lab draws (before its coin
-            // filter, bug-log #338) or the Ready signal slice. Out-of-range indices clear the
-            // tooltip — the canvas could publish a stale index across an
+            // filter, bug-log #338) or the signals it draws (bug-log #351). Out-of-range indices
+            // clear the tooltip — the canvas could publish a stale index across an
             // async refresh boundary; defence-in-depth.
             model.chart_tooltip = build_tooltip_view(model, idx);
         }
@@ -4631,11 +4657,13 @@ fn strategy_event_view_from_load_error(ev: &StrategyLoadError) -> StrategyEventV
 }
 
 /// Build a `ChartTooltipView` from a hovered-marker index against the
-/// fills the Lab draws or the Ready signal slice. Returns `None` for stale or
+/// fills or the signals the Lab draws. Returns `None` for stale or
 /// out-of-range indices — defence-in-depth across the async refresh
 /// boundary (the canvas could publish a hover for an index that has since
 /// been replaced by a `Loading` panel-state). A fill is read from the slice the Lab draws,
-/// before its coin filter (`Cockpit::chart_markers_on_screen`, bug-log `#338`).
+/// before its coin filter (`Cockpit::chart_markers_on_screen`, bug-log `#338`), and a signal
+/// from the signals it draws (`Cockpit::chart_signals_on_screen`, bug-log `#351`): none while
+/// a run's result is on screen.
 fn build_tooltip_view(model: &Cockpit, idx: ChartMarkerIndex) -> Option<ChartTooltipView> {
     match idx {
         ChartMarkerIndex::Fill(i) => {
@@ -4654,10 +4682,7 @@ fn build_tooltip_view(model: &Cockpit, idx: ChartMarkerIndex) -> Option<ChartToo
             })
         }
         ChartMarkerIndex::Signal(i) => {
-            let PanelState::Ready(signals) = &model.chart_signals else {
-                return None;
-            };
-            let signal = signals.get(i)?;
+            let signal = model.chart_signals_on_screen().get(i)?;
             Some(ChartTooltipView {
                 kind: ChartTooltipKind::Signal,
                 side: signal.side,

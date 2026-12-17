@@ -613,10 +613,9 @@ pub fn view(model: &Cockpit, mode: ThemeMode) -> crate::Element<'_> {
     } else {
         all_markers
     };
-    let active_signals = match &model.chart_signals {
-        PanelState::Ready(v) => v.clone(),
-        _ => Vec::new(),
-    };
+    // bug-log #351 (ADR-0055 D10.12): the live strategy's signals are drawn only while no
+    // run's result is on screen; a run carries none of its own.
+    let active_signals = model.chart_signals_on_screen().to_vec();
     let active_position = active
         .as_ref()
         .and_then(|(_, sym)| position_for_symbol(model, sym));

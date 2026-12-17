@@ -9,7 +9,9 @@
 //! (ADR-0055 D10.10), also that a run's SMA windows are part of its tuple, so a run, its outcome
 //! and its fills are drawn only under the windows it ran (S1-S8, W8-W10); since bug-logs `#337`
 //! and `#338` (ADR-0055 D10.11), also that a run's result is drawn with its own fills or none,
-//! never the live ledger's, and that the two keep their own slots (N1-N6).
+//! never the live ledger's, and that the two keep their own slots (N1-N6); since bug-log `#351`
+//! (ADR-0055 D10.12), also that the live strategy's signals are drawn only while no run's
+//! result is on screen (G1-G5, W11).
 //!
 //! ## The bug
 //!
@@ -97,6 +99,12 @@
 //! | N4 | bug-log `#338`: a hovered fill is read from the fills the Lab draws (the run's while its result is on screen); partner: no run, the ledger's |
 //! | N5 | bug-log `#338` with D10.10: an SMA edit that hides a run (after its completion, or mid-run) draws the ledger's fills until the windows come back, then the run's own; partner: no fetch, none |
 //! | N6 | bug-log `#338` (the `#336` note): a failed or no-data re-run of the same tuple keeps the earlier run's result and its own fills drawn, and its request clears no slot; partner: a re-run with no fills, whose own result draws none (F6) |
+//! | G1 | bug-log `#351` (ADR-0055 D10.12): a run's result on screen draws none of the live ledger's signals (fetched before or after it, beside a run with fills or none), and the slot keeps them; partner: the same messages with no run draw them |
+//! | G2 | bug-log `#351`: every tuple writer that drops a run's result (N3's six, the pair chip, a Custom-range commit) draws the ledger's signals again (fetched before the run); partner: no fetch, none |
+//! | G3 | bug-log `#351` with D10.10: an SMA edit that hides a run (after its completion, or mid-run) draws the ledger's signals, and the windows coming back draw none again; partner: no fetch, none |
+//! | G4 | bug-log `#351`: a hovered `Signal(2)` is read from the signals the Lab draws: none while a run's result is on screen, the ledger's while an SMA edit hides it, none when the windows come back; partner: no run, the ledger's |
+//! | G5 | bug-log `#351`: the ghost layer follows the result on screen, not the run's flight or outcome: a first run in flight, a failed, a no-data and a stopped first run draw the signals; a re-run in flight, a failed, a no-data and a stopped re-run, the earlier result kept, draw none |
+//! | W11 | bug-log `#351`: the Lab view reads the signals only through `chart_signals_on_screen()` |
 //!
 //! K2-K8 check three things after each message ([`coin_clauses`]): the chart's coin, the Lab's
 //! pair and the run `lab_run_config` builds (venue and symbol), each expected value derived from
@@ -123,8 +131,8 @@
 //! P2-P14, TH2) in bug-log `#274`; the `#275` probes (T275-R0, P1-P9, H3, the review round's
 //! Q1-Q5 and the orchestrator's O1, O2) in bug-log `#275`; the `#276` probes (T276-R0, P1-P19,
 //! H1) in bug-log `#276`; the `#337`/`#338` probes (T337-R0, P1-P4, T338-R0, P1-P6, TK1) in
-//! bug-log `#337`. No cfg on any item: both CI legs list 63
-//! (`scripts/ci_test_target_counts.py`).
+//! bug-log `#337`; the `#351` probes (T351-R0, P1-P12, TK1) in bug-log `#351`. No cfg on any
+//! item: both CI legs list 69 (`scripts/ci_test_target_counts.py`).
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -3537,16 +3545,9 @@ fn a_ledger_message_after_a_completed_run_leaves_its_fills_drawn() {
 /// One of N3's tuple writers: its name and the message it sends.
 type TupleWriter = (&'static str, fn() -> Message);
 
-/// N3 — bug-log `#338` (ADR-0055 D10.11): the ledger's fills are drawn again when a run's result
-/// goes. After the ledger's 3 and then a run with 2, every tuple writer (strategy, range,
-/// source, Open in Lab, Inspect, a Compare press) drops the result and draws the ledger's 3
-/// (HEAD drew none: the run's fills had replaced them); the run's 2 stay in their slot under its
-/// id, hidden. Partner (`#161`, the ledger dimension): the same writer with no fetch draws none,
-/// the ledger's slot still `Loading`. The pair writer is F2's alone: the ledger's BTCUSDT fills
-/// are filtered off an ETHUSDT chart, and the binary refetches on it.
-#[test]
-fn the_ledgers_fills_are_drawn_again_when_a_runs_result_goes() {
-    let writers: [TupleWriter; 6] = [
+/// N3's and G2's tuple writers (bug-logs `#338`, `#351`): each drops a completed run's result.
+fn result_dropping_writers() -> [TupleWriter; 6] {
+    [
         ("strategy", || {
             Message::LabSelectPrimaryStrategy(StrategyId::new("v1.momentum"))
         }),
@@ -3569,9 +3570,20 @@ fn the_ledgers_fills_are_drawn_again_when_a_runs_result_goes() {
             pair: Some((Venue::Binance, Symbol::new("BTCUSDT"))),
             range: DateRange::Preset(Preset::H1_2024),
         }),
-    ];
+    ]
+}
+
+/// N3 — bug-log `#338` (ADR-0055 D10.11): the ledger's fills are drawn again when a run's result
+/// goes. After the ledger's 3 and then a run with 2, every tuple writer (strategy, range,
+/// source, Open in Lab, Inspect, a Compare press) drops the result and draws the ledger's 3
+/// (HEAD drew none: the run's fills had replaced them); the run's 2 stay in their slot under its
+/// id, hidden. Partner (`#161`, the ledger dimension): the same writer with no fetch draws none,
+/// the ledger's slot still `Loading`. The pair writer is F2's alone: the ledger's BTCUSDT fills
+/// are filtered off an ETHUSDT chart, and the binary refetches on it.
+#[test]
+fn the_ledgers_fills_are_drawn_again_when_a_runs_result_goes() {
     let mut k = Clauses::default();
-    for (name, writer) in writers {
+    for (name, writer) in result_dropping_writers() {
         for fetched in [true, false] {
             let mut c = configured();
             if fetched {
@@ -3776,4 +3788,368 @@ fn a_failed_rerun_keeps_the_earlier_runs_fills_drawn_with_its_result() {
         ),
     );
     k.assert("N6 (bug-log #338): a failed re-run must keep the earlier run's fills drawn");
+}
+
+// ── bug-log #351: the live strategy's signals and a run's result (ADR-0055 D10.12) ──
+
+/// `n` BTCUSDT signals of the live strategy at minutes 15, 30, 45, … of the fixture hour
+/// (`ui::fixtures::fake_signal_view`, bug-log `#351`), each at its own time.
+fn signal_views(n: usize) -> Vec<trading_core::SignalView> {
+    (1..)
+        .take(n)
+        .map(|i| ui::fixtures::fake_signal_view(15 * i))
+        .collect()
+}
+
+/// The live ledger's signal message with [`signal_views`]`(n)` (bug-log `#351`).
+fn ledger_signals(n: usize) -> Message {
+    Message::ChartSignalsLoaded(Ok(signal_views(n)))
+}
+
+/// The signals the Lab draws (`Cockpit::chart_signals_on_screen`, bug-log `#351`).
+fn signals_drawn(c: &Cockpit) -> usize {
+    c.chart_signals_on_screen().len()
+}
+
+/// The live ledger's signal slot, named (bug-log `#351`): `Ready(n)`, `Loading`, `Empty` or
+/// `Error`.
+fn signal_slot(c: &Cockpit) -> String {
+    match &c.chart_signals {
+        PanelState::Ready(v) => format!("Ready({})", v.len()),
+        PanelState::Loading => "Loading".to_owned(),
+        PanelState::Empty => "Empty".to_owned(),
+        PanelState::Error(_) => "Error".to_owned(),
+    }
+}
+
+/// G1 — bug-log `#351` (ADR-0055 D10.12), the entry at the event layer: while a run's result is
+/// on screen the Lab draws none of the live ledger's signals, whatever their slot holds. Rows:
+/// the ledger's 3 fetched before the run or after its completion, beside a run with fills (12
+/// trades, 2 fills) or with none (7, 0). Each row's `#161` partner is the same messages with no
+/// run, which draws the 3: the result on screen is the one dimension, and the drawn count is
+/// derived from it. In every row the slot still holds the 3: the gate writes nothing. HARNESS
+/// per row: a run's result is on screen exactly when the row runs one.
+#[test]
+fn a_runs_result_draws_none_of_the_ledgers_signals() {
+    let rows = [
+        ("fetched before a run with fills", false, 12, 2),
+        ("fetched before a run with no fills", false, 7, 0),
+        ("fetched after a run with fills", true, 12, 2),
+        ("fetched after a run with no fills", true, 7, 0),
+    ];
+    let mut k = Clauses::default();
+    for (name, after, trades, fills) in rows {
+        for with_run in [true, false] {
+            let (mut c, mut m) = (configured(), LabRunMirror::default());
+            if !after {
+                step(&mut c, &mut m, ledger_signals(3));
+            }
+            if with_run {
+                step(&mut c, &mut m, Message::LabRunRequested);
+                step(&mut c, &mut m, ok(trades, fills));
+            }
+            if after {
+                step(&mut c, &mut m, ledger_signals(3));
+            }
+            assert_eq!(
+                on_screen_trades(&c),
+                with_run.then_some(trades),
+                "HARNESS: {name}, run {with_run}: the result on screen"
+            );
+            let want = if with_run { 0 } else { 3 };
+            k.check(
+                signals_drawn(&c) == want,
+                format!(
+                    "{name}, run {with_run}: drawn {}, want {want}",
+                    signals_drawn(&c)
+                ),
+            );
+            k.check(
+                signal_slot(&c) == "Ready(3)",
+                format!(
+                    "{name}, run {with_run}: the slot {}, want Ready(3)",
+                    signal_slot(&c)
+                ),
+            );
+        }
+    }
+    k.assert("G1 (bug-log #351): a run's result must draw none of the ledger's signals");
+}
+
+/// G2 — bug-log `#351` (ADR-0055 D10.12): the ledger's signals are drawn again when a run's
+/// result goes, by every tuple writer that drops it: N3's six ([`result_dropping_writers`]), the
+/// pair chip (`LabSelectPair`; the gate hands the ledger's signals over unfiltered, so the old
+/// pair's are drawn until `cockpit_live`'s refetch replaces them, bug-log `#328`) and a
+/// Custom-range commit (`LabCustomRangeEdited`, bug-log `#230`; it commits only on a Lab already
+/// on a Custom range, so that row starts from [`custom`], as F2's does). After the ledger's 3 and
+/// then a run with 2 fills, each draws the 3, their slot untouched. Partner (`#161`, the ledger
+/// dimension): the same writer with no fetch draws none, the slot still `Loading`. Green on the
+/// tree before the fix, which drew the slot whatever was on screen: it pins a fix that hides the
+/// signals by destroying them (probes T351-P5, P6, P12). HARNESS: the run's result was on screen
+/// before the writer and is not after it.
+#[test]
+fn the_ledgers_signals_are_drawn_again_when_a_runs_result_goes() {
+    let more: [TupleWriter; 2] = [
+        ("pair", || {
+            Message::LabSelectPair(Venue::Binance, Symbol::new("ETHUSDT"))
+        }),
+        ("Custom commit", || Message::LabCustomRangeEdited {
+            start_raw: SmolStr::new("2024-01-01T00:00:00Z"),
+            end_raw: SmolStr::new("2024-03-01T00:00:00Z"),
+        }),
+    ];
+    let mut k = Clauses::default();
+    for (name, writer) in result_dropping_writers().into_iter().chain(more) {
+        for fetched in [true, false] {
+            let mut c = if name == "Custom commit" {
+                custom()
+            } else {
+                configured()
+            };
+            if fetched {
+                update(&mut c, ledger_signals(3));
+            }
+            let (mut c, mut m) = ran_from(c);
+            let before = on_screen_trades(&c);
+            step(&mut c, &mut m, writer());
+            assert!(
+                before == Some(12) && on_screen_trades(&c).is_none(),
+                "HARNESS: {name}: the result on screen before the writer {before:?}, after {:?}",
+                on_screen_trades(&c)
+            );
+            let (want, slot) = if fetched {
+                (3, "Ready(3)")
+            } else {
+                (0, "Loading")
+            };
+            k.check(
+                signals_drawn(&c) == want && signal_slot(&c) == slot,
+                format!(
+                    "{name}, fetched {fetched}: drawn {}, want {want}; the slot {}, want {slot}",
+                    signals_drawn(&c),
+                    signal_slot(&c)
+                ),
+            );
+        }
+    }
+    k.assert(
+        "G2 (bug-log #351): the ledger's signals must be drawn again when a run's result goes",
+    );
+}
+
+/// G3 — bug-log `#351` (ADR-0055 D10.12 with D10.10): an SMA edit that hides a run's result
+/// draws the ledger's signals until the windows come back, then none again. Rows: the edit after
+/// the completion, and a mid-run edit (the completion lands under the edited windows and is
+/// stored under its own, `#276`), each × the ledger's 3 fetched before the run or not (`#161`,
+/// the ledger dimension: drawn 3 against 0, derived from the fetch). After the edit: drawn and
+/// the slot as fetched. After `fast("")` (an empty field resets the window, D10.10): none drawn,
+/// the slot still as fetched. HARNESS per row: the completion stored its result (12 trades),
+/// hidden after the edit and on screen after `fast("")`.
+#[test]
+fn a_run_hidden_by_an_sma_edit_draws_the_ledgers_signals_until_its_windows_come_back() {
+    let mut k = Clauses::default();
+    for mid_run in [false, true] {
+        for fetched in [true, false] {
+            let when = if mid_run {
+                "a mid-run edit"
+            } else {
+                "an edit after the run"
+            };
+            let name = format!("{when}, fetched {fetched}");
+            let (mut c, mut m) = (configured(), LabRunMirror::default());
+            if fetched {
+                step(&mut c, &mut m, ledger_signals(3));
+            }
+            step(&mut c, &mut m, Message::LabRunRequested);
+            if mid_run {
+                step(&mut c, &mut m, fast("10"));
+            }
+            step(&mut c, &mut m, ok(12, 2));
+            if !mid_run {
+                step(&mut c, &mut m, fast("10"));
+            }
+            assert!(
+                last_trades(&c) == Some(12) && on_screen_trades(&c).is_none(),
+                "HARNESS: {name}: the result stored {:?}, on screen {:?}",
+                last_trades(&c),
+                on_screen_trades(&c)
+            );
+            let (want, slot) = if fetched {
+                (3, "Ready(3)")
+            } else {
+                (0, "Loading")
+            };
+            k.check(
+                signals_drawn(&c) == want && signal_slot(&c) == slot,
+                format!(
+                    "{name}, hidden: drawn {}, want {want}; the slot {}, want {slot}",
+                    signals_drawn(&c),
+                    signal_slot(&c)
+                ),
+            );
+            step(&mut c, &mut m, fast(""));
+            assert_eq!(
+                on_screen_trades(&c),
+                Some(12),
+                "HARNESS: {name}: the windows back, the result on screen"
+            );
+            k.check(
+                signals_drawn(&c) == 0 && signal_slot(&c) == slot,
+                format!(
+                    "{name}, the windows back: drawn {}, want none; the slot {}, want {slot}",
+                    signals_drawn(&c),
+                    signal_slot(&c)
+                ),
+            );
+        }
+    }
+    k.assert(
+        "G3 (bug-log #351): an SMA edit that hides a run must draw the ledger's signals until \
+         its windows come back",
+    );
+}
+
+/// G4 — bug-log `#351` (ADR-0055 D10.12): a hovered signal is read from the signals the Lab
+/// draws (`build_tooltip_view` through `chart_signals_on_screen`), so it follows the result on
+/// screen, not the stored one. Every row hovers the same `Signal(2)` (as N4 holds `Fill(2)`), so
+/// the result is the one dimension (`#161`). After the ledger's 3 and then a run: with its result
+/// on screen, none (a stale index the canvas published before the result came builds no
+/// tooltip); hidden by `fast "10"`, the third signal's time; with the windows back
+/// (`fast ""`), none again. Partner: the ledger's 3 with no run, the third signal's time. The
+/// time is minute 45, derived from [`signal_views`], never read off the subject. HARNESS: the
+/// result is stored throughout and on screen exactly when the row says.
+#[test]
+fn a_hovered_signal_is_read_from_the_signals_the_lab_draws() {
+    let third = signal_views(3)[2].signal_ts;
+    let hover = |c: &mut Cockpit| {
+        update(c, Message::ChartMarkerHovered(ChartMarkerIndex::Signal(2)));
+        c.chart_tooltip.as_ref().map(|t| t.ts)
+    };
+    let mut k = Clauses::default();
+    let mut c = configured();
+    update(&mut c, ledger_signals(3));
+    let (mut c, mut m) = ran_from(c);
+    for (row, text, on_screen) in [
+        ("a run on screen", None, true),
+        ("the run hidden by fast \"10\"", Some("10"), false),
+        ("the windows back (fast \"\")", Some(""), true),
+    ] {
+        if let Some(text) = text {
+            step(&mut c, &mut m, fast(text));
+        }
+        assert!(
+            last_trades(&c) == Some(12) && on_screen_trades(&c).is_some() == on_screen,
+            "HARNESS: {row}: the result stored {:?}, on screen {:?}",
+            last_trades(&c),
+            on_screen_trades(&c)
+        );
+        let got = hover(&mut c);
+        let want = (!on_screen).then_some(third);
+        k.check(
+            got == want,
+            format!("{row}, Signal(2): {got:?}, want {want:?}"),
+        );
+    }
+    let mut c = configured();
+    update(&mut c, ledger_signals(3));
+    let got = hover(&mut c);
+    k.check(
+        got == Some(third),
+        format!("no run, Signal(2): {got:?}, want the third signal's {third:?}"),
+    );
+    k.assert("G4 (bug-log #351): a hovered signal must be read from the signals the Lab draws");
+}
+
+/// G5 — bug-log `#351` (ADR-0055 D10.12): the ghost layer follows the result on screen, not a
+/// run's flight or its outcome. After the ledger's 3: a first run in flight, and a first run
+/// that fails, finds no data or is stopped (R2.3: nothing stored), have no result on screen and
+/// draw the 3. After a completed run, a re-run keeps the earlier result on screen, so a re-run
+/// in flight (`LabRunRequested` keeps `last_run_report`), and one that fails or finds no data
+/// (N6) or is stopped, draw none. A Stop is O8's sequence (`LabRunStopRequested`, then the
+/// stopped completion). The `#161` dimension is the result on screen, with the flight on both
+/// sides of it (a first run and a re-run in flight), and each row's count is derived from it.
+/// HARNESS per row: the result on screen is the declared one, a row with no outcome is in
+/// flight, and a row that sends a Stop has it on screen (`last_run_cancelled_on_screen`).
+#[test]
+fn the_ghost_layer_follows_the_result_on_screen_not_the_runs_outcome() {
+    let rows: [(&str, bool, Vec<Message>); 8] = [
+        ("a first run in flight", false, vec![]),
+        ("a failed first run", false, vec![failed()]),
+        ("a no-data first run", false, vec![no_data()]),
+        (
+            "a stopped first run",
+            false,
+            vec![Message::LabRunStopRequested, stopped()],
+        ),
+        ("a re-run in flight", true, vec![]),
+        ("a failed re-run", true, vec![failed()]),
+        ("a no-data re-run", true, vec![no_data()]),
+        (
+            "a stopped re-run",
+            true,
+            vec![Message::LabRunStopRequested, stopped()],
+        ),
+    ];
+    let mut k = Clauses::default();
+    for (name, rerun, outcome) in rows {
+        let mut c = configured();
+        update(&mut c, ledger_signals(3));
+        let (mut c, mut m) = if rerun {
+            ran_from(c)
+        } else {
+            (c, LabRunMirror::default())
+        };
+        step(&mut c, &mut m, Message::LabRunRequested);
+        let in_flight = outcome.is_empty();
+        let stops = outcome
+            .iter()
+            .any(|msg| matches!(msg, Message::LabRunStopRequested));
+        for msg in outcome {
+            step(&mut c, &mut m, msg);
+        }
+        assert!(
+            on_screen_trades(&c) == rerun.then_some(12)
+                && c.lab_run_inflight == in_flight
+                && c.lab_state.last_run_cancelled_on_screen() == stops,
+            "HARNESS: {name}: the result on screen {:?}, in flight {}, a Stop on screen {}",
+            on_screen_trades(&c),
+            c.lab_run_inflight,
+            c.lab_state.last_run_cancelled_on_screen()
+        );
+        let want = if rerun { 0 } else { 3 };
+        k.check(
+            signals_drawn(&c) == want,
+            format!("{name}: drawn {}, want {want}", signals_drawn(&c)),
+        );
+    }
+    k.assert(
+        "G5 (bug-log #351): the ghost layer must follow the result on screen, not the run's \
+         flight or outcome",
+    );
+}
+
+/// W11 — bug-log `#351` (ADR-0055 D10.12): the Lab view reads the live strategy's signals only
+/// through `Cockpit::chart_signals_on_screen` (the call is the one `.chart_signals` match), as it
+/// reads the fills through `chart_markers_on_screen` (W7). Declared limit, as W2's: a
+/// destructuring read has no dot.
+#[test]
+fn the_lab_view_reads_signals_only_through_chart_signals_on_screen() {
+    let (production, line_of) = production_flat(LAB_VIEW_SRC, "screens/lab.rs");
+    assert_eq!(
+        production.matches("kpi_strip::view_for_lab(").count(),
+        1,
+        "HARNESS: screens/lab.rs is the Lab view (one `kpi_strip::view_for_lab(` call)"
+    );
+    let k = needle_report(
+        &production,
+        &line_of,
+        &[
+            ("model.chart_signals_on_screen()", 1),
+            (".chart_signals", 1),
+        ],
+    );
+    k.assert(
+        "W11 (bug-log #351): screens::lab::view must read the signals only through \
+         Cockpit::chart_signals_on_screen",
+    );
 }

@@ -193,7 +193,12 @@ TEMPORARY diagnostic build — revert before shipping.
   with a run on screen draws no triangles, and neither does a run with no fills. To draw a run's
   fills, drive `lab::run_mirror::LabRunMirror::observe` as the binary does; to test the gate,
   compare against a frame whose ledger slot holds the same fills (`tests/lab_run_mirror_render.rs`
-  RS against QS with no result on screen, QZ against RZ beside one).
+  RS against QS with no result on screen, QZ against RZ beside one). Since bug-log `#351`
+  (D10.12) the ghost-signal layer (`chart_signals`) follows the same rule: it is drawn only
+  while no run's result is on screen (`Cockpit::chart_signals_on_screen`), so a frame with a
+  result on screen draws no ghost triangles whatever the slot holds. To test the layer,
+  compare a frame with the ledger's signals against the same frame without them (GE against
+  ZA with no result on screen, GZ against RZ beside one).
 - A Lab run's result, outcome and fills are drawn only under the SMA windows it ran
   (bug-log `#276`, ADR-0055 D10.10), so a frame that types another window after a run draws
   none of them, and one that types the window in force (`20`) draws them all

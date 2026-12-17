@@ -407,8 +407,8 @@ DECLARED: dict[str, dict] = {
     },
     # ── bug-log #246 (a Lab run's result is keyed to its requested tuple; ADR-0055 D10); #274 (D10.8) ──
     "lab_run_mirror_keying": {
-        "macos": 63,
-        "windows": 63,
+        "macos": 69,
+        "windows": 69,
         "why": "M1-M11 + W1, W2: the production `ui::lab::run_mirror::LabRunMirror` in the "
                "binary's order on a `Cockpit`; a run is keyed to the tuple it was requested "
                "for and drawn only under it, for each of strategy, pair, range and source "
@@ -442,11 +442,17 @@ DECLARED: dict[str, dict] = {
                "slots, a run with no fills draws none of the ledger's or a seed's, a late "
                "ledger message leaves a run's fills drawn, the ledger's come back when the "
                "result goes or an SMA edit hides it, a failed re-run keeps the earlier run's "
-               "fills, and a hovered fill is read from what the Lab draws (57 -> 63). "
+               "fills, and a hovered fill is read from what the Lab draws (57 -> 63); "
+               "G1-G5, W11 (bug-log #351): the live strategy's signals are drawn only "
+               "while no run's result is on screen, whatever their slot holds, come back "
+               "when the result goes or an SMA edit hides it, follow the result on "
+               "screen rather than a run's flight or outcome, a hovered signal is "
+               "read from what "
+               "the Lab draws, and the view reads them only through the gate (63 -> 69). "
                "No cfg on any item, so both legs list the same.",
     },
     "lab_run_mirror_render": {
-        "macos": 37,
+        "macos": 39,
         "windows": 0,
         "why": "L1-L7, the AD-10 pixel proof that a run completed under its own tuple draws "
                "its KPI strip, curve, Re-run and fills, and that the same run after a mid-run "
@@ -472,7 +478,10 @@ DECLARED: dict[str, dict] = {
                "L34-L36 (bug-logs #337, #338): a run with no fills draws none of a seed's or "
                "the ledger's fills, and the ledger's come back when the run's result goes or an "
                "SMA edit hides it; L7 rewritten: a late ledger fetch leaves the run's own fills "
-               "drawn (34 -> 37); "
+               "drawn (34 -> 37); L37, L38 (bug-log #351): a run's result draws none of "
+               "the ledger's signals (before or after it, with fills or none, a re-run "
+               "in flight beside it included), and a run "
+               "an SMA edit hides draws them (37 -> 39); "
                "+ the `#[ignore]` `measure`, which `--list` includes. "
                "`#![cfg(target_os = \"macos\")]` (ADR-0057 D2), so Windows lists 0 by design.",
     },

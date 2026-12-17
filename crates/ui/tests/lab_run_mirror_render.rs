@@ -11,7 +11,10 @@
 //! badge pairs an SMA A/B, and the SMA editor is drawn for every strategy that reads the windows
 //! (L27-L33); since bug-logs `#337` and `#338` (ADR-0055 D10.11), a run's result is drawn with
 //! its own fills or none, never the live ledger's or a seed's, and the ledger's come back when
-//! the result goes, an SMA edit that hides the result included (L7 rewritten, L34-L36).
+//! the result goes, an SMA edit that hides the result included (L7 rewritten, L34-L36); since
+//! bug-log `#351` (ADR-0055 D10.12), a run's result is drawn with none of the live strategy's
+//! signals, a re-run in flight beside it included, and they are drawn while no result is on
+//! screen, a hidden one included (L37, L38).
 //!
 //! ## What this file drives
 //!
@@ -130,6 +133,14 @@
 //! | QL | `lab_no_markers()` + the same 4-fill fetch + Requested + Completed(Ok(S)) + `pairs_mr_h1` (bug-log `#338`: the result goes) | = ES (the ledger's 4 drawn again; HEAD: = ZS) |
 //! | SE | `lab()` + `fast "10"` (bug-log `#338`) | the seed's 4 under 10/50, no run: SW's reference |
 //! | SW | `lab()` + Requested + Completed(Ok(S)) + `fast "10"` (bug-log `#338`: an SMA edit hides the run over the seed) | = SE (the seed's 4 drawn while the run is hidden; HEAD: = RW, none) |
+//! | GE | `lab_no_markers()` + `ChartSignalsLoaded(Ok(3 BTCUSDT signals at minutes 15, 30, 45))` + `pairs_mr_h1` + `v0.sma` (bug-log `#351`: ZA with the live ledger's signals) | the 3 ghost triangles over the buffer's bars, no run: L37's detector against ZA |
+//! | GZ | `lab_no_markers()` + the 3 signals + Requested + Completed(Ok(S)) (bug-log `#351`) | = RZ (HEAD: RZ with the 3 ghosts over S's bars) |
+//! | GL | `lab_no_markers()` + Requested + Completed(Ok(S)) + the 3 signals (a fetch after the completion) | = RZ (HEAD: = GZ) |
+//! | G0 | `lab_no_markers()` + the 3 signals + Requested + Completed(Ok(S0)) (a run with no fills) | = Z0 (HEAD: Z0 with the 3 ghosts) |
+//! | GV | `lab_no_markers()` + the 3 signals + `fast "10"` (bug-log `#351`) | the 3 under 10/50, no run: GW's reference |
+//! | GW | `lab_no_markers()` + the 3 signals + Requested + Completed(Ok(S)) + `fast "10"` (the result hidden, still stored) | = GV (the 3 drawn while the run is hidden, on both trees) |
+//! | RI | `lab_no_markers()` + Requested + Completed(Ok(S)) + Requested (bug-log `#351`: a re-run in flight; `LabRunRequested` keeps S's result on screen) | S's result and fills with the in-flight Run row: GI's partner |
+//! | GI | `lab_no_markers()` + the 3 signals + Requested + Completed(Ok(S)) + Requested | = RI (HEAD: RI with the 3 ghosts) |
 //!
 //! ## The bands
 //!
@@ -228,6 +239,10 @@
 //! | BELOW_RUN / HISTOGRAM differing px, QL vs RS: HEAD's src (E1) / the fix (S1) | 0 / 0 (QL drew ZS = RS) / = ES vs ZS (QL = ES, RS = ZS) | L35's detector, [`LEDGER_BACK_FILLS_FLOOR`] / [`LEDGER_BACK_HIST_FLOOR`] |
 //! | BELOW_RUN / HISTOGRAM differing px, SE vs WE (HEAD's src and the fix alike: the seed's 4 under 10/50, no run; E1, S1 re-reads) | 113019 / 1996 | [`SMA_HIDDEN_FILLS_FLOOR`] / [`SMA_HIDDEN_HIST_FLOOR`] |
 //! | BELOW_RUN / HISTOGRAM differing px, SW vs RW: HEAD's src (E1) / the fix (S1) | 0 / 0 (SW drew RW: the run's fills had replaced the seed) / = SE vs WE (SW = SE, RW = WE) | L36's detector, [`SMA_HIDDEN_FILLS_FLOOR`] / [`SMA_HIDDEN_HIST_FLOOR`] |
+//! | BODY differing px, GZ vs RZ, GL vs RZ, G0 vs Z0, GI vs RI: HEAD's src (E1) / the fix (S1) (bug-log `#351`) | 138, 138, 137, 138 (the 3 ghosts drawn beside a run's result: the bug) / 0, 0, 0, 0 | — |
+//! | CHART (the ETHUSDT layout's band) / HISTOGRAM differing px, GE vs ZA (HEAD's src and the fix alike: the 3 ghosts, no result; E1, S1 re-reads) | 132 / 0 | [`GHOST_IDLE_FLOOR`] |
+//! | CHART differing px, GV vs WE (HEAD's src and the fix alike: the 3 ghosts under 10/50, no run; E1, S1 re-reads) | 132 | [`GHOST_HIDDEN_FLOOR`] |
+//! | CHART differing px, GW vs RW: HEAD's src (E1) / the fix (S1) | = GV vs WE on both (GW = GV, RW = WE) | L38's detector, [`GHOST_HIDDEN_FLOOR`] |
 //!
 //! CHIPS is rows `[44, 88)` (the pair chips, rows 50..81) and BELOW_RUN rows `[252, 876)`, both
 //! from the sidebar to `W` (bug-log `#278`). Every frame other than OC, LS, RC, SS and MC is
@@ -254,6 +269,17 @@
 //! layout, the fix's drawing (no BTCUSDT fill, so the card's Net does not wrap); under HEAD's src
 //! they draw BTCUSDT fills, so their KPI/CHART split in a diagnostic line is approximate there.
 //! BODY, RUN, BELOW_RUN and HISTOGRAM do not move with the layout, and no clause reads the split.
+//!
+//! Bug-log `#351`: under the fix GZ and GL are byte-identical to RZ, G0 to Z0 and GI to RI; GW to
+//! GV on both trees. Of the 84 frames, only GZ, GL, G0 and GI differ (PNG) between HEAD's src
+//! and the fix: 80 of 84. Under HEAD's src GZ and GL drew RZ with the 3 ghost triangles over
+//! S's bars, G0 drew Z0 with them, and GI drew RI with them. Declared limit of L37: its
+//! detector (GE against ZA) reads frames with no result, drawn on the buffer's bars with no
+//! equity gutter, while its equalities read S's bars with the gutter; a ghost suppression
+//! specific to a result's layout would leave the equalities vacuous on the fixed tree. E1 (the
+//! four equalities red under HEAD's src) and L37's HARNESS (the 3 lie inside S's bars) stand
+//! against one; no frame on the fixed tree can. No frame before GE loads a signal (every base leaves
+//! `chart_signals` at `Loading`), so none of the 76 moves.
 //!
 //! EN against EA: BODY 8039 px, RUN 5464 and the other 2575 in the pair chips row (KPI, CHART
 //! and POSITION 0), so EN's layout is EA's outside the chips and the Run row. Under the fix the
@@ -299,6 +325,8 @@
 //! | L34 `a_run_with_no_fills_draws_none_of_another_sources_fills` | bug-log `#337` (ADR-0055 D10.11): BODY(R0), BODY(RD) and BODY(QZ) = BODY(Z0), 0 px (a seed, the ledger's after the run, the ledger's before it); the detector BELOW_RUN and HISTOGRAM differing px(RZ, QZ) ≥ [`TAGGED_FILLS_FLOOR`] / [`TAGGED_HIST_FLOOR`] (S's 2 fills are the ledger message's 2); each frame's ledger slot holds the other source's fills and its run slot none |
 //! | L35 `the_ledgers_fills_come_back_when_a_runs_result_goes` | bug-log `#338`: BODY(QL) = BODY(ES), 0 px; the detector BELOW_RUN and HISTOGRAM differing px(QL, RS) ≥ [`LEDGER_BACK_FILLS_FLOOR`] / [`LEDGER_BACK_HIST_FLOOR`]; QL's slots hold the fetch's 4 and the run's 2, RS's none and the run's 2 |
 //! | L36 `an_sma_edit_that_hides_a_run_draws_the_ledgers_fills` | bug-log `#338` with D10.10: BODY(SW) = BODY(SE), 0 px; the detector BELOW_RUN and HISTOGRAM differing px(SW, RW) ≥ [`SMA_HIDDEN_FILLS_FLOOR`] / [`SMA_HIDDEN_HIST_FLOOR`]; SW's slots hold the seed's 4 and the run's 2, RW's none and the run's 2; both on 10/50 |
+//! | L37 `a_runs_result_draws_none_of_the_ledgers_signals` | bug-log `#351` (ADR-0055 D10.12): BODY(GZ) = BODY(RZ), BODY(GL) = BODY(RZ), BODY(G0) = BODY(Z0), BODY(GI) = BODY(RI), 0 px (the ledger's 3 signals before the run, after it, beside a run with no fills, beside a re-run in flight); the detector CHART differing px(GE, ZA) ≥ [`GHOST_IDLE_FLOOR`]; each signal frame's slot holds the 3; HARNESS: the 3 lie inside S's bars and the buffer's |
+//! | L38 `a_hidden_runs_result_draws_the_ledgers_signals` | bug-log `#351` with D10.10: BODY(GW) = BODY(GV), 0 px; the detector CHART differing px(GW, RW) ≥ [`GHOST_HIDDEN_FLOOR`]; GW's and GV's slots hold the 3; both on 10/50 |
 //! | `measure` (`#[ignore]`) | prints what the bands and floors were read from, and writes the PNGs |
 //!
 //! **Pairs (`#161`).** R/MS and R/MP differ in one message and expect populated against
@@ -343,7 +371,10 @@
 //! keystroke and expect WJ-equal against ZA-equal; MW/MB differ in the reverting keystroke and
 //! MB/MR in its order against the completion; CD/CT differ in the typed window and CR/CD in the
 //! root's newer tuned report; XT/XQ differ in the strategy, which reads the windows or not.
-//! Every bug-log `#276` frame states its windows ([`windows_clauses`]), each declared.
+//! Every bug-log `#276` frame states its windows ([`windows_clauses`]), each declared. In the
+//! signal dimension (bug-log `#351`): GZ/RZ, G0/Z0 and GI/RI differ only in the ledger's
+//! signals, beside a result, and expect equal; GE/ZA differ in the same signals with no result and
+//! expect different; GW/RW the same, a result hidden, and expect GV-equal against WE-equal.
 //!
 //! The T-T4 probes (T246-P1..P19, H1..H3) and their measured red sets are recorded in bug-log
 //! `#246`; those of L8 and L9 (T279-P1, P2, P11, H2-H4) in `lab_run_request_guard.rs` and
@@ -353,12 +384,12 @@
 //! TH3) in bug-log `#274`; those of L23-L26 (T275-R0, P1, P3-P6, P9, H1, H2, and the review
 //! round's Q1-Q3 and H4) in bug-log `#275`; those of L27-L33 (T276-R0, P1-P19, H1) in bug-log
 //! `#276`; those of the rewritten L7 and L34-L36 (T337-R0, P1-P4, T338-R0, P1-P6, TH1-TH3) in
-//! bug-log `#337`.
+//! bug-log `#337`; those of L37 and L38 (T351-R0, P1-P12, TH1-TH3) in bug-log `#351`.
 //!
 //! ## macOS gate (ADR-0057 § D2)
 //!
 //! Real-renderer pixel assertions are macOS-canonical. `scripts/ci_test_target_counts.py`
-//! declares this target at 37 on macOS (36 tests + the ignored `measure`, which `--list`
+//! declares this target at 39 on macOS (38 tests + the ignored `measure`, which `--list`
 //! includes) and 0 on Windows.
 //!
 //! PNGs: set `UI_DUMP_PNG` to a directory (else the OS temp dir is used):
@@ -376,7 +407,9 @@ use rust_decimal::Decimal;
 use smol_str::SmolStr;
 use time::OffsetDateTime;
 use trading_core::{StrategyId, Symbol, Venue};
-use ui::fixtures::{fake_run_report_mirror_pair, seed_for, synthetic_candles, synthetic_fills_for};
+use ui::fixtures::{
+    fake_run_report_mirror_pair, fake_signal_view, seed_for, synthetic_candles, synthetic_fills_for,
+};
 use ui::lab::run_mirror::LabRunMirror;
 use ui::lab::runner::{LabRunId, RunSummary, preload_notice};
 use ui::lab::state::{DateRange, Preset};
@@ -509,7 +542,8 @@ const SMA_EDITOR_FLOOR: u64 = 259;
 /// L35 (bug-log `#338`): QL's BELOW_RUN differs from RS's by at least this many px (the ledger's
 /// 4 fills drawn again after the run's result went). Derived from frames the fix does not
 /// change: QL = ES and RS = ZS, so QL vs RS is ES vs ZS, 113019 measured on HEAD
-/// `b1c819b6`'s src (E1), halved (ADR-0092).
+/// `b1c819b6`'s src (E1), halved, as this file's other floors are (its convention, not an
+/// ADR-0092 rule: ADR-0092 asks a band to cite the render it came from).
 const LEDGER_BACK_FILLS_FLOOR: u64 = 56509;
 /// L35: QL's HISTOGRAM differs from RS's by at least this many px (the ledger's 4 volume bars):
 /// ES vs ZS, 1996 measured on HEAD's src (E1), halved.
@@ -522,6 +556,17 @@ const SMA_HIDDEN_FILLS_FLOOR: u64 = 56509;
 /// L36: SW's HISTOGRAM differs from RW's by at least this many px: SE vs WE,
 /// 1996 measured on HEAD's src (E1), halved.
 const SMA_HIDDEN_HIST_FLOOR: u64 = 998;
+/// L37 (bug-log `#351`): GE's chart band (the ETHUSDT layout's) differs from ZA's by at least
+/// this many px (the 3 ghost triangles, no result on screen). GE and ZA draw no result, so the
+/// fix does not move them: 132 measured on HEAD's src (E1), halved, as this file's
+/// other floors are (L35's convention, not an ADR-0092 rule: ADR-0092 asks a band to cite the
+/// render it came from).
+const GHOST_IDLE_FLOOR: u64 = 66;
+/// L38 (bug-log `#351`): GW's chart band differs from RW's by at least this many px (the 3
+/// ghost triangles while an SMA edit hides the run). Derived from frames the fix does not
+/// move: GW = GV and RW = WE, so GW vs RW is GV vs WE, 132 measured on HEAD's src
+/// (E1), halved (L35's convention, as above).
+const GHOST_HIDDEN_FLOOR: u64 = 66;
 
 /// A frame (module doc).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -602,6 +647,14 @@ enum Frame {
     Ql,
     Se,
     Sw,
+    Ge,
+    Gz,
+    Gl,
+    G0,
+    Gv,
+    Gw,
+    Ri,
+    Gi,
 }
 
 impl Frame {
@@ -651,11 +704,15 @@ impl Frame {
             | Frame::Xq
             | Frame::R0
             | Frame::Rd
-            | Frame::Qz => ETH_LAYOUT,
+            | Frame::Qz
+            | Frame::Ge
+            | Frame::G0
+            | Frame::Gv
+            | Frame::Gw => ETH_LAYOUT,
             _ => BTC_LAYOUT,
         }
     }
-    const ALL: [Frame; 76] = [
+    const ALL: [Frame; 84] = [
         Frame::Ea,
         Frame::R,
         Frame::Rd,
@@ -732,6 +789,14 @@ impl Frame {
         Frame::Ql,
         Frame::Se,
         Frame::Sw,
+        Frame::Ge,
+        Frame::Gz,
+        Frame::Gl,
+        Frame::G0,
+        Frame::Gv,
+        Frame::Gw,
+        Frame::Ri,
+        Frame::Gi,
     ];
     fn name(self) -> &'static str {
         match self {
@@ -811,6 +876,14 @@ impl Frame {
             Frame::Ql => "ql",
             Frame::Se => "se",
             Frame::Sw => "sw",
+            Frame::Ge => "ge",
+            Frame::Gz => "gz",
+            Frame::Gl => "gl",
+            Frame::G0 => "g0",
+            Frame::Gv => "gv",
+            Frame::Gw => "gw",
+            Frame::Ri => "ri",
+            Frame::Gi => "gi",
         }
     }
     /// The [`COLD_REPORTS`] a cold frame's root holds (bug-log `#276`); empty for every other
@@ -1063,6 +1136,18 @@ fn ledger_fetch(n: usize) -> Message {
     Message::ChartMarkersLoaded(Ok(synthetic_fills_for(Venue::Binance, &btc(), n)))
 }
 
+/// The live ledger's signal message (bug-log `#351`): 3 BTCUSDT signals of the live strategy at
+/// minutes 15, 30 and 45 of the fixture hour (`ui::fixtures::fake_signal_view`), inside S's
+/// bars and the buffer's, clear of S's fills (minutes 20 and 40).
+fn ghosts() -> Message {
+    Message::ChartSignalsLoaded(Ok(ghost_views()))
+}
+
+/// [`ghosts`]' signals (L37's HARNESS reads their times).
+fn ghost_views() -> Vec<trading_core::SignalView> {
+    [15, 30, 45].map(fake_signal_view).to_vec()
+}
+
 fn to_sma() -> Message {
     Message::LabSelectPrimaryStrategy(StrategyId::new("v0.sma"))
 }
@@ -1175,6 +1260,14 @@ fn build_in(frame: Frame, roots: Vec<PathBuf>) -> Cockpit {
         Frame::Ql => vec![ledger_fetch(4), req(), done(s(2)), to_pairs_mr()],
         Frame::Se => vec![fast("10")],
         Frame::Sw => vec![req(), done(s(2)), fast("10")],
+        Frame::Ge => vec![ghosts(), to_pairs_mr(), to_sma()],
+        Frame::Gz => vec![ghosts(), req(), done(s(2))],
+        Frame::Gl => vec![req(), done(s(2)), ghosts()],
+        Frame::G0 => vec![ghosts(), req(), done(s(0))],
+        Frame::Gv => vec![ghosts(), fast("10")],
+        Frame::Gw => vec![ghosts(), req(), done(s(2)), fast("10")],
+        Frame::Ri => vec![req(), done(s(2)), req()],
+        Frame::Gi => vec![ghosts(), req(), done(s(2)), req()],
     };
     let mut c = match frame {
         Frame::En | Frame::Nr | Frame::Sn | Frame::Snb => lab_without_pair(),
@@ -1214,7 +1307,15 @@ fn build_in(frame: Frame, roots: Vec<PathBuf>) -> Cockpit {
         | Frame::Qz
         | Frame::Rl
         | Frame::R4
-        | Frame::Ql => lab_no_markers(),
+        | Frame::Ql
+        | Frame::Ge
+        | Frame::Gz
+        | Frame::Gl
+        | Frame::G0
+        | Frame::Gv
+        | Frame::Gw
+        | Frame::Ri
+        | Frame::Gi => lab_no_markers(),
         _ => lab(),
     };
     c.lab_report_roots = roots;
@@ -2109,6 +2210,14 @@ fn ledger_slot(frame: Frame) -> Option<usize> {
     ledger_slot_of(&build(frame))
 }
 
+/// `frame`'s live signal slot's count when `Ready` (`Cockpit::chart_signals`, bug-log `#351`).
+fn signal_slot(frame: Frame) -> Option<usize> {
+    match &build(frame).chart_signals {
+        PanelState::Ready(v) => Some(v.len()),
+        _ => None,
+    }
+}
+
 /// L23 — bug-log `#275` (ADR-0055 D10.9), the populated state and L24's detector control: a
 /// run completed under its own tuple draws its fills on a Lab with no other markers. RZ and Z0
 /// differ only in the summary's fills (S against S0) and both hold their run on screen; RZ
@@ -2421,6 +2530,163 @@ fn an_sma_edit_that_hides_a_run_draws_the_ledgers_fills() {
     );
 }
 
+/// L37 — bug-log `#351` (ADR-0055 D10.12), the entry's AD-10 pin: a run's result is drawn with
+/// none of the live ledger's signals. GZ (the ledger's 3 signals, then S's run), GL (S's run,
+/// then the 3), G0 (the 3, then S0's run, no fills) and GI (the 3, S's run, then a re-run in
+/// flight, which keeps S's result on screen) draw as RZ, RZ, Z0 and RI, the same frames with no
+/// signals, 0 px; under HEAD's src each drew the 3 ghost triangles over the run's bars. The
+/// detector and the `#161` partner in the result: GE (the 3 with no run, ZA's messages) differs
+/// from ZA in the chart band by at least [`GHOST_IDLE_FLOOR`], so the layer still draws with no
+/// result on screen. Each signal frame's slot holds the 3: the gate writes nothing. Declared
+/// limit (module doc): the detector's frames hold no result and draw the buffer's bars with no
+/// equity gutter, while the equalities' frames draw S's bars with the gutter, so a suppression
+/// of the ghosts specific to a result's layout would leave the equalities vacuous on the fixed
+/// tree; what stands against one is E1 (all four red under HEAD's src) and the HARNESS that the
+/// 3 lie inside S's bars. HARNESS: GZ, GL, G0, GI, RZ, Z0 and RI hold their run on screen, GI
+/// and RI with a re-run in flight; GE and ZA hold none; RZ, Z0, RI and ZA hold no signal to draw
+/// (a probe that empties the slot is read by the clauses, not here); each of the 3 lies inside
+/// S's bars and inside the buffer's BTCUSDT bars (derived from [`s_bars`] and the base cockpit,
+/// not measured); and GE differs from ZA by 0 px in HISTOGRAM.
+#[test]
+fn a_runs_result_draws_none_of_the_ledgers_signals() {
+    harness();
+    assert!(
+        [
+            Frame::Gz,
+            Frame::Gl,
+            Frame::G0,
+            Frame::Gi,
+            Frame::Rz,
+            Frame::Z0,
+            Frame::Ri,
+        ]
+        .iter()
+        .all(|&f| build(f).lab_state.last_run_on_screen().is_some())
+            && [Frame::Gi, Frame::Ri]
+                .iter()
+                .all(|&f| build(f).lab_run_inflight)
+            && [Frame::Ge, Frame::Za]
+                .iter()
+                .all(|&f| build(f).lab_state.last_run_on_screen().is_none())
+            && [Frame::Rz, Frame::Z0, Frame::Ri, Frame::Za]
+                .iter()
+                .all(|&f| signal_slot(f).unwrap_or(0) == 0),
+        "HARNESS: GZ, GL, G0, GI, RZ, Z0 and RI hold their run on screen, GI and RI in flight, GE \
+         and ZA none; RZ, Z0, RI and ZA hold no signal to draw"
+    );
+    let buffer: Vec<trading_core::Bar> = lab_no_markers()
+        .chart_buffer
+        .bars(Venue::Binance, &btc())
+        .cloned()
+        .collect();
+    for (whose, bars) in [("S's", s_bars()), ("the buffer's", buffer)] {
+        let (first, last) = (
+            bars.first().map(|b| b.open_ts.unix_millis()),
+            bars.last().map(|b| b.close_ts.unix_millis()),
+        );
+        for ghost in ghost_views() {
+            let ts = ghost.signal_ts.unix_millis();
+            assert!(
+                first.is_some_and(|f| f <= ts) && last.is_some_and(|l| ts <= l),
+                "HARNESS: the ghost at {ts} lies inside {whose} bars ({first:?} ..= {last:?})"
+            );
+        }
+    }
+    let (gz, gl, g0, gi, rz, z0, ri, ge, za) = (
+        render(Frame::Gz),
+        render(Frame::Gl),
+        render(Frame::G0),
+        render(Frame::Gi),
+        render(Frame::Rz),
+        render(Frame::Z0),
+        render(Frame::Ri),
+        render(Frame::Ge),
+        render(Frame::Za),
+    );
+    let (chart, hist) = (
+        differing(&ge, &za, ETH_LAYOUT.chart),
+        differing(&ge, &za, HISTOGRAM),
+    );
+    assert_eq!(
+        hist, 0,
+        "HARNESS: GE and ZA differ in the signals alone, which draw no volume bar"
+    );
+    let mut clauses = vec![
+        body_equal_clause(("GZ", &gz), ("RZ", &rz), BTC_LAYOUT),
+        body_equal_clause(("GL", &gl), ("RZ", &rz), BTC_LAYOUT),
+        body_equal_clause(("G0", &g0), ("Z0", &z0), ETH_LAYOUT),
+        body_equal_clause(("GI", &gi), ("RI", &ri), BTC_LAYOUT),
+        (
+            chart >= GHOST_IDLE_FLOOR,
+            format!(
+                "chart-band differing px(GE, ZA) = {chart} >= {GHOST_IDLE_FLOOR} (the 3 ghost \
+                 triangles, no result on screen)"
+            ),
+        ),
+    ];
+    for f in [Frame::Gz, Frame::Gl, Frame::G0, Frame::Gi, Frame::Ge] {
+        let slot = signal_slot(f);
+        clauses.push((
+            slot == Some(3),
+            format!("{}'s signal slot: {slot:?}, want the ledger's 3", f.name()),
+        ));
+    }
+    assert_clauses(
+        "L37 (bug-log #351): a run's result must draw none of the ledger's signals",
+        &clauses,
+    );
+}
+
+/// L38 — bug-log `#351` (ADR-0055 D10.12 with D10.10): with no result on screen the ledger's
+/// signals are drawn, a stored result hidden by an SMA edit included. GW (the 3 signals, S's
+/// run, then `fast "10"`) draws as GV (the 3 under 10/50, no run), 0 px. The detector and GW's
+/// `#161` partner in the signals: RW (the same run and edit, no signals; = WE, L27) differs from
+/// GW in the chart band by at least [`GHOST_HIDDEN_FLOOR`]. Green on the tree before the fix,
+/// which drew the slot whatever was on screen: it pins a gate keyed on the stored result, not
+/// the one on screen (probe T351-P2), and a fix that destroys the signals (T351-P5, P6).
+/// HARNESS: none of GW, GV and RW holds a run on screen, GW and RW hold the run stored, and RW
+/// holds no signal to draw.
+#[test]
+fn a_hidden_runs_result_draws_the_ledgers_signals() {
+    harness();
+    harness_276(&[Frame::Gv, Frame::Gw]);
+    assert!(
+        [Frame::Gw, Frame::Gv, Frame::Rw]
+            .iter()
+            .all(|&f| build(f).lab_state.last_run_on_screen().is_none())
+            && [Frame::Gw, Frame::Rw]
+                .iter()
+                .all(|&f| build(f).lab_state.last_run_report.is_some())
+            && signal_slot(Frame::Rw).unwrap_or(0) == 0,
+        "HARNESS: GW, GV and RW hold no run on screen, GW and RW hold the run stored, and RW \
+         holds no signal to draw"
+    );
+    let (gw, gv, rw) = (render(Frame::Gw), render(Frame::Gv), render(Frame::Rw));
+    let chart = differing(&gw, &rw, ETH_LAYOUT.chart);
+    let mut clauses = vec![
+        body_equal_clause(("GW", &gw), ("GV", &gv), ETH_LAYOUT),
+        (
+            chart >= GHOST_HIDDEN_FLOOR,
+            format!("chart-band differing px(GW, RW) = {chart} >= {GHOST_HIDDEN_FLOOR}"),
+        ),
+    ];
+    for f in [Frame::Gw, Frame::Gv] {
+        let slot = signal_slot(f);
+        clauses.push((
+            slot == Some(3),
+            format!("{}'s signal slot: {slot:?}, want the ledger's 3", f.name()),
+        ));
+    }
+    clauses.extend(windows_clauses(&[
+        (Frame::Gw, Some((10, 50))),
+        (Frame::Gv, Some((10, 50))),
+    ]));
+    assert_clauses(
+        "L38 (bug-log #351): a hidden run's result must draw the ledger's signals",
+        &clauses,
+    );
+}
+
 // ── bug-log #276: a Lab run's SMA windows are part of its tuple (ADR-0055 D10.10) ──
 
 /// The SMA fast field's keystroke (bug-log `#276`).
@@ -2554,7 +2820,9 @@ fn harness_276(frames: &[Frame]) {
             | Frame::Xt
             | Frame::Xq
             | Frame::Se
-            | Frame::Sw => Some(("10", Some(Some(10)))),
+            | Frame::Sw
+            | Frame::Gv
+            | Frame::Gw => Some(("10", Some(Some(10)))),
             Frame::Wk | Frame::Rk => Some(("20", Some(Some(20)))),
             Frame::Wb | Frame::Wz | Frame::Mb | Frame::Mr => Some(("", Some(None))),
             Frame::Wj | Frame::Wd => Some(("1", None)),
@@ -2590,6 +2858,7 @@ fn harness_276(frames: &[Frame]) {
                 | Frame::Ao
                 | Frame::Wr
                 | Frame::Sw
+                | Frame::Gw
         ) {
             assert!(
                 run_slot(f) == Some(2),
@@ -3034,6 +3303,16 @@ fn measure() {
         (Frame::Se, Frame::We),
         (Frame::Sw, Frame::Se),
         (Frame::Sw, Frame::Rw),
+        (Frame::Gz, Frame::Rz),
+        (Frame::Gl, Frame::Rz),
+        (Frame::G0, Frame::Z0),
+        (Frame::Ge, Frame::Za),
+        (Frame::Gv, Frame::We),
+        (Frame::Gw, Frame::Gv),
+        (Frame::Gw, Frame::Rw),
+        (Frame::Gz, Frame::Gl),
+        (Frame::Gi, Frame::Ri),
+        (Frame::Ri, Frame::Rz),
         (Frame::Ms, Frame::Es),
         (Frame::Mp, Frame::Ep),
         (Frame::B, Frame::R),
