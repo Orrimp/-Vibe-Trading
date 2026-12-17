@@ -17912,6 +17912,8 @@ Every claim below is tagged. **MEASURED** = read off the `#278` fix tree; **REAS
 
 *(2026-12-15, bug-log `#337`: the late-fetch race is gone. Since ADR-0055 D10.11 a Lab run's fills have their own slot, `Cockpit::chart_run_markers`, and `ChartMarkersLoaded` writes the live ledger's slot alone, so a fetch that lands after a run's completion leaves the run's fills drawn under its KPIs (keying N2, render L7, probe T338-P2). The refetch proposed above needs no race guard. The signal layer's coin filter and the refetch on every pair change remain open, and the ghost layer's missing result gate is `#351`.)*
 
+*(2026-12-17, bug-log `#351`: the ghost layer now has a result gate, not a coin filter. Since ADR-0055 D10.12 the Lab draws the live strategy's signals through `Cockpit::chart_signals_on_screen`: none while a run's result is on screen, the `Ready` slot otherwise, unfiltered. So after a pair change that drops a result, the slot's signals are drawn again on the new pair's chart (keying G2's pair row pins the gate's half, MEASURED: drawn again, slot untouched). Only the pair chip refetches: `LabSelectPair` is in `cockpit_live`'s refetch capture (`cockpit_live.rs:1443`), and a pair change from Inspect or Compare never refetches (neither `InspectStrategyFromLeaderboard` nor `OpenLabFromCompare` appears in `cockpit_live.rs`, MEASURED by grep). So after the chip the old pair's signals are drawn until the refetch lands, and after Inspect or Compare until the next chip click (REASONED). The coin filter, and a refetch on those pair changes, remain open.)*
+
 ### `#329` — `Message::SelectSymbol` has no producer since the Charts screen became the Lab: no widget publishes it, both binaries still capture it for a refetch, and its doc names a "Symbol-selector chip" that no longer exists
 
 **Status**: **`open`** 2026-12-13. Filed by the `#278` fix (its design's sibling 2), read on the `#278` fix tree (HEAD `2cd39fff` plus the fix). Pre-existing. Anchor-impacting: **no**. Paper/sim only. Severity: low (dead code and a doc that describes a retired screen; no behaviour is wrong).
@@ -19172,11 +19174,39 @@ Every claim below is tagged. **MEASURED** = read off the `#337` fix tree (line n
 
 Pin: an AD-10 pair (the ledger's fills with and without the label's text band) and an event-layer pair on the card's counts (a fill inside the bars' window against one outside, the counts derived).
 
+*(2026-12-17, bug-log `#351`: widened to the ghost layer. Since ADR-0055 D10.12 the live strategy's signals (`chart_signals`, the paper loop's intents over the hour before the last chip click, `cockpit_live.rs:1922-1937`) are drawn only while no run's result is on screen, through `Cockpit::chart_signals_on_screen`, and there they are drawn unlabelled, as the ledger's fills are: 60 %-alpha ghost triangles under whatever strategy the Lab has selected, after a first run that fails, finds no data or is stopped, after a tuple writer drops a result, and while an SMA edit hides one (MEASURED at the event layer by keying G2, G3 and G5, G5's stopped first run included, and at the pixel layer by render L38). The cold path is included (REASONED, as R3 above): with no result on screen, `route_equity_overlay` (`lab/equity_loader.rs:1483-1487`, D9) draws a saved Lab report's curve under blank KPIs, and the ghosts go over it, where they can read as the saved run's intents. This entry's fix (a label naming the paper loop and its as-of time, or drawing a layer only where it is the subject) now covers both layers. It stays open.)*
+
 ### `#351` — the Lab chart's ghost-signal layer has no result gate: the live strategy's signals (`chart_signals`) are drawn beside any run's result whose bars cover the last hour, as if they were the run's intents
 
-**Status**: **`open`** 2026-12-15. Filed by the `#337` fix (its design's verifier, C5: `#337`'s shape for the ghost layer, kept out of the fold because its producer is another owner). Read on the `#337` fix tree (HEAD `b1c819b6` plus the fix). Pre-existing: the ghost layer has drawn every `Ready` signal since it was added. `#328` covers its coin filter, not this. Anchor-impacting: **no**. Paper/sim only. Severity: low.
+**Status**: **`fixed` 2026-12-17 — `195d5c599179`** (the Lab draws the live strategy's signals only while no run's result is on screen. `Cockpit::chart_signals_on_screen` returns none while `LabState::last_run_on_screen` returns a result, and the `Ready` `chart_signals` slot otherwise. A re-run keeps the earlier result on screen, so a re-run in flight, or one that fails, finds no data or is stopped, draws none; a first run, in flight or ended without a result, draws the slot. The Lab view and the hover tooltip read only it. It writes nothing, so the signals are drawn again when the result goes or while an SMA edit hides it. A run carries no signals of its own, so nothing is drawn in their place. Pinned at the event layer by `tests/lab_run_mirror_keying.rs` G1-G5 and W11, and at the pixel layer by `tests/lab_run_mirror_render.rs` L37 and L38 (AD-10, macOS). ADR-0055 amended (D10.12), no new ADR.)
 
-Every claim below is tagged. **MEASURED** = read off the `#337` fix tree (line numbers its); **REASONED** = inferred, not run. Nothing was built or run for this entry.
+History:
+- **Filed** **`open`** 2026-12-15 by the `#337` fix (its design's verifier, C5), on the `#337` fix tree (HEAD `b1c819b6` plus the fix). Pre-existing since the ghost layer was added. Anchor-impacting: **no**. Paper/sim only. Severity low, as filed.
+  - The filing paragraphs are kept below as filed, from "The code" to "Fix (proposed; its own change, with its own design)", with that tree's line numbers.
+- **Designed** at HEAD `5a72fdb4`, finished 2026-12-17 (`bug-designs/351.md`, session scratch), in two rounds. Unlike `#337`'s design, this one was built and run: the hunks went to scratch copies of HEAD by scripts that assert each old text exactly once, and the tests ran as untracked copies of the two test targets with the src swapped in and restored (`cp -p`, `cmp`) under a trap.
+  - The decision: gate the layer, D10.11's rule applied to the second layer. A run has no signals (`RunReport`, `RunSummary` and `RunReportMirror` hold none), so carrying a run's own intents is a feature, and new features are out of scope (AD-11). It is not an anchor question: an in-memory `RunReport` field is anchor-additive (`position_curve_raw`). Clearing the slot on a run was rejected: it destroys the ledger's signals (probes P5, P6).
+  - Round 1 returned `sound=true`. Two verifier lenses then split: correctness `sound=true` (C-1 to C-6), test quality `sound=false` (F1-F6). Eleven decisions, all applied in round 2:
+    - a re-run in flight keeps the earlier result on screen and must draw none: G5's row, frames GI/RI and L37's GI = RI, probe P10;
+    - G4 hovers one index on every row, with a hidden row and its return, probe P11;
+    - L37's layout limit is declared, and a HARNESS puts the ghosts inside S's bars;
+    - both detectors read the chart band; the floors re-derived there (66, 66);
+    - the floors cite this file's convention (L35's), not ADR-0092;
+    - a wrong-polarity probe (P12) and a saved green clippy log;
+    - `#350` widened to the ghost layer and the cold path (note there);
+    - the rejected option rests on AD-11, not AD-1;
+    - G2 covers every tuple writer: the pair chip and a Custom-range commit join N3's six;
+    - the empty-bars sibling (C-5) is not filed: intended (`#246`, frame RN) and unreachable in production (§ Not done);
+    - a stale `Signal` tooltip stays in `chart_tooltip`, which is never drawn: a note, no change.
+- **Fixed** 2026-12-17 on HEAD `5a72fdb4` (= `origin/main`), the design's own base, so every hunk applied as designed.
+- **Review round** 2026-12-17, the orchestrator's: no blocker. Four items, applied and re-gated 2026-12-18: G5's two Stop rows and probe P13 (a gate exempting a Stop passed every test), the red-first attribution in the fix's message, L35's floor citation, and `#328`'s refetch note. The reviewer's own probe O1 was caught by the slot pins, not where it was declared (§ Review round).
+
+Every claim below is tagged.
+- **MEASURED** = read or grepped off the tree, or produced by a run.
+  - The trees: the filing's (HEAD `b1c819b6` plus the `#337` fix); the design's and the fix's base `5a72fdb4`, with the eight paths applied. Line numbers are the final tree's unless marked "HEAD".
+  - Runs: macOS, Darwin 25.6.0, 2026-12-17 (the review round's re-gate and probes 2026-12-18), with `SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk`. Targeted runs used `TRADING_SESSION_LOG=0`, with both XDG homes in scratch for the fix session's. The full suite ran with the session log on and both XDG homes in scratch. Every cargo run ran alone.
+- **REASONED** = inferred, not run.
+
+The filing's own tag line read: nothing was built or run for it.
 
 **The code** (MEASURED, read).
 - `crates/ui/src/screens/lab.rs:616-619`: `active_signals` is every signal of a `Ready` `chart_signals`, whatever result is on screen. It is not passed through `chart_markers_on_screen` or `last_run_on_screen`.
@@ -19187,6 +19217,229 @@ Every claim below is tagged. **MEASURED** = read off the `#337` fix tree (line n
 **What the operator sees** (REASONED from the code). In `cockpit_live`, click the BTCUSDT chip, then run a strategy over a range whose bars include the last hour. The chart draws the run's own triangles and, at 60 % alpha, the paper loop's ghost signals. They read as the run's intents.
 
 **Fix (proposed; its own change, with its own design).** Decide what "a run's signals" means: a run has no signal stream in `RunReportMirror` today. Then either gate the ghost layer like the fills (none beside a run's result, the ledger's otherwise) or carry a run's own intents. Pin: an AD-10 pair (a run's result over `Ready` signals in the last hour, against the same run with no signals, = once gated) and an event-layer pair on the slice the view reads.
+
+**Step 0** (MEASURED at `5a72fdb4`, before the first edit; logs in `bug-designs/351-drafts/final/gate-logs/step0/`).
+- **The repository.** HEAD was `5a72fdb4` = `origin/main`, the design's base. The highest bug-log entry was `#352`; this fix files no sibling.
+  - Another session held `trace.toml`, `sprint-status.yaml` and the 6-13 story dirty. None of them is touched here.
+- **The paths.** The eight paths of the fix were byte-equal to `git show HEAD:` and to the design's HEAD copies, and none was dirty. The design's pipeline (`build_fix.sh`) rebuilt the fix tree from those copies, and its diffs were byte-equal to the design's saved `351-code.diff` and `351-docs.diff`. After the copy, `git diff HEAD` equals both, headers aside. The decisions README differs from HEAD on lines 5 and 104 only: the new `updated:` marker ends with " Prior marker: " and HEAD's marker verbatim.
+- **Baselines.** The anchors were 119/119 before the first edit. `target/debug/deps` held 206,005 entries; with no cargo running, `prune_stale_objects.py --apply` deleted 93,721 unreferenced objects (112,284 left).
+- **The defect, re-read on HEAD's src.**
+  - `screens/lab.rs:616-619` (HEAD): `let active_signals = match &model.chart_signals { PanelState::Ready(v) => v.clone(), _ => Vec::new() };`, whatever is on screen.
+  - `state.rs:4656-4660` (HEAD): `build_tooltip_view`'s `Signal` arm indexes the same `Ready` slot.
+  - The slot's writers are `ChartSignalsLoaded` (`state.rs:3574-3579`, HEAD), `SelectSymbol` (`:3554`, `Loading`) and the constructors. Its producer is `cockpit_live.rs:1922-1937` (`audit::query::recent_signals`). `bin/cockpit.rs` writes none.
+
+**Root cause.** ADR-0055 D10.9 and D10.11 gated the fill layer through `Cockpit::chart_markers_on_screen`. The ghost layer was in neither decision: the view's `match &model.chart_signals` predates the Lab's result gate, and nothing between the slot and the canvas asked what is on screen.
+
+**Fix (landed in `195d5c599179`).** The design (`bug-designs/351.md`, round 2), implemented as written, plus the review round's items (§ Review round): G5's two Stop rows and L35's floor citation in the tests, and D10.12's wording of it.
+- **`crates/ui/src/state.rs`**: 11 code lines added and 4 removed, comments and blanks stripped; +38 / −13 with docs.
+  - `Cockpit::chart_signals_on_screen()` (`:1849-1857`): `&[]` while `self.lab_state.last_run_on_screen().is_some()`; otherwise the `Ready` slot's signals, or `&[]`.
+  - `build_tooltip_view`'s `Signal` arm (`:4685`): `let signal = model.chart_signals_on_screen().get(i)?;`.
+  - Docs: `ChartMarkerIndex::Signal`, the `chart_signals` field, `ChartSignalsLoaded`, the hover arm and `build_tooltip_view` name the gate.
+  - The writers are unchanged.
+- **`crates/ui/src/screens/lab.rs`** (`:616-618`): `let active_signals = model.chart_signals_on_screen().to_vec();`, with a `#351` comment.
+- **Tests.** `tests/lab_run_mirror_keying.rs` goes from 63 to 69 tests on both legs, and `tests/lab_run_mirror_render.rs` from 37 to 39 on macOS (§ Pins). L35's floor doc (`:542-546`), which cited ADR-0092 for the halving, names the file's convention instead. N3's writer list moves into `result_dropping_writers()`, which N3 and G2 share; N3 is otherwise unchanged and green.
+- **CI accounting** (`#190`): `scripts/ci_test_target_counts.py` rows `lab_run_mirror_keying` 69/69 and `lab_run_mirror_render` 39/0, each "why" gaining a `#351` clause. No new row; `MIN_DECLARED` unchanged; no `ci.yml` change.
+- **AD-18.** ADR-0055 gains D10.12 in its own amendment section (2026-12-17: what it found; the decision; why not a run's own signals; why not a label, `#350`; the flight sentence; `#328`; "Enforced by"), a Changelog bullet, and the front matter `updated: 2026-12-17`. In the decisions README, row 0055 gains the `#351` clause, and the `updated:` marker chains HEAD's.
+- **`docs/dev-notes/iced-ui-render-verification.md`**: one sentence on the ghost layer's pair (GE against ZA, GZ against RZ).
+
+**Operator-visible change** (REASONED from the code; the pixel half is MEASURED in § AD-10).
+- **Only `cockpit_live` changes.** It alone writes signals and stores a run's result. The fixtures `cockpit` writes no signals, so it draws as before.
+- **Beside a run's result, no ghost triangles.** In `cockpit_live`, click the BTCUSDT chip, then run a strategy over a range whose bars include the last hour. At HEAD the chart drew the run's own triangles and, at 60 % alpha, the paper loop's ghost signals. Now it draws the run's alone, for the whole of a re-run's flight too, and after a re-run that fails, finds no data or is stopped.
+- **The ghosts come back** when the result goes (another strategy, range, source, pair, a Custom-range commit, Open in Lab, Inspect, a Compare press) or while an SMA edit hides it, unlabelled, as before the run: that is `#350`, widened here (note there).
+- **A first run in flight, or one that fails, finds no data or is stopped**, has no result on screen and still draws them.
+- **The hover** follows the drawn layer: a stale `Signal(i)` index published before a result came builds no tooltip.
+
+**Pins.**
+- **`tests/lab_run_mirror_keying.rs` (63 → 69, both legs).** Each new test is a two-sided pair whose expected values are derived from the messages sent, not measured off the subject. Signals are `fake_signal_view` at minutes 15, 30 and 45 (BTCUSDT).
+  - G1: the ledger's 3, fetched before or after a run with fills (12, 2) or none (7, 0): with the run's result on screen, none drawn and the slot `Ready(3)`; the same messages with no run draw 3.
+  - G2: every tuple writer that drops the result (N3's six, `LabSelectPair(ETHUSDT)`, a Custom-range commit from a Custom range) draws the 3 again, slot untouched; partner: no fetch, none, slot `Loading`. HARNESS: the result on screen before the writer, gone after.
+  - G3: an SMA edit after the completion, or mid-run, × fetched or not: hidden, drawn as fetched; after `fast("")`, none.
+  - G4: a hovered `Signal(2)` on one cockpit: on screen, none; hidden by `fast "10"`, the third signal's time; `fast ""`, none; partner, no run: the third signal's time (derived from `signal_views`).
+  - G5, eight rows: a first run in flight, failed, no-data or stopped draws 3; a re-run in flight, failed, no-data or stopped draws 0. A Stop is O8's sequence, `LabRunStopRequested` then the stopped completion. HARNESS: the result on screen as declared, in flight exactly when no outcome was sent, and a Stop on screen (`last_run_cancelled_on_screen`) exactly on the Stop rows. The two Stop rows came at the review round; on them the HARNESS holds, so a stopped re-run keeps the earlier result on screen (MEASURED 2026-12-18: G5 green alone, then in every gate run).
+  - W11: in `screens/lab.rs` production code, `model.chart_signals_on_screen()` once and `.chart_signals` once (the call itself).
+- **`tests/lab_run_mirror_render.rs` (37 → 39 on macOS, AD-10).**
+  - Eight new frames, 84 in all, every one on `lab_no_markers()`, with the 3 BTCUSDT signals on the Lab's own pair:
+    - GE: the 3, then `pairs_mr_h1`, `v0.sma` (ZA plus the 3);
+    - GZ: the 3, then S's run; GL: S's run, then the 3; G0: the 3, then S0's run (no fills);
+    - GV: the 3 under `fast "10"`; GW: the 3, S's run, then `fast "10"`;
+    - RI: S's run, then a re-run in flight; GI: the 3, then RI's messages.
+  - L37: GZ = RZ, GL = RZ, G0 = Z0, GI = RI (0 px); the detector GE vs ZA in the chart band ≥ `GHOST_IDLE_FLOOR`; each signal frame's slot holds 3. HARNESS: the run on screen and the flight per frame; each ghost inside S's bars and the buffer's (derived from `s_bars()` and the base cockpit); GE vs ZA 0 px in HISTOGRAM.
+  - L38: GW = GV; the detector GW vs RW in the chart band ≥ `GHOST_HIDDEN_FLOOR`; slots; windows 10/50. Green on HEAD: the pixel pin against a gate keyed on the stored result (P2) and a fix that destroys the signals (P5, P6).
+  - Two floors, each half of a pair the fix does not move, measured on HEAD's src at E1 and written by `fill_e1.py`: `GHOST_IDLE_FLOOR` 66 (GE vs ZA, CHART 132) and `GHOST_HIDDEN_FLOOR` 66 (GV vs WE, CHART 132). The halving is this file's convention (L35's), not an ADR-0092 rule; L35's own doc now says so too.
+  - Declared limit of L37: its detector reads frames with no result (the buffer's bars, no equity gutter), its equalities frames with S's bars and the gutter; a suppression specific to a result's layout would leave the equalities vacuous on the fixed tree. E1 (all four red on HEAD's src) and the in-bars HARNESS stand against one.
+
+**AD-10** (MEASURED; `bug-designs/351-drafts/final/png-head/` and `png-fix/`, 1600×900, from `measure` with `UI_DUMP_PNG`).
+- HEAD's src (E1): GZ vs RZ 138 px, GL vs RZ 138, G0 vs Z0 137, GI vs RI 138, all in CHART. GE vs ZA 132 and GV vs WE 132 in CHART, 0 in HISTOGRAM. GW vs GV 0. RI vs RZ 5016, all in the RUN row (the in-flight row).
+- The fix: GZ, GL, G0 and GI at 0; the rest as E1.
+- Frame identity: of the 84 frames, exactly `g0`, `gi`, `gl` and `gz` differ between HEAD's src and the fix (`cmp`); 80 are byte-identical, the 76 pre-existing frames among them.
+- Read by eye: on HEAD's GZ and GI, 3 small ghosts at 12:15, 12:30 and 12:45 beside the run's 2 triangles at 12:20 and 12:40; on the fix, the 2 alone. On the fix's GE, the 3 ghosts with no result.
+
+**Red first** (MEASURED at E1: HEAD's src with the fix's test files; the keying file with one declared shim, `signals_drawn` returning HEAD's view rule, every `Ready` signal, since HEAD's src has no gate).
+- Keying, 64 passed and 5 failed:
+  - G1: the 4 with-run "drawn" clauses (3, want 0);
+  - G3: the 2 fetched "windows back" clauses (3, want none);
+  - G4: "a run on screen" and "the windows back" (`Some(12:45)`, want `None`), against HEAD's own tooltip code;
+  - G5: "a re-run in flight", "a failed re-run", "a no-data re-run" (3, want 0);
+  - W11: `model.chart_signals_on_screen()` 0 times, want 1, against HEAD's own source;
+  - G2: green, a declared partner.
+- Render, 37 passed and 1 failed: L37 at exactly its 4 equalities (138, 138, 137, 138 px, all CHART); its HARNESS, detector (132 ≥ 66) and slot clauses passed. L38 green, as declared.
+- G1, G3 and G5 are red against the shim, which models HEAD's view rule; G4, W11 and L37 are red against HEAD's own code.
+- G5's two Stop rows came at the review round, after E1, and were not run on HEAD's src. With the gate removed (probe P1, HEAD's draw rule at the event layer) the stopped re-run row is red on the real tree (§ Probes).
+
+**Probes** (MEASURED). Seventeen exact-once edits of the fix tree, declared in writing before the first ran (`probes-declared-r2.txt`, 2026-12-17 22:50:48, copied to the drafts dir). Each ran twice:
+- on the design tree (round 2), as the untracked copies `d351_keying` and `d351_render`;
+- on the real tree, against `lab_run_mirror_keying` and `lab_run_mirror_render` with `--no-fail-fast`: the live file asserted equal to the fix copy, the old text found exactly once, the targets run, the file restored with `cp -p` from the fix copy, checked with `cmp` and touched.
+
+At the review round an eighteenth, P13 (the reviewer's mutant), joined them, and the declared sets of P1, P6 and P12 gained G5's Stop rows (`probes-declared-r3.txt`, clause by clause in `declared-r3/`, 2026-12-18 00:08:10, before any round-3 probe ran). The other fourteen gain none, by reasoning from the completion arm: a Stop leaves no error, ends the flight and stores nothing. All 18 then ran on the real tree as above. The table is the round-3 declaration.
+
+| probe | the edit | declared red = observed red |
+|---|---|---|
+| T351-R0 | the view reads the raw slot (HEAD's `match`) | W11 needle 1; L37 the 4 equalities (GZ, GL, G0, GI) |
+| P1 | the gate never hides | G1 the 4 with-run drawn; G3 the 2 fetched windows-back; G4 on-screen + windows-back; G5 the 4 re-run rows (the stopped re-run added); L37 the 4 equalities |
+| P2 | the gate keys on `last_run_report.is_some()` | G3 the 2 fetched hidden; G4 the hidden row; L38 GW = GV + detector |
+| P3 | hide only while the run's markers are drawn | G1 the 2 no-fill with-run rows; L37 G0 = Z0 |
+| P4 | the tooltip reads the raw slot | G4 on-screen + windows-back |
+| P5 | `LabRunMarkersLoaded` empties the slot | G1 1 slot; G2 all 16; G3 all 8; G4 the hidden row; L37 GZ + GI slots; L38 GW = GV + detector + GW slot |
+| P6 | `LabRunRequested` sets the slot `Loading` | G1 2 slots; G2 the 8 fetched; G3 the 4 fetched; G4 the hidden row; G5 the 4 first-run rows (the stopped first run added); L37 GZ + G0 + GI slots; L38 GW = GV + detector + GW slot |
+| P7 | the view hands the canvas `Vec::new()` | W11 both needles; L37 detector; L38 detector |
+| P8 | hide while `lab_run_inflight` | G5 a first run in flight |
+| P9 | hide on a run error | G5 a failed first run |
+| P10 | hide only when not in flight (`… && !self.lab_run_inflight`) | G5 a re-run in flight; L37 GI = RI |
+| P11 | a tooltip-only gate on `last_run_report.is_some()` | G4 the hidden row |
+| P12 | the wrong polarity (`.is_none()`) | G1 all 8; G2 the 8 fetched; G3 the 4 fetched; G4 all 4 rows; G5 all 8 rows (both Stop rows added); L37 the 4 equalities + detector; L38 detector (GW = GV stays green: both draw none) |
+| P13 | the reviewer's: a Stop on screen exempts the gate (`… && !self.lab_state.last_run_cancelled_on_screen()`) | G5 a stopped re-run |
+| TK1 | G2's fetch 3 → 2 | G2 the 8 fetched rows |
+| TH1 | GZ without the ghosts | L37 GZ slot |
+| TH2 | the ghosts at minutes 75/90/105 (off the bars) | L37 HARNESS panic (a ghost outside S's bars); L38 detector |
+| TH3 | GE without the ghosts | L37 detector + GE slot |
+
+On the real tree before the review round (`gate-logs/probes/`), each of the 17 probes' observed `[RED]` clauses and HARNESS panics equalled its round-2 set, line for line (which equalled the declaration clause for clause), each file restored and `cmp`-equal to the fix copy.
+
+After the review round (`gate-logs/probes-r3/`), against the round-3 declaration, clause by clause:
+
+| probe | run | observed | declared lines | declared, not red | red, not declared | restore |
+|---|---|---|---|---|---|---|
+| T351-R0 | rc=101 68 passed; 1 failed / 37 passed; 1 failed | 5 red line(s) [L37 W11] | 5 | 0 | 0 | restored+cmp=ok |
+| P1 | rc=101 65 passed; 4 failed / 37 passed; 1 failed | 16 red line(s) [G1 G3 G4 G5 L37] | 16 | 0 | 0 | restored+cmp=ok |
+| P2 | rc=101 67 passed; 2 failed / 37 passed; 1 failed | 5 red line(s) [G3 G4 L38] | 5 | 0 | 0 | restored+cmp=ok |
+| P3 | rc=101 68 passed; 1 failed / 37 passed; 1 failed | 3 red line(s) [G1 L37] | 3 | 0 | 0 | restored+cmp=ok |
+| P4 | rc=101 68 passed; 1 failed / 38 passed; 0 failed | 2 red line(s) [G4] | 2 | 0 | 0 | restored+cmp=ok |
+| P5 | rc=101 65 passed; 4 failed / 36 passed; 2 failed | 31 red line(s) [G1 G2 G3 G4 L37 L38] | 31 | 0 | 0 | restored+cmp=ok |
+| P6 | rc=101 64 passed; 5 failed / 36 passed; 2 failed | 25 red line(s) [G1 G2 G3 G4 G5 L37 L38] | 25 | 0 | 0 | restored+cmp=ok |
+| P7 | rc=101 68 passed; 1 failed / 36 passed; 2 failed | 4 red line(s) [L37 L38 W11] | 4 | 0 | 0 | restored+cmp=ok |
+| P8 | rc=101 68 passed; 1 failed / 38 passed; 0 failed | 1 red line(s) [G5] | 1 | 0 | 0 | restored+cmp=ok |
+| P9 | rc=101 68 passed; 1 failed / 38 passed; 0 failed | 1 red line(s) [G5] | 1 | 0 | 0 | restored+cmp=ok |
+| P10 | rc=101 68 passed; 1 failed / 37 passed; 1 failed | 2 red line(s) [G5 L37] | 2 | 0 | 0 | restored+cmp=ok |
+| P11 | rc=101 68 passed; 1 failed / 38 passed; 0 failed | 1 red line(s) [G4] | 1 | 0 | 0 | restored+cmp=ok |
+| P12 | rc=101 64 passed; 5 failed / 36 passed; 2 failed | 38 red line(s) [G1 G2 G3 G4 G5 L37 L38] | 38 | 0 | 0 | restored+cmp=ok |
+| TK1 | rc=101 68 passed; 1 failed / 38 passed; 0 failed | 8 red line(s) [G2] | 8 | 0 | 0 | restored+cmp=ok |
+| TH1 | rc=101 69 passed; 0 failed / 37 passed; 1 failed | 1 red line(s) [L37] | 1 | 0 | 0 | restored+cmp=ok |
+| TH2 | rc=101 69 passed; 0 failed / 36 passed; 2 failed | 2 red line(s) [L37's HARNESS panic, L38] | 2 | 0 | 0 | restored+cmp=ok |
+| TH3 | rc=101 69 passed; 0 failed / 37 passed; 1 failed | 2 red line(s) [L37] | 2 | 0 | 0 | restored+cmp=ok |
+| P13 | rc=101 68 passed; 1 failed / 38 passed; 0 failed | 1 red line(s) [G5] | 1 | 0 | 0 | restored+cmp=ok |
+
+18 of 18: every declared line red, none beyond it, each file restored with `cp -p` and `cmp`-equal to the round-3 fix copy. P13 is red at exactly "a stopped re-run: drawn 3, want 0"; P1, P6 and P12 at their round-2 lines plus their declared Stop rows; the other fourteen at their round-2 lines, line for line.
+
+**Gates** (MEASURED 2026-12-17, each gate alone and serially, on the fix tree before the review round, whose re-gate is in § Review round; logs in `bug-designs/351-drafts/final/gate-logs/gates/` and `full/`).
+- **The tree.** Before and after the list, all eight paths matched their saved sha256.
+- **fmt.** `cargo fmt -p ui -- --check` and `cargo fmt --all -- --check` (CI's): exit 0 each, no output.
+- **clippy**:
+  - `cargo clippy -p ui --all-targets -- -D warnings`: exit 0, one `Checking ui`, 0 warning or error lines. All four changed Rust files were touched first, so each was re-linted.
+  - `cargo clippy -p ui --bin cockpit --features fixtures -- -D warnings`: exit 0, 0 warnings.
+- **The minimal build.** `cargo check -p ui --no-default-features --features fixtures --lib --bins`: exit 0, 0 warnings.
+- **The touched targets and their neighbours**, in one `cargo test --no-fail-fast` (`INSTA_UPDATE=no`): exit 0, 18 result lines, none not ok.
+  - The lib: 814 passed. The `cockpit_live` bin: 2 passed.
+  - The touched: `lab_run_mirror_keying` 69, `lab_run_mirror_render` 38 (+1 ignored).
+  - The neighbours: `chart_tooltip_integration` 7, `panel_snapshots` 113, `render_snapshots` 14 (+15 ignored), `lab_run_request_guard` 25, `lab_buy_sell_overlay_render` 10, `lab_stop_button_gating` 5, `lab_stop_render` 3 (+1 ignored), `consistency` 2, `chart_markers_from_audit_query` 1, `chart_marker_click_opens_modal` 2, `lab_custom_range_render` 10 (+1 ignored), `lab_run_real_engine` 3, `chart_hover_grid_sweep` 4, `chart_tooltip_hover_fires` 6.
+- **The full ui suite, alone, on that tree**, as CI's macOS step runs it: `ci_run_annotated.sh "ui-macos" cargo test -p ui --no-fail-fast`, with the session log ON and both XDG homes in scratch, no other cargo running.
+  - Exit 0 in 134 s, at load 8.74 (desktop apps; no other cargo).
+  - 140 result lines (the lib, 2 bins, the integration targets and the doc-tests), 0 not ok.
+  - 1856 passed, 0 failed, 49 ignored. 0 annotations.
+  - The `#259` check on that log and the scratch state home (`check_no_session_log_from_ui_tests.sh`), rc 0: `PASS (bug-log #259): nothing under <scratch>/state after 140 ui test result line(s) in the suite's log; fallbacks checked: crates/ui/.local/state`. Its `--self-test`, rc 0: `SELF-TEST PASS`.
+  - The scratch state and config homes held 0 and 0 entries, and there were 0 `*.snap.new`. Baseline and snapshot status lines: 0.
+- **CI's macOS counts step**, as written:
+  - `ci_run_annotated.sh "ui-list-macos" cargo test -p ui --tests --no-fail-fast -- --list`, then `python3 scripts/ci_test_target_counts.py --os macos` on its log, then `--self-test`.
+  - Result: `ci-test-target-counts: PASS (37/37 declared targets list exactly their declared count on macos)`, over 139 test binaries and 1903 tests.
+  - `lab_run_mirror_keying` lists 69 and `lab_run_mirror_render` 39 (38 tests and `measure`).
+  - The self-test: `SELF-TEST PASS`.
+- **Render ×3.** `cargo test -p ui --test lab_run_mirror_render` three times: 38 passed, 1 ignored, each time.
+  - `measure` ran three times with `UI_DUMP_PNG`, giving 84 PNGs each.
+  - 0 PNGs differ between runs 1 and 2, or between runs 1 and 3. 0 differ from the design's S1 dump.
+  - The 90 pair lines are identical across the three runs, and identical to S1's.
+  - Against the E1 dump (HEAD's src), exactly `g0`, `gi`, `gl` and `gz` differ (`cmp_frames.sh`: 84 frames, `CMP OK`).
+- **The repository's checks**, each with its self-test:
+  - `check_no_clocks_in_ui_tests.sh`: `CLOCKS PASS (82 file(s) read [floor 60] …)`; its self-test 11/11.
+  - `ci_ceilings_check.py`: exit 0; its self-test 44 fixtures.
+  - `spec_lint.py`: `PASS (0 violations)`; its self-test, all 9 functions ran.
+  - `feature_gated_targets_check.py`: `PASS (0 violations)`; its self-test `SELF-TEST PASS`.
+- **AD-18.**
+  - `adr_registry_check.py --ci`: PASS, 104 ADR files and 104 rows, 163 commits checked. It reads HEAD's tree, so it judges the landed history, not this change.
+  - `--self-test`: PASS, 65 cases [floor 65].
+  - `--pre-commit` on a scratch index of HEAD plus exactly the eight paths: `(staged index): PASS — 104 ADR files, 104 Registry rows: (a) (c) (d) hold; (b) 1 staged ADR path(s), README staged`.
+  - The negative control, ADR-0055 staged alone: exit 1, `(b) updated-not-bumped … README.md not staged`.
+  - The tracked hook on the eight-path index: exit 0 in 34 s, "scratch index hook: 8 staged path(s)". spec-lint, the anchors, verdict transcription, feature-gated targets, the namespace collapse, the SHA mirror census, the ADR check, the secrets scan and its self-test, clocks, the operator ledger, the queue staleness check and the bug-log schema all PASS.
+  - The scratch index shared objects through `GIT_ALTERNATE_OBJECT_DIRECTORIES`. `.git/index` was byte-equal before and after the list (sha256 prefix `61327711c334d90c`).
+- **The anchors.** `ANCHORS PASS (119 / 119) [declared 119 · floor 119]`, before the first edit and after the gates.
+- **The quiet paths.** `git diff --quiet HEAD -- evidence vendor` gave exit 0, and `git status` lists nothing under `evidence/`, `vendor/`, `crates/ui/tests/visual-baselines` or `crates/ui/tests/snapshots`; 0 `*.snap.new`.
+- **Clippy, both ways, on the design tree** (round 2): exit 0 on the fix (`clippy-fix-green.log`), exit 101 with 3 errors under probe CL's planted `f64 as u8` (`clippy-probe-CL.log`).
+- **Disk.** `target/debug/deps` held 112,284 entries after Step 0's prune, 129,528 after the gates and the full suite, and 145,595 after the probes, under the ~220k prune line.
+
+**Deviations from the design.** None in the eight paths: the copied tree's diff against HEAD equals the design's saved diffs, headers aside (§ Step 0). Two in the process:
+- **The neighbouring targets.** The design's S1 ran ten targets beside its copies: the two touched and eight neighbours. The fix session ran fourteen neighbours: those eight plus `chart_markers_from_audit_query`, `chart_marker_click_opens_modal`, `lab_custom_range_render`, `lab_run_real_engine`, `chart_hover_grid_sweep` and `chart_tooltip_hover_fires` (§ Gates).
+- **The probes ran three times.** On the design tree (round 2, the untracked copies), on the real tree with the real target names, both with the same 17 edits and the declaration written before the first; and, after the review round, all 18 on the real tree against the round-3 declaration (§ Probes).
+
+**Not done** (each its own change).
+- `#350`: with no result on screen the ledger's fills and, since this fix, the ghost signals are drawn unlabelled, the cold path included. Widened here (note there).
+- `#328`: the ghost layer's coin filter, and a refetch on a pair change from Inspect or Compare (only the pair chip refetches; note there).
+- `#352`: the "Open position" tile beside a run's result. Unchanged.
+- C-5, a result whose `mirror.bars` is empty drawing the buffer's bars (`screens/lab.rs:623-627`), is **not filed** (MEASURED, read): it is `#246`'s documented fallback, pinned by frame RN, and no production run reaches it. Every cross-sectional arm populates `bars` (`backtest/src/scenarios/momentum.rs:334,607`, `pairs.rs:495`, `tcn_overlay.rs:492`, `tcn_overlay_weights.rs:483`), and the only empty-bars `RunSummary` is `runner.rs:1630-1643`, the no-runtime stub, which `cockpit_live` never takes (REASONED from its call, which always passes `Some(&self.rt_handle)`, `cockpit_live.rs:2077-2078`, MEASURED).
+- **Noted, no id** (MEASURED, read): the doc of `RunReport::bars` (`backtest/src/engine.rs:357-362`) still says the bars are "empty (`Arc::new(Vec::new())`) for cross-sectional paths". That is stale: the arms above populate them (`engine.rs:536`, `:582`, `:618`, `:671` pass `result.bars.clone()`), and `#57`'s per-pair filter exists because they are merged top-N. A doc fix, not a defect; no reader relies on the claim (REASONED).
+- A stale `Signal` tooltip (C-6): one built before a result arrives stays in `Cockpit::chart_tooltip` (`state.rs:3585`, HEAD), which is never drawn (`widgets/chart.rs:364-377`, the canvas draws its own); the next hover rebuilds it through the gate (REASONED). As with D10.11's fills, no change.
+- The `cockpit-smoke` skill is orchestrator-only; the fix session did not run it, and the review round did (0 panics).
+- Only CI measures the Windows leg: `lab_run_mirror_keying` at 69, and `lab_run_mirror_render` at 0.
+
+**Review round** (2026-12-17, the orchestrator's review of the fix tree; its items applied and re-gated 2026-12-18). No blocker.
+- **Clean**, in the reviewer's words, briefly:
+  - the gate keys on the result on screen, as the fills' gate does, and writes nothing;
+  - its readers are complete (the view and the hover);
+  - a re-run in flight, and a failed or no-data re-run, draw none; an SMA-hidden result draws them;
+  - the Live screen keeps the slot;
+  - the pins are two-sided, and both floors (66) come from pairs the fix does not move;
+  - the 17 probes matched, and the fix's PNG equalities hold;
+  - the README chain is byte-exact;
+  - the counts and the citations; no unfiled sibling.
+- **Applied** (each decision the reviewer's, final):
+  1. **G5's Stop rows** (should-fix). No test sent a Stop. A gate exempting a Stop, `… .is_some() && !self.lab_state.last_run_cancelled_on_screen()`, passed all 69 + 39 tests and the 17 probes, and would draw the ghosts beside a result kept after a stopped re-run.
+     - G5 gains two rows, each O8's Stop sequence (`LabRunStopRequested`, then the stopped completion): a stopped first run draws the ledger's 3; a stopped re-run, the earlier result kept, draws 0. The HARNESS now also asserts the Stop is on screen exactly on those rows.
+     - Measured first (2026-12-18, G5 alone): the HARNESS holds on both rows, so a stopped re-run keeps the earlier result on screen (12 trades), not in flight, with the Stop on screen. The test count is unchanged (rows; 69).
+     - That gate is probe P13. P1, P6 and P12 gained the Stop rows in their declared sets, written before any ran; all 18 probes re-ran on the real tree (§ Probes).
+     - `#350`'s note: the stopped first run is MEASURED through G5. D10.12's "Enforced by" names no outcomes (G5's is "not a run's flight or outcome"), so Stop is not added there.
+  2. **The fix's commit message** now attributes the red first: G1, G3 and G5 went red against the declared `signals_drawn` shim, and G4, W11 and L37 against HEAD's own code.
+  3. **L35's floor doc** (`lab_run_mirror_render.rs:542-546`) said "halved (ADR-0092)". It now names the file's convention, as L37's does, and D10.12 says "as L35's floors are".
+  4. **`#328`'s note**: only the pair chip refetches (`cockpit_live.rs:1443`); a pair change from Inspect or Compare never does.
+- **The reviewer's gates** on the fix tree, before items 1-4, all green, as the reviewer reported them:
+  - fmt; clippy ×2; the minimal build; the touched targets and the lib;
+  - the full ui suite (1856 / 0 / 49) and `#259`; the counts (37/37) and their self-test;
+  - `cockpit-smoke` (0 panics); clocks; ceilings; render ×3 (38 + 1);
+  - spec_lint; the adr self-test (65) and `--ci`; `--pre-commit` on a scratch index (exit 0) and its negative (exit 1); feature_gated; the anchors (119/119).
+- **The reviewer's probe O1**, `drop_signals_while_on_screen`: a write-time filter in the `ChartSignalsLoaded` arm, dropping signals that land while a result is on screen. It was caught, but not where it was declared.
+  - Declared: G2's and G3's fetched rows red, L37 green.
+  - Observed: G1's "fetched after a run (with fills / no fills), run true: slot Ready(0), want Ready(3)", and L37's slot clause "gl's signal slot Some(0), want 3". L37's four pixel equalities stayed green, and so did the G2 and G3 rows it named.
+  - So the slot pins, which say the gate hides and does not write, catch it.
+- **Housekeeping.** The `drop(signals)` hunk in `state.rs` that the reviewer saw at 23:20 was O1, restored byte-identical (`cmp`) at 23:22. Before the round's first edit, the eight paths matched the fix's saved sha256 (MEASURED).
+- **The re-gate after items 1-4** (MEASURED 2026-12-18, each alone and serially, on the final tree; logs in `bug-designs/351-drafts/final/gate-logs/gates-r3/`):
+  - The tree: all eight paths matched the round-3 sha256 before and after the list.
+  - fmt (`-p ui` and `--all`, CI's): exit 0 each, no output.
+  - `cargo clippy -p ui --all-targets -- -D warnings`, the four Rust files touched first: exit 0, one `Checking ui`, 0 warnings. `cargo clippy -p ui --bin cockpit --features fixtures -- -D warnings`: exit 0, 0 warnings.
+  - The lib and `lab_run_mirror_keying`: 814 and 69 passed. `lab_run_mirror_render` three times: 38 passed, 1 ignored, each.
+  - `measure` once: 84 PNGs, 0 differing from the fix session's run 1, and the 90 pair lines byte-equal to its. The PNGs in `png-head/` and `png-fix/` stand.
+  - CI's macOS counts step: `PASS (37/37 …)`; `lab_run_mirror_keying` lists 69 and `lab_run_mirror_render` 39, unchanged (G5's new cases are rows). The self-test: `SELF-TEST PASS`.
+  - `spec_lint.py`: `PASS (0 violations)`; its self-test, all 9 functions ran.
+  - AD-18: `--self-test` PASS (65 cases); `--ci` PASS (163 commits); `--pre-commit` on a scratch index of HEAD plus the eight paths: PASS, `(b) 1 staged ADR path(s), README staged`; the negative, ADR-0055 alone: exit 1, `(b) updated-not-bumped … README.md not staged`. The tracked hook on the eight-path index: exit 0 in 24 s, every check PASS.
+  - The anchors: `ANCHORS PASS (119 / 119)`. `evidence/`, `vendor/`, the baselines and the snapshots: no change; 0 `*.snap.new`.
+  - `.git/index` was byte-equal before and after the list (prefix `b13367c9910118be`; it was rewritten at 23:18:44, during the review, with nothing staged and HEAD unchanged). Nothing staged.
+  - `target/debug/deps` held 188,929 entries after the list.
+- **The orchestrator's re-check of the final 8-path tree** (MEASURED 2026-12-18, serial): `state.rs` is byte-identical to the copy the orchestrator's gates and O1 ran on, and `screens/lab.rs` holds only the gate hunk. fmt; `clippy -p ui --all-targets -D warnings` and the fixtures cockpit: 0 warnings; `--lib` with the keying, render and real-engine targets: 924 passed, 0 failed, 1 ignored; counts 37/37 on macOS; `--pre-commit` on a scratch index of the 8 paths rc 0, ADR-0055 staged without the README rc 1; `--ci` PASS; spec-lint, feature-gated and anchors 119/119 pass; `evidence/` and `vendor/` clean.
 
 ### `#352` — the Lab's "Open position" tile is not gated by the result on screen: beside a run's KPIs it draws the paper loop's open position for the coin, in the same strip as the Buys/Sells card that, since `#337`, shows the run's own fills
 
