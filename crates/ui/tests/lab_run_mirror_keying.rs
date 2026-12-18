@@ -11,7 +11,9 @@
 //! and `#338` (ADR-0055 D10.11), also that a run's result is drawn with its own fills or none,
 //! never the live ledger's, and that the two keep their own slots (N1-N6); since bug-log `#351`
 //! (ADR-0055 D10.12), also that the live strategy's signals are drawn only while no run's
-//! result is on screen (G1-G5, W11).
+//! result is on screen (G1-G5, W11); since bug-log `#352` (ADR-0055 D10.13), also that the
+//! Lab's "Open position" tile draws "—" while a run's result is on screen and the paper loop's
+//! position only while none is (V1-V4, W12).
 //!
 //! ## The bug
 //!
@@ -53,7 +55,7 @@
 //! | M10 | nothing is stored without a requested tuple: (a) a completion with no request, (b) a request with no pair whose pair is chosen before the completion |
 //! | M11 | M7's twin: an `Ok` releases the tuple too |
 //! | W1 | the binary calls `lab_run_mirror.observe` as one unconditional statement right before `#224`'s, and returns its markers as a top-level statement, and keeps nothing of the old store |
-//! | W2 | the Lab view reads the last run only through `last_run_on_screen()` (7 readers) and builds no `LabTuple` of its own |
+//! | W2 | the Lab view reads the last run only through `last_run_on_screen()` (8 readers since bug-log `#352`) and builds no `LabTuple` of its own |
 //! | K1 | bug-log `#278` (ADR-0055 D10.7): `screens::lab::chart_pair` is the Lab's pair, else `selected_symbol`, else the universe's first pair, one case per fallback |
 //! | K2, K3 | a Compare cell's press (`OpenLabFromCompare`) and an empty cell's "Run" (`RunInLabFromCompare`) move the chart to the cell's coin with the pair and Run |
 //! | K4 | a restored pair (the real `Cockpit::boot` over a tempdir session file) is the chart's coin whatever the binary's boot sets `selected_symbol` to; `Fresh` draws the cold start's pair |
@@ -105,6 +107,11 @@
 //! | G4 | bug-log `#351`: a hovered `Signal(2)` is read from the signals the Lab draws: none while a run's result is on screen, the ledger's while an SMA edit hides it, none when the windows come back; partner: no run, the ledger's |
 //! | G5 | bug-log `#351`: the ghost layer follows the result on screen, not the run's flight or outcome: a first run in flight, a failed, a no-data and a stopped first run draw the signals; a re-run in flight, a failed, a no-data and a stopped re-run, the earlier result kept, draw none |
 //! | W11 | bug-log `#351`: the Lab view reads the signals only through `chart_signals_on_screen()` |
+//! | V1 | bug-log `#352` (ADR-0055 D10.13): a run's result on screen draws "—" in the "Open position" tile, whatever the paper loop holds (refreshed before or after it, beside a run with fills or none), and the slot keeps the rows; partner: the same messages with no run draw the paper loop's BTCUSDT row |
+//! | V2 | bug-log `#352`: every tuple writer that drops a run's result (N3's six, the pair chip, a Custom-range commit) draws the paper loop's row on the chart's coin again (ETHUSDT after the pair chip); partner: no refresh, none |
+//! | V3 | bug-log `#352` with D10.10: an SMA edit that hides a run (after its completion, or mid-run) draws the paper loop's row, and the windows coming back draw "—" again; partner: no refresh, none |
+//! | V4 | bug-log `#352`: the tile follows the result on screen, not the run's flight or outcome: a first run in flight, failed, no-data or stopped draws the paper row; a re-run in flight, failed, no-data or stopped, the earlier result kept, draws "—" |
+//! | W12 | bug-log `#352`: the Lab view reads the paper loop's positions only through `screens::lab::position_tile`, whose definition is the gate, and draws `KPI_DASH_PLACEHOLDER` for a run's result |
 //!
 //! K2-K8 check three things after each message ([`coin_clauses`]): the chart's coin, the Lab's
 //! pair and the run `lab_run_config` builds (venue and symbol), each expected value derived from
@@ -131,8 +138,9 @@
 //! P2-P14, TH2) in bug-log `#274`; the `#275` probes (T275-R0, P1-P9, H3, the review round's
 //! Q1-Q5 and the orchestrator's O1, O2) in bug-log `#275`; the `#276` probes (T276-R0, P1-P19,
 //! H1) in bug-log `#276`; the `#337`/`#338` probes (T337-R0, P1-P4, T338-R0, P1-P6, TK1) in
-//! bug-log `#337`; the `#351` probes (T351-R0, P1-P12, TK1) in bug-log `#351`. No cfg on any
-//! item: both CI legs list 69 (`scripts/ci_test_target_counts.py`).
+//! bug-log `#337`; the `#351` probes (T351-R0, P1-P12, TK1) in bug-log `#351`; the `#352` probes
+//! (T352-R0, P1-P11, TK1) in bug-log `#352`. No cfg on any item: both CI legs list 74
+//! (`scripts/ci_test_target_counts.py`).
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
@@ -811,7 +819,8 @@ fn the_binary_stores_lab_run_results_through_the_ui_type() {
 
 /// W2 — the Lab view reads the last run only through `LabState::last_run_on_screen()`: no
 /// `.last_run_report` field read (an alias such as `ls.last_run_report` included; the trace
-/// field names follow a `,`, not a `.`), the seven readers through the gate (line numbers
+/// field names follow a `,`, not a `.`), the eight readers through the gate (the eighth,
+/// `position_tile`, since bug-log `#352`; line numbers
 /// printed; a new reader through the gate raises the count in the same commit), and no
 /// `LabTuple` of its own (the overlay takes `LabState::tuple()`, open decision 8). Declared
 /// limit: a destructuring read (`let LabState { last_run_report, .. } = …`) has no dot and is
@@ -829,7 +838,7 @@ fn the_lab_view_reads_the_last_run_only_through_its_on_screen_gate() {
         &line_of,
         &[
             (".last_run_report", 0),
-            ("last_run_on_screen()", 7),
+            ("last_run_on_screen()", 8),
             ("LabTuple", 0),
         ],
     );
@@ -4151,5 +4160,358 @@ fn the_lab_view_reads_signals_only_through_chart_signals_on_screen() {
     k.assert(
         "W11 (bug-log #351): screens::lab::view must read the signals only through \
          Cockpit::chart_signals_on_screen",
+    );
+}
+
+// ── bug-log #352: the Lab's "Open position" tile and a run's result (ADR-0055 D10.13) ──
+
+/// The paper loop's rows (bug-log `#352`): `ui::fixtures::fake_v15a_position_btc` and `_eth`,
+/// one per coin, as the live stream's `PositionsRefreshed` carries them.
+fn paper_positions() -> Vec<trading_core::PositionView> {
+    vec![
+        ui::fixtures::fake_v15a_position_btc(),
+        ui::fixtures::fake_v15a_position_eth(),
+    ]
+}
+
+/// The paper loop's `PositionsRefreshed` with [`paper_positions`] (bug-log `#352`).
+fn paper_refresh() -> Message {
+    Message::PositionsRefreshed(paper_positions())
+}
+
+/// What the tile draws for the paper loop's row on `coin`, derived from [`paper_positions`],
+/// never read off the subject: `paper <coin> <qty>`.
+fn paper(coin: &str) -> String {
+    let row = paper_positions()
+        .into_iter()
+        .find(|p| p.symbol == Symbol::new(coin))
+        .expect("HARNESS: the paper loop's rows hold one for the coin");
+    format!("paper {} {}", row.symbol.0, row.base_qty)
+}
+
+/// What the Lab's "Open position" tile draws (`ui::screens::lab::position_tile` on the chart's
+/// coin, `chart_pair`), named: `—` beside a run's result, `paper <coin> <qty>`, or `none`.
+fn tile(c: &Cockpit) -> String {
+    let coin = ui::screens::lab::chart_pair(c).map(|(_, s)| s);
+    match ui::screens::lab::position_tile(c, coin.as_ref()) {
+        ui::screens::lab::PositionTile::RunResult => "—".to_owned(),
+        ui::screens::lab::PositionTile::Paper(Some(p)) => {
+            format!("paper {} {}", p.symbol.0, p.base_qty)
+        }
+        ui::screens::lab::PositionTile::Paper(None) => "none".to_owned(),
+    }
+}
+
+/// The paper loop's slot, named (bug-log `#352`): `Ready(n)`, `Loading`, `Empty` or `Error`.
+fn positions_slot(c: &Cockpit) -> String {
+    match &c.positions {
+        PanelState::Ready(v) => format!("Ready({})", v.len()),
+        PanelState::Loading => "Loading".to_owned(),
+        PanelState::Empty => "Empty".to_owned(),
+        PanelState::Error(_) => "Error".to_owned(),
+    }
+}
+
+/// V1 — bug-log `#352` (ADR-0055 D10.13), the entry at the event layer: while a run's result is
+/// on screen the Lab's "Open position" tile draws "—", whatever the paper loop holds. Rows: the
+/// paper loop's rows refreshed before the run or after its completion, beside a run with fills
+/// (12 trades, 2 fills) or with none (7, 0). Each row's `#161` partner is the same messages with
+/// no run, which draws the paper loop's BTCUSDT row: the result on screen is the one dimension,
+/// and the tile is derived from it. In every row the slot still holds the 2 rows: the gate
+/// writes nothing, so the Live screen's readers keep them. HARNESS per row: a run's result is on
+/// screen exactly when the row runs one.
+#[test]
+fn a_runs_result_draws_no_paper_position() {
+    let rows = [
+        ("refreshed before a run with fills", false, 12, 2),
+        ("refreshed before a run with no fills", false, 7, 0),
+        ("refreshed after a run with fills", true, 12, 2),
+        ("refreshed after a run with no fills", true, 7, 0),
+    ];
+    let mut k = Clauses::default();
+    for (name, after, trades, fills) in rows {
+        for with_run in [true, false] {
+            let (mut c, mut m) = (configured(), LabRunMirror::default());
+            if !after {
+                step(&mut c, &mut m, paper_refresh());
+            }
+            if with_run {
+                step(&mut c, &mut m, Message::LabRunRequested);
+                step(&mut c, &mut m, ok(trades, fills));
+            }
+            if after {
+                step(&mut c, &mut m, paper_refresh());
+            }
+            assert_eq!(
+                on_screen_trades(&c),
+                with_run.then_some(trades),
+                "HARNESS: {name}, run {with_run}: the result on screen"
+            );
+            let want = if with_run {
+                "—".to_owned()
+            } else {
+                paper("BTCUSDT")
+            };
+            k.check(
+                tile(&c) == want,
+                format!("{name}, run {with_run}: tile {}, want {want}", tile(&c)),
+            );
+            k.check(
+                positions_slot(&c) == "Ready(2)",
+                format!(
+                    "{name}, run {with_run}: the slot {}, want Ready(2)",
+                    positions_slot(&c)
+                ),
+            );
+        }
+    }
+    k.assert("V1 (bug-log #352): a run's result must draw no paper position");
+}
+
+/// V2 — bug-log `#352` (ADR-0055 D10.13): the paper loop's position is drawn again when a run's
+/// result goes, by every tuple writer that drops it: N3's six ([`result_dropping_writers`]), the
+/// pair chip (the tile follows the chart's coin, so it draws the paper loop's ETHUSDT row) and a
+/// Custom-range commit (from [`custom`], as G2's). After the paper loop's rows and then a run
+/// with 2 fills, each draws the coin's row, the slot untouched. Partner (`#161`, the paper
+/// dimension): the same writer with no refresh draws `none`, the slot still `Loading`. Green on
+/// the tree before the fix, which drew the slot whatever was on screen: it pins a fix that hides
+/// the row by clearing the slot (probes T352-P4, P5). HARNESS: the run's result was on screen
+/// before the writer and is not after it.
+#[test]
+fn the_paper_position_is_drawn_again_when_a_runs_result_goes() {
+    let more: [TupleWriter; 2] = [
+        ("pair", || {
+            Message::LabSelectPair(Venue::Binance, Symbol::new("ETHUSDT"))
+        }),
+        ("Custom commit", || Message::LabCustomRangeEdited {
+            start_raw: SmolStr::new("2024-01-01T00:00:00Z"),
+            end_raw: SmolStr::new("2024-03-01T00:00:00Z"),
+        }),
+    ];
+    let mut k = Clauses::default();
+    for (name, writer) in result_dropping_writers().into_iter().chain(more) {
+        let coin = if name == "pair" { "ETHUSDT" } else { "BTCUSDT" };
+        for refreshed in [true, false] {
+            let mut c = if name == "Custom commit" {
+                custom()
+            } else {
+                configured()
+            };
+            if refreshed {
+                update(&mut c, paper_refresh());
+            }
+            let (mut c, mut m) = ran_from(c);
+            let before = on_screen_trades(&c);
+            step(&mut c, &mut m, writer());
+            assert!(
+                before == Some(12) && on_screen_trades(&c).is_none(),
+                "HARNESS: {name}: the result on screen before the writer {before:?}, after {:?}",
+                on_screen_trades(&c)
+            );
+            let (want, slot) = if refreshed {
+                (paper(coin), "Ready(2)")
+            } else {
+                ("none".to_owned(), "Loading")
+            };
+            k.check(
+                tile(&c) == want && positions_slot(&c) == slot,
+                format!(
+                    "{name}, refreshed {refreshed}: tile {}, want {want}; the slot {}, want {slot}",
+                    tile(&c),
+                    positions_slot(&c)
+                ),
+            );
+        }
+    }
+    k.assert("V2 (bug-log #352): the paper position must be drawn again when a run's result goes");
+}
+
+/// V3 — bug-log `#352` (ADR-0055 D10.13 with D10.10): an SMA edit that hides a run's result
+/// draws the paper loop's row until the windows come back, then "—" again. Rows: the edit after
+/// the completion, and a mid-run edit (the completion lands under the edited windows and is
+/// stored under its own, `#276`), each × the paper loop's rows refreshed before the run or not
+/// (`#161`, the paper dimension: the BTCUSDT row against `none`, derived from the refresh). After
+/// the edit: the tile and the slot as refreshed. After `fast("")`: "—", the slot still as
+/// refreshed. HARNESS per row: the completion stored its result (12 trades), hidden after the
+/// edit and on screen after `fast("")`.
+#[test]
+fn a_run_hidden_by_an_sma_edit_draws_the_paper_position_until_its_windows_come_back() {
+    let mut k = Clauses::default();
+    for mid_run in [false, true] {
+        for refreshed in [true, false] {
+            let when = if mid_run {
+                "a mid-run edit"
+            } else {
+                "an edit after the run"
+            };
+            let name = format!("{when}, refreshed {refreshed}");
+            let (mut c, mut m) = (configured(), LabRunMirror::default());
+            if refreshed {
+                step(&mut c, &mut m, paper_refresh());
+            }
+            step(&mut c, &mut m, Message::LabRunRequested);
+            if mid_run {
+                step(&mut c, &mut m, fast("10"));
+            }
+            step(&mut c, &mut m, ok(12, 2));
+            if !mid_run {
+                step(&mut c, &mut m, fast("10"));
+            }
+            assert!(
+                last_trades(&c) == Some(12) && on_screen_trades(&c).is_none(),
+                "HARNESS: {name}: the result stored {:?}, on screen {:?}",
+                last_trades(&c),
+                on_screen_trades(&c)
+            );
+            let (want, slot) = if refreshed {
+                (paper("BTCUSDT"), "Ready(2)")
+            } else {
+                ("none".to_owned(), "Loading")
+            };
+            k.check(
+                tile(&c) == want && positions_slot(&c) == slot,
+                format!(
+                    "{name}, hidden: tile {}, want {want}; the slot {}, want {slot}",
+                    tile(&c),
+                    positions_slot(&c)
+                ),
+            );
+            step(&mut c, &mut m, fast(""));
+            assert_eq!(
+                on_screen_trades(&c),
+                Some(12),
+                "HARNESS: {name}: the windows back, the result on screen"
+            );
+            k.check(
+                tile(&c) == "—" && positions_slot(&c) == slot,
+                format!(
+                    "{name}, the windows back: tile {}, want —; the slot {}, want {slot}",
+                    tile(&c),
+                    positions_slot(&c)
+                ),
+            );
+        }
+    }
+    k.assert(
+        "V3 (bug-log #352): an SMA edit that hides a run must draw the paper position until its \
+         windows come back",
+    );
+}
+
+/// V4 — bug-log `#352` (ADR-0055 D10.13): the tile follows the result on screen, not a run's
+/// flight or its outcome (G5's rows). After the paper loop's rows: a first run in flight, and a
+/// first run that fails, finds no data or is stopped (R2.3: nothing stored), have no result on
+/// screen and draw the BTCUSDT row. After a completed run, a re-run keeps the earlier result on
+/// screen, so a re-run in flight (`LabRunRequested` keeps `last_run_report`), and one that
+/// fails, finds no data (N6) or is stopped, draw "—". The `#161` dimension is the result on
+/// screen, with the flight and each outcome on both sides of it, and each row's tile is derived
+/// from it. HARNESS per row: the result on screen is the declared one, a row with no outcome is
+/// in flight, and a row that sends a Stop has it on screen (`last_run_cancelled_on_screen`).
+#[test]
+fn the_position_tile_follows_the_result_on_screen_not_the_runs_outcome() {
+    let rows: [(&str, bool, Vec<Message>); 8] = [
+        ("a first run in flight", false, vec![]),
+        ("a failed first run", false, vec![failed()]),
+        ("a no-data first run", false, vec![no_data()]),
+        (
+            "a stopped first run",
+            false,
+            vec![Message::LabRunStopRequested, stopped()],
+        ),
+        ("a re-run in flight", true, vec![]),
+        ("a failed re-run", true, vec![failed()]),
+        ("a no-data re-run", true, vec![no_data()]),
+        (
+            "a stopped re-run",
+            true,
+            vec![Message::LabRunStopRequested, stopped()],
+        ),
+    ];
+    let mut k = Clauses::default();
+    for (name, rerun, outcome) in rows {
+        let mut c = configured();
+        update(&mut c, paper_refresh());
+        let (mut c, mut m) = if rerun {
+            ran_from(c)
+        } else {
+            (c, LabRunMirror::default())
+        };
+        step(&mut c, &mut m, Message::LabRunRequested);
+        let in_flight = outcome.is_empty();
+        let stops = outcome
+            .iter()
+            .any(|msg| matches!(msg, Message::LabRunStopRequested));
+        for msg in outcome {
+            step(&mut c, &mut m, msg);
+        }
+        assert!(
+            on_screen_trades(&c) == rerun.then_some(12)
+                && c.lab_run_inflight == in_flight
+                && c.lab_state.last_run_cancelled_on_screen() == stops,
+            "HARNESS: {name}: the result on screen {:?}, in flight {}, a Stop on screen {}",
+            on_screen_trades(&c),
+            c.lab_run_inflight,
+            c.lab_state.last_run_cancelled_on_screen()
+        );
+        let want = if rerun {
+            "—".to_owned()
+        } else {
+            paper("BTCUSDT")
+        };
+        k.check(
+            tile(&c) == want,
+            format!("{name}: tile {}, want {want}", tile(&c)),
+        );
+    }
+    k.assert(
+        "V4 (bug-log #352): the position tile must follow the result on screen, not the run's \
+         flight or outcome",
+    );
+}
+
+/// The flattened `position_tile` W12 pins (bug-log `#352`): "—" while a run's result is on
+/// screen, else the paper loop's row on the coin it is handed.
+const POSITION_TILE_DEFINITION: &str = concat!(
+    "pubfnposition_tile(model:&Cockpit,coin:Option<&Symbol>)->PositionTile{",
+    "ifmodel.lab_state.last_run_on_screen().is_some(){returnPositionTile::RunResult;}",
+    "PositionTile::Paper(coin.and_then(|sym|position_for_symbol(model,sym)))}"
+);
+
+/// W12 — bug-log `#352` (ADR-0055 D10.13): the Lab view reads the paper loop's positions only
+/// through `position_tile`, whose definition is the gate: the view calls it once, on the
+/// chart's coin (`active`, W3), and hands the strip what it returns; `position_for_symbol` is
+/// called only inside it; `.positions` is read once (inside `position_for_symbol`); and the
+/// tile draws `KPI_DASH_PLACEHOLDER` for `RunResult`. Declared limit, as W2's and W11's: a
+/// destructuring read has no dot.
+#[test]
+fn the_lab_view_reads_the_paper_position_only_through_position_tile() {
+    let (production, line_of) = production_flat(LAB_VIEW_SRC, "screens/lab.rs");
+    assert_eq!(
+        production.matches("kpi_strip::view_for_lab(").count(),
+        1,
+        "HARNESS: screens/lab.rs is the Lab view (one `kpi_strip::view_for_lab(` call)"
+    );
+    let k = needle_report(
+        &production,
+        &line_of,
+        &[
+            (POSITION_TILE_DEFINITION, 1),
+            (
+                "letactive_position=position_tile(model,active.as_ref().map(|(_,sym)|sym));",
+                1,
+            ),
+            ("position_tile(", 2),
+            ("position_for_symbol(model,", 1),
+            (".positions", 1),
+            ("position_mirror(&active_position,mode)", 1),
+            (
+                "PositionTile::RunResult=>Text::new(KPI_DASH_PLACEHOLDER)",
+                1,
+            ),
+        ],
+    );
+    k.assert(
+        "W12 (bug-log #352): screens::lab::view must read the paper position only through \
+         position_tile",
     );
 }

@@ -11,7 +11,8 @@
 //! 1. Chip row of `(venue, symbol)` selectors (unchanged from Phase 2).
 //! 2. **Status strip** above the chart (Q5 = β) — three-tile cumulative
 //!    window-volume card (`compute_window_volume`) + an open-position
-//!    mirror filtered to the active symbol (R7.3).
+//!    mirror filtered to the active symbol (R7.3), drawn "—" while a
+//!    run's result is on screen (`position_tile`, bug-log `#352`).
 //! 3. Chart canvas at `Length::Fill` (R8.1 — chart keeps prominence).
 //! 4. **Volume histogram** below the chart at fixed 80-px height
 //!    (R7.2, Q5).
@@ -19,8 +20,10 @@
 //! Compose-time derivation: `VolumeBin`s are built from the markers the
 //! Lab draws (`Cockpit::chart_markers_on_screen`, bug-log `#275`, filtered
 //! to the chart's coin) aggregated per `Bar.close_ts`; the cumulative tile
-//! numbers come from the same slice; the open-position mirror filters
-//! `model.positions` to the active symbol.
+//! numbers come from the same slice; the open-position mirror reads
+//! `position_tile`: the paper loop's `model.positions` filtered to the
+//! active symbol, only while no run's result is on screen (bug-log `#352`,
+//! ADR-0055 D10.13).
 //!
 //! **Zero string literals** — copy via `crate::strings`.
 //! **Zero hex colours** — tokens via `crate::theme`.
@@ -36,7 +39,7 @@ use crate::state::{Cockpit, Message, PanelState};
 use crate::strings::{
     CHART_POSITION_MIRROR_LABEL, CHART_POSITION_MIRROR_NONE, CHART_VOLUME_HISTOGRAM_LABEL,
     CHART_VOLUME_TILE_BUYS_LABEL, CHART_VOLUME_TILE_NET_LABEL, CHART_VOLUME_TILE_SELLS_LABEL,
-    CHART_VOLUME_TILE_TRADES_SUFFIX, LAB_POSITION_CURVE_LABEL,
+    CHART_VOLUME_TILE_TRADES_SUFFIX, KPI_DASH_PLACEHOLDER, LAB_POSITION_CURVE_LABEL,
 };
 use crate::theme::{ThemeMode, color, color_for_delta, radius, space, text};
 use crate::widgets::num::{fmt_pct, fmt_price, fmt_qty, fmt_usdt_signed};
@@ -616,9 +619,9 @@ pub fn view(model: &Cockpit, mode: ThemeMode) -> crate::Element<'_> {
     // bug-log #351 (ADR-0055 D10.12): the live strategy's signals are drawn only while no
     // run's result is on screen; a run carries none of its own.
     let active_signals = model.chart_signals_on_screen().to_vec();
-    let active_position = active
-        .as_ref()
-        .and_then(|(_, sym)| position_for_symbol(model, sym));
+    // bug-log #352 (ADR-0055 D10.13): the paper loop's open position is drawn only while no
+    // run's result is on screen; a run carries no position row of its own.
+    let active_position = position_tile(model, active.as_ref().map(|(_, sym)| sym));
     // Prefer the last run's bars, while its tuple is on screen (bug-log `#246`), so fill
     // triangle markers anchor correctly even when the live chart_buffer is empty
     // (e.g. Yahoo or synthetic-2023 runs whose timestamps don't overlap with
@@ -669,7 +672,7 @@ pub fn view(model: &Cockpit, mode: ThemeMode) -> crate::Element<'_> {
     let status_strip = Row::new()
         .spacing(space::M)
         .push(volume_tile(&totals, mode))
-        .push(position_mirror(active_position.as_ref(), mode))
+        .push(position_mirror(&active_position, mode))
         .width(Length::Fill);
 
     // Lab single-run KPI strip (lab-end-to-end-v2 Wave D-1.1 F8).
@@ -1150,6 +1153,35 @@ pub fn position_for_symbol(model: &Cockpit, symbol: &Symbol) -> Option<PositionV
     }
 }
 
+/// What the Lab's "Open position" tile draws (bug-log `#352`, ADR-0055 D10.13).
+#[derive(Debug, Clone)]
+pub enum PositionTile {
+    /// A run's result is on screen: `KPI_DASH_PLACEHOLDER`, the Lab's marked-absent em-dash.
+    /// A Lab run carries no position row of its own (its `RunReportMirror` holds a size
+    /// series, drawn as the position strip, but no entry price, mark or P&L), and the
+    /// paper loop's position is not the run's.
+    RunResult,
+    /// No run's result on screen: the paper loop's open position on the chart's coin
+    /// ([`position_for_symbol`]), or none (`CHART_POSITION_MIRROR_NONE`).
+    Paper(Option<PositionView>),
+}
+
+/// The Lab's "Open position" tile (bug-log `#352`, ADR-0055 D10.13), gated by the result on
+/// screen (`LabState::last_run_on_screen`) as the fills (D10.11) and the signals (D10.12) are:
+/// [`PositionTile::RunResult`] while there is one, whatever `model.positions` holds; with
+/// none, the paper loop's position on `coin`, the chart's ([`chart_pair`]). It writes
+/// nothing, so the paper loop's position is drawn again when the result goes (a tuple writer
+/// drops it) or while an SMA edit hides it (D10.10), and the Live screen keeps it. A first run
+/// in flight, failed, stopped or with no data has no result on screen; a re-run keeps the
+/// earlier one. [`view`] draws it.
+#[must_use]
+pub fn position_tile(model: &Cockpit, coin: Option<&Symbol>) -> PositionTile {
+    if model.lab_state.last_run_on_screen().is_some() {
+        return PositionTile::RunResult;
+    }
+    PositionTile::Paper(coin.and_then(|sym| position_for_symbol(model, sym)))
+}
+
 /// T2023 — aggregate the drawn markers into one `VolumeBin` per `Bar`. Each
 /// bin sums the fills whose `venue_ts` falls inside the bar's
 /// `[open_ts, close_ts]` window. Bars with zero fills become
@@ -1257,14 +1289,15 @@ fn number_card(
 /// T2024 — open-position mirror filtered to the active symbol. Renders one
 /// row with the same column shape as `widgets::positions` so the operator
 /// reads the same visual contract regardless of where the position
-/// appears.
-fn position_mirror<'a>(p: Option<&PositionView>, mode: ThemeMode) -> crate::Element<'a> {
+/// appears. Beside a run's result it draws `KPI_DASH_PLACEHOLDER`, the Lab's
+/// marked-absent em-dash ([`PositionTile::RunResult`], bug-log `#352`).
+fn position_mirror<'a>(tile: &PositionTile, mode: ThemeMode) -> crate::Element<'a> {
     let label = Text::new(CHART_POSITION_MIRROR_LABEL)
         .size(text::SMALL)
         .color(color::FG_3.current(mode));
 
-    let body: crate::Element<'a> = match p {
-        Some(pos) => {
+    let body: crate::Element<'a> = match tile {
+        PositionTile::Paper(Some(pos)) => {
             let pnl_color = color_for_delta(pos.pnl.amount());
             let pnl_pct_color = color_for_delta(pos.pnl_pct);
             Row::new()
@@ -1301,7 +1334,11 @@ fn position_mirror<'a>(p: Option<&PositionView>, mode: ThemeMode) -> crate::Elem
                 )
                 .into()
         }
-        None => Text::new(CHART_POSITION_MIRROR_NONE)
+        PositionTile::Paper(None) => Text::new(CHART_POSITION_MIRROR_NONE)
+            .size(text::BODY)
+            .color(color::FG_3.current(mode))
+            .into(),
+        PositionTile::RunResult => Text::new(KPI_DASH_PLACEHOLDER)
             .size(text::BODY)
             .color(color::FG_3.current(mode))
             .into(),

@@ -14,7 +14,10 @@
 //! the result goes, an SMA edit that hides the result included (L7 rewritten, L34-L36); since
 //! bug-log `#351` (ADR-0055 D10.12), a run's result is drawn with none of the live strategy's
 //! signals, a re-run in flight beside it included, and they are drawn while no result is on
-//! screen, a hidden one included (L37, L38).
+//! screen, a hidden one included (L37, L38); since bug-log `#352` (ADR-0055 D10.13), the
+//! "Open position" tile draws "—" beside a run's result whatever the paper loop holds, a
+//! re-run in flight included, and the paper loop's row while no result is on screen, a
+//! hidden one included (L39, L40).
 //!
 //! ## What this file drives
 //!
@@ -141,6 +144,10 @@
 //! | GW | `lab_no_markers()` + the 3 signals + Requested + Completed(Ok(S)) + `fast "10"` (the result hidden, still stored) | = GV (the 3 drawn while the run is hidden, on both trees) |
 //! | RI | `lab_no_markers()` + Requested + Completed(Ok(S)) + Requested (bug-log `#351`: a re-run in flight; `LabRunRequested` keeps S's result on screen) | S's result and fills with the in-flight Run row: GI's partner |
 //! | GI | `lab_no_markers()` + the 3 signals + Requested + Completed(Ok(S)) + Requested | = RI (HEAD: RI with the 3 ghosts) |
+//! | VA | `lab_no_markers()` + `PositionsRefreshed(vec![])` (the paper loop flat) + `pairs_mr_h1` + `v0.sma` (bug-log `#352`) | ZA with the none text: L39's detector against ZA |
+//! | V0 | `lab_no_markers()` + the paper loop flat + Requested + Completed(Ok(S0)) | = Z0 (HEAD: Z0 with the none text, not the paper BTCUSDT row) |
+//! | VI | `lab_no_markers()` + the paper loop flat + Requested + Completed(Ok(S)) + Requested (a re-run in flight) | = RI (HEAD: RI with the none text) |
+//! | VW | `lab_no_markers()` + the paper loop flat + Requested + Completed(Ok(S)) + `fast "10"` (the result hidden, still stored) | RW with the none text: L40's detector against RW, on both trees |
 //!
 //! ## The bands
 //!
@@ -178,6 +185,13 @@
 //!   labels (measured at x 191..241, rows 543..586, on EA and R), clear of the plot (its line
 //!   starts at x 252) and of the time labels (from row 595). They depend on the bars alone: R
 //!   (S's other-seed bars) differs from EA there, RN (no bars, so the buffer's) does not.
+//! - TILE: rows `[257, 321)`, x `[758, W)`: the "Open position" tile's box beside the
+//!   Buys/Sells card (bug-log `#352`; measured on ZA's E1 PNG: border rows 257-259 and
+//!   319-321, columns 758-759 and 1583). Inside it, x `[762, 1580)`: TILE_LABEL rows
+//!   `[260, 288)`, where "Open position" inks rows 272..283, and TILE_BODY rows `[288, 312)`,
+//!   where the row, the none text or "—" inks rows 294..306 from column 770. In the two-run
+//!   frames (AB, AO, P2, RF, RR, WW, ZZ) the strip sits 2 rows lower (272..283 → 274..285,
+//!   294..306 → 296..308), still inside both bands; L39 and L40 read V, Z and R frames only.
 //!
 //! `DOWN_500` and `ACCENT` are the Dark tokens within ±24 per channel (`lab_stop_render.rs`'s
 //! classifier); the rightmost-`ACCENT` column uses ±10 (`lab_buy_sell_overlay_render.rs`).
@@ -243,6 +257,9 @@
 //! | CHART (the ETHUSDT layout's band) / HISTOGRAM differing px, GE vs ZA (HEAD's src and the fix alike: the 3 ghosts, no result; E1, S1 re-reads) | 132 / 0 | [`GHOST_IDLE_FLOOR`] |
 //! | CHART differing px, GV vs WE (HEAD's src and the fix alike: the 3 ghosts under 10/50, no run; E1, S1 re-reads) | 132 | [`GHOST_HIDDEN_FLOOR`] |
 //! | CHART differing px, GW vs RW: HEAD's src (E1) / the fix (S1) | = GV vs WE on both (GW = GV, RW = WE) | L38's detector, [`GHOST_HIDDEN_FLOOR`] |
+//! | TILE differing px, ZA vs VA (2026-12-18, bug-log `#352`; HEAD's src (E1) and the fix (S1) alike: the paper loop's BTCUSDT row against the none text, no result on screen) | 2483 (all in TILE_BODY) | [`TILE_PAPER_FLOOR`] 1241 |
+//! | TILE_BODY foreground px: VA (the none text), ZA (the paper row), E1 and S1 alike; V0, VI, Z0, RI on the fix ("—") | 570, 1241; 24 | [`TILE_DASH_CEILING`] 285, a ceiling: "—" must ink 1..=285 |
+//! | TILE_LABEL foreground px, every V, Z and R frame, E1 and S1 alike ("Open position") | 227 | [`TILE_LABEL_FLOOR`] 113 |
 //!
 //! CHIPS is rows `[44, 88)` (the pair chips, rows 50..81) and BELOW_RUN rows `[252, 876)`, both
 //! from the sidebar to `W` (bug-log `#278`). Every frame other than OC, LS, RC, SS and MC is
@@ -327,6 +344,8 @@
 //! | L36 `an_sma_edit_that_hides_a_run_draws_the_ledgers_fills` | bug-log `#338` with D10.10: BODY(SW) = BODY(SE), 0 px; the detector BELOW_RUN and HISTOGRAM differing px(SW, RW) ≥ [`SMA_HIDDEN_FILLS_FLOOR`] / [`SMA_HIDDEN_HIST_FLOOR`]; SW's slots hold the seed's 4 and the run's 2, RW's none and the run's 2; both on 10/50 |
 //! | L37 `a_runs_result_draws_none_of_the_ledgers_signals` | bug-log `#351` (ADR-0055 D10.12): BODY(GZ) = BODY(RZ), BODY(GL) = BODY(RZ), BODY(G0) = BODY(Z0), BODY(GI) = BODY(RI), 0 px (the ledger's 3 signals before the run, after it, beside a run with no fills, beside a re-run in flight); the detector CHART differing px(GE, ZA) ≥ [`GHOST_IDLE_FLOOR`]; each signal frame's slot holds the 3; HARNESS: the 3 lie inside S's bars and the buffer's |
 //! | L38 `a_hidden_runs_result_draws_the_ledgers_signals` | bug-log `#351` with D10.10: BODY(GW) = BODY(GV), 0 px; the detector CHART differing px(GW, RW) ≥ [`GHOST_HIDDEN_FLOOR`]; GW's and GV's slots hold the 3; both on 10/50 |
+//! | L39 `a_runs_result_draws_no_paper_position` | bug-log `#352` (ADR-0055 D10.13): BODY(V0) = BODY(Z0) and BODY(VI) = BODY(RI), 0 px (the paper loop flat or holding its BTCUSDT row, beside S0's result and beside a re-run in flight); the detector TILE differing px(ZA, VA) ≥ [`TILE_PAPER_FLOOR`]; the dash clauses, V0's and VI's TILE_BODY foreground in 1..=[`TILE_DASH_CEILING`]; the label clauses, TILE differing px(V0, VA) = TILE_BODY differing px(V0, VA) and the same for VI (the tile keeps VA's label and box); each frame's paper-loop slot as built; HARNESS: ZA and VA differ in TILE alone, VA's none text and ZA's paper row each ink more than the ceiling, VA's label more than [`TILE_LABEL_FLOOR`] |
+//! | L40 `a_hidden_runs_result_draws_the_paper_position` | bug-log `#352` with D10.10: the detector TILE differing px(RW, VW) ≥ [`TILE_PAPER_FLOOR`]; RW's slot holds the three legs, VW's none; both on 10/50; HARNESS: RW and VW differ in TILE alone |
 //! | `measure` (`#[ignore]`) | prints what the bands and floors were read from, and writes the PNGs |
 //!
 //! **Pairs (`#161`).** R/MS and R/MP differ in one message and expect populated against
@@ -567,6 +586,37 @@ const GHOST_IDLE_FLOOR: u64 = 66;
 /// move: GW = GV and RW = WE, so GW vs RW is GV vs WE, 132 measured on HEAD's src
 /// (E1), halved (L35's convention, as above).
 const GHOST_HIDDEN_FLOOR: u64 = 66;
+/// The "Open position" tile (bug-log `#352`): rows `[TILE_TOP, TILE_BOTTOM)` from column
+/// `TILE_X0` to `W`, the tile's box beside the Buys/Sells card on every layout (module doc).
+const TILE_TOP: u32 = 257;
+const TILE_BOTTOM: u32 = 321;
+const TILE_X0: u32 = 758;
+/// L39, L40 (bug-log `#352`): TILE differs by at least this many px between a frame whose
+/// tile draws the paper loop's BTCUSDT row and its twin with the paper loop flat (the none
+/// text). Derived from frames the fix does not move (ZA and VA hold no result on screen):
+/// 2483 measured on HEAD's src (E1), halved (L35's convention).
+const TILE_PAPER_FLOOR: u64 = 1241;
+/// The tile's body line (bug-log `#352`): rows 288..312 between the label (its ink rows
+/// 272..283) and the bottom border (rows 319..321), columns 762..1580 inside the side borders
+/// (758..759, 1583); the body text inks rows 294..306 from column 770 (module doc).
+const TILE_BODY_TOP: u32 = 288;
+const TILE_BODY_BOTTOM: u32 = 312;
+const TILE_BODY_X0: u32 = 762;
+const TILE_BODY_X1: u32 = 1580;
+/// L39 (bug-log `#352`): a CEILING, not a floor: the most foreground px (luma > 70) the
+/// tile's body line may hold beside a run's result (the fix's "—" inks 24). VA's body line
+/// (the none text) inks 570 and ZA's (the paper row) 1241, on HEAD's src (E1) and the fix
+/// (S1) alike: neither holds a result, so the fix moves neither. 570 halved (L35's
+/// convention); L39's HARNESS checks that both stay above it.
+const TILE_DASH_CEILING: u64 = 285;
+/// The tile's label line (bug-log `#352`): rows 260..288, below the top border and above
+/// TILE_BODY, columns as TILE_BODY's; "Open position" inks rows 272..283 (module doc).
+const TILE_LABEL_TOP: u32 = 260;
+const TILE_LABEL_BOTTOM: u32 = 288;
+/// L39 (bug-log `#352`): VA's label inks more than this many foreground px, so L39's label
+/// clauses compare a drawn label. 227 measured in every V, Z and R frame on HEAD's src (E1)
+/// and the fix (S1), halved (L35's convention).
+const TILE_LABEL_FLOOR: u64 = 113;
 
 /// A frame (module doc).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -655,6 +705,10 @@ enum Frame {
     Gw,
     Ri,
     Gi,
+    Va,
+    V0,
+    Vi,
+    Vw,
 }
 
 impl Frame {
@@ -708,11 +762,14 @@ impl Frame {
             | Frame::Ge
             | Frame::G0
             | Frame::Gv
-            | Frame::Gw => ETH_LAYOUT,
+            | Frame::Gw
+            | Frame::Va
+            | Frame::V0
+            | Frame::Vw => ETH_LAYOUT,
             _ => BTC_LAYOUT,
         }
     }
-    const ALL: [Frame; 84] = [
+    const ALL: [Frame; 88] = [
         Frame::Ea,
         Frame::R,
         Frame::Rd,
@@ -797,6 +854,10 @@ impl Frame {
         Frame::Gw,
         Frame::Ri,
         Frame::Gi,
+        Frame::Va,
+        Frame::V0,
+        Frame::Vi,
+        Frame::Vw,
     ];
     fn name(self) -> &'static str {
         match self {
@@ -884,6 +945,10 @@ impl Frame {
             Frame::Gw => "gw",
             Frame::Ri => "ri",
             Frame::Gi => "gi",
+            Frame::Va => "va",
+            Frame::V0 => "v0",
+            Frame::Vi => "vi",
+            Frame::Vw => "vw",
         }
     }
     /// The [`COLD_REPORTS`] a cold frame's root holds (bug-log `#276`); empty for every other
@@ -1268,6 +1333,10 @@ fn build_in(frame: Frame, roots: Vec<PathBuf>) -> Cockpit {
         Frame::Gw => vec![ghosts(), req(), done(s(2)), fast("10")],
         Frame::Ri => vec![req(), done(s(2)), req()],
         Frame::Gi => vec![ghosts(), req(), done(s(2)), req()],
+        Frame::Va => vec![paper_flat(), to_pairs_mr(), to_sma()],
+        Frame::V0 => vec![paper_flat(), req(), done(s(0))],
+        Frame::Vi => vec![paper_flat(), req(), done(s(2)), req()],
+        Frame::Vw => vec![paper_flat(), req(), done(s(2)), fast("10")],
     };
     let mut c = match frame {
         Frame::En | Frame::Nr | Frame::Sn | Frame::Snb => lab_without_pair(),
@@ -1315,7 +1384,11 @@ fn build_in(frame: Frame, roots: Vec<PathBuf>) -> Cockpit {
         | Frame::Gv
         | Frame::Gw
         | Frame::Ri
-        | Frame::Gi => lab_no_markers(),
+        | Frame::Gi
+        | Frame::Va
+        | Frame::V0
+        | Frame::Vi
+        | Frame::Vw => lab_no_markers(),
         _ => lab(),
     };
     c.lab_report_roots = roots;
@@ -1437,6 +1510,27 @@ const PRICE_AXIS: Band = Band {
     bottom: PRICE_AXIS_BOTTOM,
     x0: SIDEBAR_X,
     x1: PRICE_AXIS_X1,
+};
+/// The "Open position" tile (bug-log `#352`; module doc).
+const TILE: Band = Band {
+    top: TILE_TOP,
+    bottom: TILE_BOTTOM,
+    x0: TILE_X0,
+    x1: W,
+};
+/// The tile's body line (bug-log `#352`; module doc).
+const TILE_BODY: Band = Band {
+    top: TILE_BODY_TOP,
+    bottom: TILE_BODY_BOTTOM,
+    x0: TILE_BODY_X0,
+    x1: TILE_BODY_X1,
+};
+/// The tile's label line (bug-log `#352`; module doc).
+const TILE_LABEL: Band = Band {
+    top: TILE_LABEL_TOP,
+    bottom: TILE_LABEL_BOTTOM,
+    x0: TILE_BODY_X0,
+    x1: TILE_BODY_X1,
 };
 
 /// The bands that move with the pair (module doc).
@@ -2687,6 +2781,183 @@ fn a_hidden_runs_result_draws_the_ledgers_signals() {
     );
 }
 
+// ── bug-log #352: the Lab's "Open position" tile and a run's result (ADR-0055 D10.13) ──
+
+/// The paper loop going flat (bug-log `#352`): `PositionsRefreshed` with no rows, so the slot is
+/// `Empty` and no coin has a row (the base cockpit holds the three `fake_v15a_three_long_legs`).
+fn paper_flat() -> Message {
+    Message::PositionsRefreshed(Vec::new())
+}
+
+/// The frame's paper-loop rows: `Some(n)` for a `Ready` slot, else `None` (bug-log `#352`).
+fn positions_rows(frame: Frame) -> Option<usize> {
+    match &build(frame).positions {
+        PanelState::Ready(v) => Some(v.len()),
+        _ => None,
+    }
+}
+
+/// One clause per frame: its paper-loop slot holds `want` rows (`None`: not `Ready`).
+fn positions_clauses(frames: &[(Frame, Option<usize>)]) -> Vec<(bool, String)> {
+    frames
+        .iter()
+        .map(|&(f, want)| {
+            let got = positions_rows(f);
+            (
+                got == want,
+                format!(
+                    "{}'s paper-loop slot: {got:?} rows, want {want:?}",
+                    f.name()
+                ),
+            )
+        })
+        .collect()
+}
+
+/// L39 — bug-log `#352` (ADR-0055 D10.13), the entry's AD-10 pin: beside a run's result the
+/// "Open position" tile draws "—", whatever the paper loop holds. V0 (the paper loop flat, then
+/// S0's run) and VI (flat, then S's run and a re-run in flight, which keeps S's result on
+/// screen) draw as Z0 and RI, the same frames with the base cockpit's paper BTCUSDT row, 0 px;
+/// under HEAD's src Z0 and RI drew that row and V0 and VI "No open position on this symbol.".
+/// The detector and the `#161` partner in the result: ZA (no run, the paper row) differs from
+/// VA (ZA's messages, the paper loop flat) in TILE by at least [`TILE_PAPER_FLOOR`], so the tile
+/// still draws the paper loop with no result on screen. The dash clauses, two-sided: V0's and
+/// VI's tile body line (TILE_BODY) holds some ink and at most [`TILE_DASH_CEILING`] px of it, a
+/// ceiling under both the none text's ink in VA and the paper row's in ZA, so it is neither
+/// empty nor the none text nor the paper row (the fix's "—" inks 24 px; under HEAD's src both
+/// drew the none text, 570). The label clauses: V0 and VI differ from VA in TILE exactly where
+/// they differ in TILE_BODY, so beside a run's result the tile keeps VA's "Open position"
+/// label and box. Each frame's paper-loop slot is as built: the gate writes nothing. HARNESS:
+/// V0, Z0, VI and RI hold their run on screen, VI and RI in flight; VA and ZA hold none; ZA
+/// and VA differ in TILE alone (their BODY count is their TILE count); VA's none text and ZA's
+/// paper row each ink more than the ceiling; and VA's label inks more than
+/// [`TILE_LABEL_FLOOR`], so the label clauses compare a drawn label.
+#[test]
+fn a_runs_result_draws_no_paper_position() {
+    harness();
+    assert!(
+        [Frame::V0, Frame::Z0, Frame::Vi, Frame::Ri]
+            .iter()
+            .all(|&f| build(f).lab_state.last_run_on_screen().is_some())
+            && [Frame::Vi, Frame::Ri]
+                .iter()
+                .all(|&f| build(f).lab_run_inflight)
+            && [Frame::Va, Frame::Za]
+                .iter()
+                .all(|&f| build(f).lab_state.last_run_on_screen().is_none()),
+        "HARNESS: V0, Z0, VI and RI hold their run on screen, VI and RI in flight, VA and ZA none"
+    );
+    let (v0, z0, vi, ri, va, za) = (
+        render(Frame::V0),
+        render(Frame::Z0),
+        render(Frame::Vi),
+        render(Frame::Ri),
+        render(Frame::Va),
+        render(Frame::Za),
+    );
+    let (paper, body, none, paper_ink, label) = (
+        differing(&za, &va, TILE),
+        differing(&za, &va, BODY),
+        foreground(&va, TILE_BODY),
+        foreground(&za, TILE_BODY),
+        foreground(&va, TILE_LABEL),
+    );
+    assert!(
+        body == paper
+            && none > TILE_DASH_CEILING
+            && paper_ink > TILE_DASH_CEILING
+            && label > TILE_LABEL_FLOOR,
+        "HARNESS: ZA and VA differ in TILE alone (BODY {body} px, TILE {paper} px); VA's none \
+         text inks {none} px and ZA's paper row {paper_ink}, each more than \
+         {TILE_DASH_CEILING}; VA's label inks {label} px, more than {TILE_LABEL_FLOOR}"
+    );
+    let legs = Some(ui::fixtures::fake_v15a_three_long_legs().len());
+    let mut clauses = vec![
+        body_equal_clause(("V0", &v0), ("Z0", &z0), ETH_LAYOUT),
+        body_equal_clause(("VI", &vi), ("RI", &ri), BTC_LAYOUT),
+        (
+            paper >= TILE_PAPER_FLOOR,
+            format!(
+                "TILE differing px(ZA, VA) = {paper} >= {TILE_PAPER_FLOOR} (the paper loop's \
+                 BTCUSDT row against the none text, no result on screen)"
+            ),
+        ),
+    ];
+    for (name, rgba) in [("V0", &v0), ("VI", &vi)] {
+        let ink = foreground(rgba, TILE_BODY);
+        clauses.push((
+            ink > 0 && ink <= TILE_DASH_CEILING,
+            format!(
+                "{name}'s TILE_BODY foreground = {ink}, want 1..={TILE_DASH_CEILING} (\"—\", neither \
+                 empty nor the none text nor the paper row)"
+            ),
+        ));
+        let (tile, body_line) = (differing(rgba, &va, TILE), differing(rgba, &va, TILE_BODY));
+        clauses.push((
+            tile == body_line,
+            format!(
+                "TILE differing px({name}, VA) = {tile}, want TILE_BODY's {body_line} (the tile \
+                 keeps VA's \"Open position\" label and box beside a run's result)"
+            ),
+        ));
+    }
+    clauses.extend(positions_clauses(&[
+        (Frame::Za, legs),
+        (Frame::Z0, legs),
+        (Frame::Ri, legs),
+        (Frame::Va, None),
+        (Frame::V0, None),
+        (Frame::Vi, None),
+    ]));
+    assert_clauses(
+        "L39 (bug-log #352): a run's result must draw no paper position",
+        &clauses,
+    );
+}
+
+/// L40 — bug-log `#352` (ADR-0055 D10.13 with D10.10): with no result on screen the tile draws
+/// the paper loop's row, a stored result hidden by an SMA edit included. The detector and the
+/// `#161` partner in the paper dimension: RW (the base cockpit's paper BTCUSDT row, S's run, then
+/// `fast "10"`; = WE, L27) differs from VW (the same with the paper loop flat first) in TILE by
+/// at least [`TILE_PAPER_FLOOR`]. Green on the tree before the fix, which drew the slot whatever
+/// was on screen: it pins a gate keyed on the stored result, not the one on screen (probe
+/// T352-P2), and a fix that clears the slot (T352-P4). HARNESS: RW and VW hold the run stored,
+/// not on screen, and differ in TILE alone.
+#[test]
+fn a_hidden_runs_result_draws_the_paper_position() {
+    harness();
+    assert!(
+        [Frame::Rw, Frame::Vw].iter().all(|&f| {
+            let c = build(f);
+            c.lab_state.last_run_on_screen().is_none() && c.lab_state.last_run_report.is_some()
+        }),
+        "HARNESS: RW and VW hold their run stored, not on screen"
+    );
+    let (rw, vw) = (render(Frame::Rw), render(Frame::Vw));
+    let (paper, body) = (differing(&rw, &vw, TILE), differing(&rw, &vw, BODY));
+    assert_eq!(
+        body, paper,
+        "HARNESS: RW and VW differ in TILE alone (BODY {body} px, TILE {paper} px)"
+    );
+    let legs = Some(ui::fixtures::fake_v15a_three_long_legs().len());
+    let mut clauses = vec![(
+        paper >= TILE_PAPER_FLOOR,
+        format!(
+            "TILE differing px(RW, VW) = {paper} >= {TILE_PAPER_FLOOR} (the paper loop's BTCUSDT \
+             row while an SMA edit hides the run)"
+        ),
+    )];
+    clauses.extend(positions_clauses(&[(Frame::Rw, legs), (Frame::Vw, None)]));
+    clauses.extend(windows_clauses(&[
+        (Frame::Rw, Some((10, 50))),
+        (Frame::Vw, Some((10, 50))),
+    ]));
+    assert_clauses(
+        "L40 (bug-log #352): a hidden run's result must draw the paper position",
+        &clauses,
+    );
+}
+
 // ── bug-log #276: a Lab run's SMA windows are part of its tuple (ADR-0055 D10.10) ──
 
 /// The SMA fast field's keystroke (bug-log `#276`).
@@ -3313,6 +3584,12 @@ fn measure() {
         (Frame::Gz, Frame::Gl),
         (Frame::Gi, Frame::Ri),
         (Frame::Ri, Frame::Rz),
+        (Frame::Za, Frame::Va),
+        (Frame::V0, Frame::Z0),
+        (Frame::Vi, Frame::Ri),
+        (Frame::V0, Frame::Va),
+        (Frame::Rw, Frame::Vw),
+        (Frame::Z0, Frame::Za),
         (Frame::Ms, Frame::Es),
         (Frame::Mp, Frame::Ep),
         (Frame::B, Frame::R),
@@ -3385,7 +3662,7 @@ fn measure() {
         let layout = b.layout();
         eprintln!(
             "{} vs {}: BODY {} (RUN {}, KPI {}, CHART {}, POSITION {}, PRICE_AXIS {}, CHIPS {}, \
-             BELOW_RUN {}, HISTOGRAM {}); toolbar rows {}",
+             BELOW_RUN {}, HISTOGRAM {}, TILE {}); toolbar rows {}",
             a.name(),
             b.name(),
             differing(x, y, BODY),
@@ -3397,6 +3674,7 @@ fn measure() {
             differing(x, y, CHIPS),
             differing(x, y, BELOW_RUN),
             differing(x, y, HISTOGRAM),
+            differing(x, y, TILE),
             differing(x, y, toolbar),
         );
     }

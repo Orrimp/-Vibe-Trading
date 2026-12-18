@@ -198,7 +198,12 @@ TEMPORARY diagnostic build — revert before shipping.
   while no run's result is on screen (`Cockpit::chart_signals_on_screen`), so a frame with a
   result on screen draws no ghost triangles whatever the slot holds. To test the layer,
   compare a frame with the ledger's signals against the same frame without them (GE against
-  ZA with no result on screen, GZ against RZ beside one).
+  ZA with no result on screen, GZ against RZ beside one). Since bug-log `#352` (D10.13) the
+  status strip's open-position tile follows it too: beside a run's result it draws "—" under
+  its "Open position" label (`screens::lab::position_tile`), whatever the paper loop holds.
+  To test the tile, compare a frame holding the paper loop's row against the same frame with
+  the paper loop flat: ZA against VA with no result on screen, which differ, and Z0 against
+  V0 beside one, which are equal.
 - A Lab run's result, outcome and fills are drawn only under the SMA windows it ran
   (bug-log `#276`, ADR-0055 D10.10), so a frame that types another window after a run draws
   none of them, and one that types the window in force (`20`) draws them all

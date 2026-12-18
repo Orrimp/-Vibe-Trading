@@ -407,8 +407,8 @@ DECLARED: dict[str, dict] = {
     },
     # ── bug-log #246 (a Lab run's result is keyed to its requested tuple; ADR-0055 D10); #274 (D10.8) ──
     "lab_run_mirror_keying": {
-        "macos": 69,
-        "windows": 69,
+        "macos": 74,
+        "windows": 74,
         "why": "M1-M11 + W1, W2: the production `ui::lab::run_mirror::LabRunMirror` in the "
                "binary's order on a `Cockpit`; a run is keyed to the tuple it was requested "
                "for and drawn only under it, for each of strategy, pair, range and source "
@@ -448,11 +448,16 @@ DECLARED: dict[str, dict] = {
                "when the result goes or an SMA edit hides it, follow the result on "
                "screen rather than a run's flight or outcome, a hovered signal is "
                "read from what "
-               "the Lab draws, and the view reads them only through the gate (63 -> 69). "
+               "the Lab draws, and the view reads them only through the gate (63 -> 69); "
+               "V1-V4, W12 (bug-log #352): the paper loop's open position is drawn in "
+               "the Lab's tile only while no run's result is on screen, whatever its "
+               "slot holds, comes back when the result goes or an SMA edit hides it, "
+               "follows the result on screen rather than a run's flight or outcome, "
+               "and the view reads it only through the gate (69 -> 74). "
                "No cfg on any item, so both legs list the same.",
     },
     "lab_run_mirror_render": {
-        "macos": 39,
+        "macos": 41,
         "windows": 0,
         "why": "L1-L7, the AD-10 pixel proof that a run completed under its own tuple draws "
                "its KPI strip, curve, Re-run and fills, and that the same run after a mid-run "
@@ -481,7 +486,10 @@ DECLARED: dict[str, dict] = {
                "drawn (34 -> 37); L37, L38 (bug-log #351): a run's result draws none of "
                "the ledger's signals (before or after it, with fills or none, a re-run "
                "in flight beside it included), and a run "
-               "an SMA edit hides draws them (37 -> 39); "
+               "an SMA edit hides draws them (37 -> 39); L39, L40 (bug-log #352): a "
+               "run's result draws \"—\" under the open-position tile's label whatever the paper "
+               "loop holds (a re-run in flight beside it included), and a run an SMA "
+               "edit hides draws the paper loop's row (39 -> 41); "
                "+ the `#[ignore]` `measure`, which `--list` includes. "
                "`#![cfg(target_os = \"macos\")]` (ADR-0057 D2), so Windows lists 0 by design.",
     },

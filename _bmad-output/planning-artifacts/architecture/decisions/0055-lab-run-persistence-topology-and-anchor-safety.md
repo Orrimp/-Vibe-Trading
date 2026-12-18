@@ -5,7 +5,7 @@ status: accepted
 date: 2026-06-12
 supersedes: none
 superseded-by: none
-updated: 2026-12-17
+updated: 2026-12-18
 ---
 
 # ADR-0055: Lab run persistence topology & anchor-safety
@@ -1201,7 +1201,82 @@ journals no intents.
 The probes and their measured red sets are in bug-log `#351`. D1-D9 and D10.1-D10.11 are
 unchanged. Anchor-neutral, 119/119; no report, engine or session-schema change.
 
+## Amendment 2026-12-18 (bug-log `#352`: the paper loop's open position is not drawn beside a Lab run's result)
+
+**What it found.** D10.11 gated the fills and D10.12 the signals, and left the status strip's
+"Open position" tile ungated. `screens::lab::view` drew `position_for_symbol(model, coin)`, the
+paper loop's `Ready` `positions` row on the chart's coin, whatever was on screen. So beside a
+run's KPIs, curve and own fills, and beside the Buys/Sells card that counts only the run's
+(D10.11), the Lab drew the paper loop's size, cost, mark and P&L as if the run held them
+(`#352`). A run carries no position row: `RunReportMirror` holds a signed size series
+(`position_curve`) and no entry price, mark or P&L, and `RunReport` and `BacktestKpis` hold none.
+
+**D10.13** *(bug-log `#352`)* While a run's result is on screen, the Lab's open-position tile
+draws "—".
+
+- `screens::lab::position_tile(model, coin)`: `PositionTile::RunResult` while
+  `LabState::last_run_on_screen()` returns a result; otherwise `PositionTile::Paper`, the paper
+  loop's row on the chart's coin, or none. The Lab view reads the slot only through it, and the
+  tile draws `RunResult` as `KPI_DASH_PLACEHOLDER` ("—", the Lab's marked-absent glyph) under its
+  "Open position" label. It writes nothing: `PositionsRefreshed` and `PositionsError` stay the
+  only message arms that write the slot (its other writers are the constructors,
+  `Cockpit::default`'s `Loading` and `Cockpit::ready`'s rows, and the gallery routes' seeds),
+  and the Live screen's positions table reads the slot as before. So the
+  paper row is drawn again when the result goes (D10.3's tuple writers) or while an SMA edit
+  hides it (D10.10), as the ledger's fills (D10.11) and signals (D10.12) are.
+- Why "—" and not "No open position on this symbol.": that text is a claim, and a run can end
+  holding (the engine marks its final equity with the open position), so beside a result it
+  could be false. "—" says the tile has no value for what is on screen.
+- Why not the run's own ending position: its size is already drawn (the position-size strip,
+  `position_curve`), and a cost, mark and P&L would be a second position accounting in the UI, a
+  feature, not a fix, and out of scope (AD-11: the do-not-build register and the
+  feature-complete close-out). It is not an anchor question: an in-memory `RunReport` field is
+  anchor-additive (`position_curve_raw` is one), and AD-1 binds only the bake-off. D10.13 leaves
+  the door open: a run's own position, if one day carried, would be drawn here beside its own
+  result, as D10.11 draws a run's fills.
+- Why not the paper position labelled as such: D10.11's rule is that nothing from another
+  source is drawn beside a run's result, and a label beside a result invites the same
+  misreading. With no result on screen the tile still draws the paper row under the plain
+  "Open position" label. That is `#350`, which the `#352` fix's bug-log note widens to the tile;
+  it stays open.
+- The gate follows the result on screen, not a run's flight or outcome (D10.12's rule). A first
+  run in flight, or one that fails, finds no data or is stopped, has no result on screen and
+  draws the paper row. A re-run keeps the earlier result on screen (`LabRunRequested` keeps
+  `last_run_report`), so a re-run in flight, and one that fails, finds no data or is stopped,
+  draws "—".
+- Pure view: no message, slot or binary changes, and the session file is unchanged.
+
+**Enforced by.**
+
+- `cargo test -p ui --test lab_run_mirror_keying` (both legs): V1 (a run's result draws "—",
+  the paper rows refreshed before or after it, beside a run with fills or none, and the slot
+  keeps them), V2 (the paper row comes back with every tuple writer that drops the result: the
+  strategy, range, source, Open in Lab, Inspect and Compare-press writers, the pair chip, which
+  draws the new coin's row, and a Custom-range commit), V3 (and while an SMA edit hides the
+  result, until its windows come back), V4 (the tile follows the result on screen, not a run's
+  flight or outcome), W12 (the view reads the slot only through `position_tile`), W2 (eight
+  readers of `last_run_on_screen()`).
+- `cargo test -p ui --test lab_run_mirror_render` (macOS, AD-10): L39 (V0 = Z0 and VI = RI, a
+  re-run in flight; the detector ZA vs VA in the tile; V0's and VI's tile body line inks the
+  dash, neither nothing nor the none text nor the paper row; beside a result the tile keeps
+  its "Open position" label and box, V0 and VI differing from VA in the tile only where they
+  differ in its body line), L40 (a hidden run draws the paper row: RW vs VW in the tile). Its
+  floors and its ceiling are halves of measures this change does not move (ZA vs VA in the
+  tile, VA's label, VA's none text), measured on the tree before it, as L35's floors are.
+
+The probes and their measured red sets are in bug-log `#352`. D1-D9 and D10.1-D10.12 are
+unchanged. Anchor-neutral, 119/119; no report, engine or session-schema change.
+
 ## Changelog
+
+- 2026-12-18 (orchestrator, bug-log `#352` fix): **D10.13, the paper loop's open position is not
+  drawn beside a Lab run's result.** `screens::lab::position_tile` returns `RunResult` while a
+  run's result is on screen (a re-run in flight included), which the tile draws as "—", and the
+  paper loop's row on the chart's coin otherwise. The Lab view reads the slot only through it,
+  and it writes nothing, so the paper row comes back when the result goes or an SMA edit hides
+  it, and the Live screen keeps its positions. Pinned by `lab_run_mirror_keying.rs` V1-V4, W12
+  (69 → 74) and `lab_run_mirror_render.rs` L39, L40 (39 → 41). No ADR added. Anchor-neutral,
+  119/119.
 
 - 2026-12-17 (orchestrator, bug-log `#351` fix): **D10.12, the live strategy's signals are not drawn
   beside a Lab run's result.** `Cockpit::chart_signals_on_screen` draws none while a run's result
