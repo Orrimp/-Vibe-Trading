@@ -19176,6 +19176,8 @@ Pin: an AD-10 pair (the ledger's fills with and without the label's text band) a
 
 *(2026-12-17, bug-log `#351`: widened to the ghost layer. Since ADR-0055 D10.12 the live strategy's signals (`chart_signals`, the paper loop's intents over the hour before the last chip click, `cockpit_live.rs:1922-1937`) are drawn only while no run's result is on screen, through `Cockpit::chart_signals_on_screen`, and there they are drawn unlabelled, as the ledger's fills are: 60 %-alpha ghost triangles under whatever strategy the Lab has selected, after a first run that fails, finds no data or is stopped, after a tuple writer drops a result, and while an SMA edit hides one (MEASURED at the event layer by keying G2, G3 and G5, G5's stopped first run included, and at the pixel layer by render L38). The cold path is included (REASONED, as R3 above): with no result on screen, `route_equity_overlay` (`lab/equity_loader.rs:1483-1487`, D9) draws a saved Lab report's curve under blank KPIs, and the ghosts go over it, where they can read as the saved run's intents. This entry's fix (a label naming the paper loop and its as-of time, or drawing a layer only where it is the subject) now covers both layers. It stays open.)*
 
+*(2026-12-18, bug-log `#352`: widened to the open-position tile. Since ADR-0055 D10.13 the Lab's "Open position" tile draws the paper loop's row for the chart's coin (size, cost, mark and unrealized P&L) only while no run's result is on screen, through `screens::lab::position_tile`, and there it is drawn under the plain "Open position" label, as the fills and the ghosts are: with no run, after a first run that fails, finds no data or is stopped, after a tuple writer drops a result, and while an SMA edit hides one (MEASURED at the event layer by keying V1-V4, the stopped first run included, and at the pixel layer by render L39's ZA against VA and L40's RW against VW). The cold path is included (MEASURED, frames CR and CD: a saved report's curve, no result on screen, and the tile's body line inks the paper row, 1241 px under the render file's foreground rule, on HEAD's src and on the fix alike). This entry's fix (a label naming the paper loop, or drawing a layer only where it is the subject) now covers three layers. It stays open.)*
+
 ### `#351` — the Lab chart's ghost-signal layer has no result gate: the live strategy's signals (`chart_signals`) are drawn beside any run's result whose bars cover the last hour, as if they were the run's intents
 
 **Status**: **`fixed` 2026-12-17 — `195d5c599179`** (the Lab draws the live strategy's signals only while no run's result is on screen. `Cockpit::chart_signals_on_screen` returns none while `LabState::last_run_on_screen` returns a result, and the `Ready` `chart_signals` slot otherwise. A re-run keeps the earlier result on screen, so a re-run in flight, or one that fails, finds no data or is stopped, draws none; a first run, in flight or ended without a result, draws the slot. The Lab view and the hover tooltip read only it. It writes nothing, so the signals are drawn again when the result goes or while an SMA edit hides it. A run carries no signals of its own, so nothing is drawn in their place. Pinned at the event layer by `tests/lab_run_mirror_keying.rs` G1-G5 and W11, and at the pixel layer by `tests/lab_run_mirror_render.rs` L37 and L38 (AD-10, macOS). ADR-0055 amended (D10.12), no new ADR.)
@@ -19443,9 +19445,29 @@ After the review round (`gate-logs/probes-r3/`), against the round-3 declaration
 
 ### `#352` — the Lab's "Open position" tile is not gated by the result on screen: beside a run's KPIs it draws the paper loop's open position for the coin, in the same strip as the Buys/Sells card that, since `#337`, shows the run's own fills
 
-**Status**: **`open`** 2026-12-15. Filed by the `#337` review round (the reviewer's R2). Read on the `#337` fix tree (HEAD `b1c819b6` plus the fix). Pre-existing: the tile has read the paper loop's positions since the status strip was added. ADR-0055 D10.11 (`#337`, `#338`) gates the strip's other tile, so the strip now mixes two sources. Anchor-impacting: **no**. Paper/sim only. Severity: low.
+**Status**: **`fixed` 2026-12-18 — `3b89e9cace41`** (the Lab's "Open position" tile draws "—" while a run's result is on screen. `screens::lab::position_tile` returns `PositionTile::RunResult` while `LabState::last_run_on_screen` returns a result, and the paper loop's row on the chart's coin, or none, otherwise; the view reads the slot only through it. A re-run keeps the earlier result on screen, so a re-run in flight, or one that fails, finds no data or is stopped, draws "—"; a first run, in flight or ended without a result, draws the paper row. It writes nothing, so the paper row is drawn again when the result goes or while an SMA edit hides it, and the Live screen keeps its positions. The tile keeps its label; a run carries no position row, so nothing is drawn in its place. ADR-0055 D10.13.)
 
-Every claim below is tagged. **MEASURED** = read off the `#337` fix tree (line numbers its) or seen in its render dumps; **REASONED** = inferred, not run. Nothing was built or run for this entry.
+History:
+- **Filed** **`open`** 2026-12-15 by the `#337` review round (the reviewer's R2), on the `#337` fix tree (HEAD `b1c819b6` plus the fix). Pre-existing since the status strip was added. Anchor-impacting: **no**. Paper/sim only. Severity low, as filed.
+  - The filing paragraphs are kept below as filed, from "The code" to "Pin", with that tree's line numbers.
+- **Designed** at HEAD `db7f28c1`, 2026-12-18 (`bug-designs/352.md`, session scratch), built and run: the hunks went to scratch copies of HEAD by scripts that assert each old text exactly once, and the tests ran as untracked copies of the two targets with the src swapped in and restored (`cp -p`, `cmp`) under a trap.
+  - The decision, (a): "—" beside a run's result. Not the none text: it is a claim, false for a run that ends holding (`sma_composed_run.rs:918`, `montecarlo.rs:891`); not (b), the run's own ending position, which `RunReportMirror` lacks (a size series, no cost, mark or P&L): a feature, out of scope (AD-11); not (c), the paper row labelled, the misreading D10.11 rules out (labels with no result on screen are `#350`'s).
+  - The verifier (`352-verify.md`) returned `sound=false` on test quality, with five findings, each decision final and applied in the fix session:
+    - F1: the kept label was unpinned (a label renamed or hidden beside a result passed every test). L39 gains TILE(V0, VA) = TILE_BODY(V0, VA) and the same for VI, and probe P11;
+    - F2: L39's HARNESS had zero margin (VA's none text 570 against twice 285), and the design's red first merged two render runs across the edit that set it. The HARNESS is now `none > 285 && paper(ZA) > 285` (plus VA's label above 113), and the red first was re-run once per target (§ Red first);
+    - F3: P2, P4 and P5 were declared per test; re-declared per clause before any ran, and two probes added (P9, a Stop exemption; P10, "" for "—");
+    - F4: D10.13 named the two message arms as the slot's only writers. It now says "the only message arms", and names the constructors and the gallery routes;
+    - F5: the tile's bands join the module doc's band list, `TILE_NONE_FLOOR` is `TILE_DASH_CEILING` (it is a ceiling), and the doc-warning count is 61, as on HEAD.
+- **Fixed** 2026-12-18 on HEAD `db7f28c1`, the design's own base, so every hunk applied as designed.
+- **Review round** 2026-12-18: one adversarial reviewer, no blocker. One should-fix, pre-existing, filed as `#353`; three nits: one noted (the `#315` class), one corrected here, one applied by the orchestrator (§ Review round).
+
+Every claim below is tagged.
+- **MEASURED** = read or grepped off the tree, or produced by a run.
+  - The trees: the filing's (HEAD `b1c819b6` plus the `#337` fix); the design's and the fix's base `db7f28c1`, with the seven paths applied. Line numbers are the fix tree's unless marked "HEAD".
+  - Runs: macOS, Darwin 25.6.0, 2026-12-18, with `SDKROOT=/Library/Developer/CommandLineTools/SDKs/MacOSX26.sdk`. Targeted runs used `TRADING_SESSION_LOG=0` with both XDG homes in scratch; the full suite ran with the session log on and both XDG homes in scratch. Every cargo run ran alone.
+- **REASONED** = inferred, not run.
+
+The filing's own tag line read: nothing was built or run for it.
 
 **The code** (MEASURED, read).
 - `crates/ui/src/screens/lab.rs:620-622`: `active_position` is `position_for_symbol(model, sym)` for the chart's coin, whatever result is on screen.
@@ -19461,3 +19483,99 @@ Every claim below is tagged. **MEASURED** = read off the `#337` fix tree (line n
 - With no result on screen, show the paper loop's position, labelled as such (see `#350`).
 
 Pin: an AD-10 pair (a run's result with and without a `Ready` position for its coin, = once gated) and an event-layer pair on the row the view reads.
+
+**Step 0** (MEASURED at `db7f28c1`, before the first edit; logs in `bug-designs/352-drafts/final/gate-logs/step0/`).
+- HEAD was `db7f28c1`, the design's base. The highest bug-log entry was `#352`; this fix files no sibling. The seven paths were byte-equal to `git show HEAD:` and to the design's HEAD copies, and none was dirty. The anchors were 119/119, and `target/debug/deps` held 130,586 entries.
+- The defect, re-read on HEAD's src: `screens/lab.rs:619-621` (HEAD) set `active_position` to `position_for_symbol(model, sym)` on the chart's coin, and `:672` (HEAD) passed it to `position_mirror` with no gate. `position_for_symbol` (`:1142`, HEAD) was the Lab's only read of `Cockpit::positions`.
+
+**Root cause.** ADR-0055 D10.11 gated the fill layer and D10.12 the ghost layer through the result on screen (`Cockpit::chart_markers_on_screen`, `Cockpit::chart_signals_on_screen`). The status strip's open-position tile was in neither decision: the view read the paper slot with no gate, beside a Buys/Sells card that, since D10.11, counts only the run's fills.
+
+**Fix (landed in `3b89e9cace41`).** The design (`bug-designs/352.md`) with the verifier's F1-F5; seven paths, all modified, none new.
+- **`crates/ui/src/screens/lab.rs`**: 23 code lines added and 9 removed, comments and blanks stripped; +50 / −13 with docs. `PositionTile` (`:1158`) and `position_tile` (`:1178`); the view's `active_position` (`:624`) and the strip's `position_mirror(&active_position, mode)` (`:675`); `position_mirror` takes `&PositionTile` and draws `RunResult` as `KPI_DASH_PLACEHOLDER` (`:1341`) under the unchanged label. The unit-test module is unchanged.
+- **Tests**: `tests/lab_run_mirror_keying.rs` 69 → 74 on both legs, `tests/lab_run_mirror_render.rs` 39 → 41 on macOS (§ Pins).
+- **CI accounting** (`#190`): `scripts/ci_test_target_counts.py` rows 74/74 and 41/0, each "why" gaining a `#352` clause; no new row, `MIN_DECLARED` unchanged, no `ci.yml` change.
+- **AD-18**: ADR-0055 D10.13 in its own amendment section (what it found; the decision; why not the none text, the run's own position or a label; the slot's writers; Enforced by), a § Changelog bullet and `updated: 2026-12-18`; the decisions README's row 0055 and a chained `updated:` marker (lines 5 and 104 only). No new ADR and no README Changelog bullet (as `#337`, `#351`).
+- **`docs/dev-notes/iced-ui-render-verification.md`**: one sentence on the tile's pairs (ZA against VA, Z0 against V0).
+
+**Operator-visible change** (REASONED from the code; the pixels MEASURED in § AD-10). Where the paper slot holds a row for the chart's coin (in `cockpit_live`, the paper loop's open position), the tile draws "—" under "Open position" beside a run's result, a re-run in flight included. The row comes back when the result goes (another strategy, range, source or pair, a Custom-range commit, Open in Lab, Inspect, a Compare press) and while an SMA edit hides it; a first run in flight, failed, no-data or stopped still draws it. The Live screen's positions table is unchanged.
+
+**Pins** (two-sided pairs; the expected rows derived from `paper_positions()`, BTC 0.45 and ETH 7.50, never read off the subject).
+- **Keying (69 → 74, both legs).** V1 (paper rows refreshed before or after the run × a run with fills or none × with or without the run: "—" against the BTC row; the slot `Ready(2)` in all 8 rows). V2 (N3's six writers, the pair chip drawing the ETH row, a Custom commit, × refreshed or not; green on HEAD by design: it catches a fix that writes the slot instead of gating it, probes P4 and P5). V3 (an SMA edit after the run or mid-run: the row while hidden, "—" after `fast("")`). V4 (a first run in flight, failed, no-data or stopped draws the row; a re-run so ending draws "—"; HARNESS: result, flight and Stop per row). W12 (seven code-only needles: the definition, the call, `position_tile(` ×2, `position_for_symbol(model,` ×1, `.positions` ×1, the strip's call, the dash arm). W2 (`last_run_on_screen()` readers 7 → 8).
+- **Render (39 → 41 on macOS, AD-10).** Frames VA (ZA's messages, paper flat), V0 (flat, a run's result), VI (flat, a re-run in flight), VW (flat, a hidden result); 88 in all. L39: BODY(V0) = BODY(Z0), BODY(VI) = BODY(RI); detector TILE(ZA, VA) ≥ `TILE_PAPER_FLOOR` 1241; V0's and VI's TILE_BODY foreground in 1..=`TILE_DASH_CEILING` 285; TILE(V0, VA) = TILE_BODY(V0, VA) and VI's alike (label and box kept); slots as built; HARNESS: VA's none text and ZA's paper row each above 285, VA's label above `TILE_LABEL_FLOOR` 113, ZA and VA differing in the tile only. L40: TILE(RW, VW) ≥ 1241.
+- **Floors and ceiling** (L35's convention: half a measure the fix does not move; MEASURED on HEAD's src, equal on the fix): 1241 = ⌊2483/2⌋ (ZA vs VA in the tile), 113 = ⌊227/2⌋ (VA's label), 285 = ⌊570/2⌋ (VA's none text). Under the foreground rule (luma > 70) the dash inks 24 px, the none text 570, the paper row 1241: only the dash is in 1..=285.
+
+**AD-10** (MEASURED; `bug-designs/352-drafts/final/png-head/` and `png-fix/`, 1600×900, from `measure` with `UI_DUMP_PNG`).
+- HEAD's src (read by eye): Z0 draws "Open position BTCUSDT 0.45 18,000.00 40,500.00 +225.00 USDT 1.25%" beside the run's KPIs and a Buys/Sells card of "0.00 USDT (0 trades)"; V0 and VI draw the none text there (570 px).
+- The fix: V0 and Z0 are byte-identical PNGs, "—" under "Open position" (24 px); VI and RI likewise; VA (570) and ZA (1241) unchanged. The label inks 227 px in every frame read, on both trees.
+- 49 of 88 frames are byte-identical to HEAD's src's; 39 move: the 37 existing frames with a result on screen, plus V0 and VI, all inside the tile's body line (x 770..1172, y 294..308; the design measured these boxes on dumps byte-identical to these). Three `measure` runs gave byte-identical PNGs, equal to the design's dump.
+- The cold path keeps the paper row: frames CR and CD (a saved curve, no result on screen) ink 1241 px in the body line on both trees (`#350`, note there).
+
+**Red first** (MEASURED 2026-12-18 01:43, on the real tree, `gate-logs/e1/`: HEAD's `screens/lab.rs` with the final test files, one full run per target; the keying file's one declared shim, `tile()`, computes HEAD's rule, since HEAD has no `position_tile`).
+- Keying 69 passed, 5 failed: V1's 4 with-run rows ("paper BTCUSDT 0.45", want "—"), V3's 4 windows-back rows, V4's 4 re-run rows, W2 (`last_run_on_screen()` 7 at [201, 484, 495, 629, 680, 750, 789], want 8) and W12 (5 of 7 needles absent). V2 green in all 16 rows, as declared.
+- Render 39 passed, 1 failed, 1 ignored: L39 red at exactly 4 clauses, BODY(V0) vs BODY(Z0) and BODY(VI) vs BODY(RI) 2483 px each (all in "rest", the tile), and V0's and VI's body line 570; its detector, label clauses (0 = 0), slot clauses and HARNESS held. L40 green.
+- This replaces the design's red first, which merged two render runs (F2): a full run (00:53:46) that stopped at L39's then HARNESS (VA's none text 570, not more than twice 285), and an L39-only run (00:54:52) after that HARNESS was loosened to `>=`. Its "39 pass, 1 red" came from the first, its clause detail from the second.
+
+**Probes** (MEASURED). Thirteen exact-once edits on the real tree, declared clause by clause in writing before the first ran (`probes-declared.txt`, 2026-12-18 01:46:51), each applied once, run over both targets, restored by `cp -p` and checked by `cmp`. R0, P1-P8 and TK1 are the design's edits, declared with the clause lines the design measured (F3: P2, P4 and P5 per clause, no longer per test); P9-P11 are new, declared by hand. **All 13 matched: every declared clause went red and no other did.** After the last, the seven paths matched their saved sha256 and `state.rs` equalled HEAD's.
+
+| Probe | Edit | Red clauses, by test | Clauses | Tests red (keying / render) |
+|---|---|---|---|---|
+| R0 | the view reads HEAD's ungated rule (`position_tile` kept) | W12 3, L39 4 | 7 | 1 / 1 |
+| P1 | the gate removed | V1 4, V3 4, V4 4, W2 1, W12 1, L39 4 | 18 | 5 / 1 |
+| P2 | the gate keyed on the stored result (`last_run_report`), not the one on screen | V3 4, W2 2, W12 1, L40 1, 8 BODY equalities (L2, L3, L8, L27, L29, L33, L36, L38) | 16 | 3 / 9 |
+| P3 | `RunResult` draws the none text | W12 1, L39 2 | 3 | 1 / 1 |
+| P4 | `LabRunCompleted` empties the paper slot (`state.rs`; a write, not a gate) | V1 2, V2 16, V3 8, V4 3, L39 2, L40 2, 14 BODY equalities (L2, L3, L8, L20, L22, L24, L27, L29, L33, L35, L36, L38) | 47 | 4 / 14 |
+| P5 | `LabRunRequested` sets the paper slot `Loading` (`state.rs`) | V1 2, V2 8, V3 4, V4 4, L39 2, L40 2, 14 BODY equalities (L2, L3, L8, L20, L22, L24, L27, L29, L33, L35, L36, L38) | 36 | 4 / 14 |
+| P6 | the gate exempts a run in flight | V4 1, W12 1, L39 2 | 4 | 2 / 1 |
+| P7 | the gate needs the run's fills on screen | V1 2, W7 2, W12 1, L39 2 | 7 | 3 / 1 |
+| P8 | the gate keyed on a run in flight | V1 4, V3 4, V4 4, W2 1, W12 1, L39 2 | 16 | 5 / 1 |
+| P9 | the gate exempts a Stop on screen (`#351`'s P13) | V4 1, W5 2, W12 1 | 4 | 3 / 0 |
+| P10 | `RunResult` draws `""` | W12 1, L39 2 | 3 | 1 / 1 |
+| P11 | the label renamed beside a result only (F1) | L39 2 | 2 | 0 / 1 |
+| TK1 | test kit: `paper_refresh()` carries no rows | V1 12, V2 8, V3 4, V4 4 | 28 | 4 / 0 |
+
+The extra reds the design saw at test level in P2, P4 and P5 are each a D10.3 or D10.10 BODY equality that pairs a frame whose result is stored but off screen (P2), or whose paper slot the probe rewrote (P4, P5), with a frame that never ran; every one lies wholly in the tile ("rest" = the total). No probe tripped a HARNESS.
+
+**Gates** (MEASURED 2026-12-18, each alone and serially, on the fix tree; logs in `bug-designs/352-drafts/final/gate-logs/`).
+- **The tree.** The seven paths matched their saved sha256 before and after the gates; the real `.git/index` was byte-unchanged.
+- **fmt and clippy.** `cargo fmt -p ui -- --check` and `cargo fmt --all -- --check`: exit 0, no output. With the changed `.rs` files touched first, `cargo clippy -p ui --all-targets -- -D warnings` and `cargo clippy -p ui --bin cockpit --features fixtures -- -D warnings`: exit 0, 0 warnings each. The minimal build, `cargo check -p ui --no-default-features --features fixtures --lib --bins`: exit 0.
+- **The touched targets and 18 neighbours**, with `--lib` and the `cockpit_live` bin, in one `cargo test --no-fail-fast` (`INSTA_UPDATE=no`): exit 0, 22 result lines, none not ok (lib 814, keying 74, render 40 + 1 ignored).
+- **The full ui suite, alone**, as CI's macOS step runs it (`ci_run_annotated.sh "ui-macos" cargo test -p ui --no-fail-fast`, the session log on, both XDG homes in scratch): exit 0 in 149 s, 140 result lines, none not ok, 1863 passed, 49 ignored. The `#259` check found nothing written under the scratch state home or `crates/ui/.local/state`; its self-test passed.
+- **CI's macOS counts step**, as written: `ci_test_target_counts.py --os macos` PASS (37/37 targets; keying 74, render 41); `--self-test` PASS.
+- **Render ×3.** 40 passed, 1 ignored each time; the 88 `measure` PNGs and the 96 pair lines were byte-identical across the three runs.
+- **The repository's checks**, each with its self-test: clocks, CI ceilings, `spec_lint.py` (0 violations), feature-gated targets: PASS.
+- **AD-18.** `adr_registry_check.py --ci` PASS (165 commits); `--self-test` PASS (65 cases); `--pre-commit` on a scratch index (a copy of the real one, scratch object dir) holding the seven paths: PASS; the negative, ADR-0055 staged alone: exit 1, `(b) updated-not-bumped`. The tracked `.githooks/pre-commit` on that scratch index: exit 0 in 31 s.
+- **The anchors and the quiet paths.** `ANCHORS PASS (119 / 119)` before the first edit and after the gates. `git diff --quiet HEAD -- evidence vendor`: exit 0; `git status` lists nothing under `evidence/`, `vendor/`, `crates/ui/tests/visual-baselines` or `crates/ui/tests/snapshots`; no `*.snap.new`.
+- **Docs.** `cargo doc -p ui --no-deps` gave 61 warnings on HEAD and on the fix (the design's runs; F5 corrected its "62", which counted the summary line).
+
+**Deviations from the design.** In the seven paths, only the verifier's edits: L39's label clauses, its HARNESS and the label band (F1, F2); the band list, the ceiling's name and its docs (F5); D10.13's writers sentence and its Enforced-by (F1, F4); the CI "why" and the render-guide sentence naming the label. The keying file differs from the design's only in its module doc's probe list (P1-P8 becomes P1-P11). In the process: 18 neighbouring targets ran, not 12, and the probes ran on the real tree, three more than the design's ten.
+
+**Not done** (each its own change).
+- `#350`: with no result on screen the tile draws the paper row under a plain "Open position", the cold path included (CR, CD). Widened here (note there).
+- `#328` does not reach the tile: `position_for_symbol` keeps the chart's coin's row at read time (MEASURED, read).
+- A run's own ending position (option (b)) is a feature (AD-11); D10.13 leaves the door open.
+- The `cockpit-smoke` skill is orchestrator-only; the fix session did not run it. Only CI measures the Windows leg (keying 74, render 0).
+
+**Review round** (2026-12-18; one adversarial reviewer on the sha-checked fix tree, no cargo).
+- Clean: the gate is D10.11/D10.12's key and a pure read. A re-run in flight, failed, no-data or stopped draws "—"; a first run, an SMA hide and the pair chip draw the paper row; all pinned. `state.rs` equals HEAD, and the slot's other readers are only `live.rs:250` and `widgets/positions.rs:55`. V0 reads "Open position" over "—", the KPI strip's absent glyph. The 39 moved frames are the result-on-screen set, inside the tile's box, and the label inks 227 px in all 88 frames on both trees. The red first is one full run per target; 13 probes, declared = observed; the README chain is byte-exact; D10.13, the render guide, this entry's numbers and the `#350` note check out.
+- R1 (should-fix, pre-existing): with no result on screen, a `Loading` or `Error` slot draws "No open position on this symbol.", where Live shows a spinner or an error. Filed as `#353`, its own change.
+- R2 (nit, the `#315` class, not filed): `panel_snapshots.rs:1725-1766` `charts_screen_full_summary` re-derives the strip from the ungated slots (`position_for_symbol`, the raw `chart_markers` and `chart_signals`). It passes vacuously (its fixture holds no run) and no longer follows the view's rule.
+- R3 (nit): the filed "The code" bullet 3 says `Cockpit::positions` is "written only by `Message::PositionsRefreshed`". **Correction:** `Message::PositionsError` (`state.rs:3374-3376`), the constructors and the gallery routes also write it, as D10.13 says. The filed text stays as filed.
+- R4 (nit): the render file's test table read L37, L39, L40, L38. The orchestrator moved L38 up: doc only, numstat unchanged; fmt, `clippy -p ui --tests -D warnings` and `lab_run_mirror_render` (40 passed, 1 ignored) re-ran clean.
+- **The orchestrator's re-check** (MEASURED, serial, on the seven paths): fmt; `clippy -p ui --all-targets -D warnings`, the minimal check and the fixtures cockpit, 0 warnings; 23 targets and `--lib`; the full ui suite with the session log on and both XDG homes in scratch, 1863 passed, 0 failed, 49 ignored, and the `#259` check; counts 37/37 on macOS with the self-test; `cockpit` booted 7 s, 0 panic lines; clocks, ceilings, render ×3, spec-lint, the adr self-test (65), `--ci`, `--pre-commit` on a scratch index rc 0 and ADR-0055 without the README rc 1; feature-gated; anchors 119/119. Its probe O1 (the `RunResult` arm draws `CHART_POSITION_MIRROR_NONE`) was declared red on L39's dash clauses for V0 and VI, and green on every keying test. Observed: those two clauses red; L39's equalities, label clauses and HARNESS green, as declared; **and W12 red**, on its arm needle (`PositionTile::RunResult=>Text::new(KPI_DASH_PLACEHOLDER)` 0 times, want 1). The declaration missed that needle. Restored byte-identical (`cmp`); 1248 passed after.
+
+### `#353` — the Lab's "Open position" tile says "No open position on this symbol." while the positions slot is still `Loading` or has failed: with no run's result on screen it states a fact the cockpit does not have, where the Live screen shows a spinner or an error
+
+**Status**: **`open`** 2026-12-18. Filed by the `#352` review round (the reviewer's R1). Read on the `#352` fix tree (HEAD `db7f28c1` plus the fix). Pre-existing: the tile has mapped every slot that is not `Ready` to the same sentence since the status strip was added. The `#352` fix does not touch this path: beside a run's result the tile now draws "—" whatever the slot holds, so only the no-result path is affected. Anchor-impacting: **no**. Paper/sim only. Severity: low.
+
+Every claim below is tagged. **MEASURED** = read off the `#352` fix tree (line numbers its); **REASONED** = inferred, not run. Nothing was built or run for this entry.
+
+**The code** (MEASURED, read).
+- `crates/ui/src/state.rs:1543`: the cockpit starts with `positions: PanelState::Loading`.
+- `crates/ui/src/live.rs:185-210` `stream_positions` yields `PositionsRefreshed` only when the bus carries a position event, and `PositionsError(CONNECTION_CHANNEL_CLOSED)` when the channel closes. Nothing is yielded at subscription.
+- `state.rs:3358-3364`: `PositionsRefreshed` writes `Empty` for an empty list, else `Ready`. `:3374-3376`: `PositionsError` writes `Error`.
+- `screens/lab.rs:1144-1155` `position_for_symbol` returns `None` for any slot that is not `Ready`: `Loading`, `Empty` and `Error` alike. `position_tile` (`:1178`) wraps it as `PositionTile::Paper(None)`. `position_mirror` (`:1337-1340`) draws `CHART_POSITION_MIRROR_NONE`, "No open position on this symbol." (`strings.rs:905`).
+- `widgets/positions.rs:55-60`: the Live screen's positions panel tells the four apart: a spinner for `Loading`, a muted body for `Empty`, an error body for `Error`, and the rows for `Ready`.
+
+**What the operator sees** (REASONED from the code). In `cockpit_live`, before the paper loop publishes its first position event, the Lab's tile reads "No open position on this symbol." while Live's panel spins. If the loop never trades, that lasts the whole session. After the positions channel closes, the Lab tile still reads the same sentence while Live shows the error.
+
+**Fix (proposed; its own change).** Map `Loading` and `Error` to their own tile bodies, as `widgets/positions.rs` does: the absent glyph or a loading word for `Loading`, and the error text for `Error`. Keep the sentence for `Empty`, and for a `Ready` slot with no row for the coin. Labelling the tile as the paper loop's stays with `#350`. Pin: an AD-10 pair with no result on screen (a `Loading` slot against an `Empty` one must differ in the tile's body line), plus one for `Error`, and an event-layer row per slot state.
